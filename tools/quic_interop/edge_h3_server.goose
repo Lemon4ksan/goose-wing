@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -85,7 +87,7 @@ fn append_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -304,7 +306,7 @@ fn strip_query(raw_path: const u8[:]) -> const u8[:] {
 fn try_read_www_file(path: const u8[:], out: u8[>..]&) -> bool {
     guard g_www_dir.len > 0 && path.len > 1 && path[0] == '/' else { return false; }
     let rel = path[1..];
-    guard !core::contains(rel, "..") && !rel.contains_byte('\\') else { return false; }
+    guard !goose_core::contains(rel, "..") && !rel.contains_byte('\\') else { return false; }
     var full: u8[..512] = [];
     guard full.try_append(g_www_dir[..]) && full.try_push('/') && full.try_append(rel) else {
         return false;
@@ -326,7 +328,7 @@ fn build_h3_route_response(
     let _ = out_ctype.try_set("text/plain");
     if path == "/shutdown" {
         let _ = out_body.try_append("BYE\n");
-        g_stop_ns = core::add_sat_u64(now_monotonic_ns(), H3_IDLE_SHUTDOWN);
+        g_stop_ns = goose_core::add_sat_u64(now_monotonic_ns(), H3_IDLE_SHUTDOWN);
         return 200;
     }
     if path == "/" {
@@ -370,7 +372,7 @@ fn flush_stream_tx(ep: quic::QuicServerEndpoint&, st_idx: i64) {
         st.data_buf.clear();
         return;
     }
-    st.resp_off = core::add_sat_i64(st.resp_off, written);
+    st.resp_off = goose_core::add_sat_i64(st.resp_off, written);
     if st.resp_off >= st.data_buf.len {
         st.active = false;
         st.data_buf.clear();
@@ -560,7 +562,7 @@ fn drain_udp_ingress(ep: quic::QuicServerEndpoint&, sock: i64, now_ns: u64) {
         guard n > 0 && peer_ipl > 0 else { break; }
         let _ = quic::quic_server_feed_datagram(ep, rx_buf[..n], peer_ip[..peer_ipl], peer_pt, now_ns);
         drain_quic_events(ep);
-        batch = core::add_sat_i64(batch, 1);
+        batch = goose_core::add_sat_i64(batch, 1);
     }
 }
 
@@ -568,7 +570,7 @@ fn calc_poll_wait_ms(ep: const quic::QuicServerEndpoint&, now_ns: u64) -> i64 {
     let next_t = quic::quic_server_next_timeout_ns(ep);
     guard next_t > 0 else { return H3_POLL_MAX_MS; }
     if next_t <= now_ns { return 0; }
-    let capped_ns = min(core::sub_sat_u64(next_t, now_ns), 1000000000) as i64;
+    let capped_ns = min(goose_core::sub_sat_u64(next_t, now_ns), 1000000000) as i64;
     let delta_ms = div_euclid(capped_ns, 1000000);
     return max(1, min(delta_ms, H3_POLL_MAX_MS));
 }

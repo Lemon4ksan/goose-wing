@@ -19,6 +19,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -65,7 +67,7 @@ fn encode_pem(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -505,7 +507,7 @@ thread_fn tls_knobs_server_worker(listener_fd: i64) {
     var req_buf: u8[2048] = [0; 2048];
     let n1 = tls::transport_recv_slice(c1, s1, req_buf[..], 2500);
     let neg_alpn = tls::session_alpn(s1);
-    let saw_host = n1 > 0 && core::contains(req_buf[..n1], "Host: api.wing.test");
+    let saw_host = n1 > 0 && goose_core::contains(req_buf[..n1], "Host: api.wing.test");
     if neg_alpn == "http/1.1" && saw_host {
         let _ = tls::transport_send(
             c1, s1, "HTTP/1.1 200 OK\r\nContent-Length: 21\r\nConnection: close\r\n\r\nALPN=http/1.1;MTLS=OK",
@@ -654,8 +656,8 @@ fn test_live_tls_knobs() {
 
     var klog_bytes: u8[>..] = [];
     let ok_keylog = read_file(keylog_path[..], klog_bytes) &&
-        core::contains(klog_bytes[..], "CLIENT_HANDSHAKE_TRAFFIC_SECRET ") &&
-        core::contains(klog_bytes[..], "CLIENT_TRAFFIC_SECRET_0 ");
+        goose_core::contains(klog_bytes[..], "CLIENT_HANDSHAKE_TRAFFIC_SECRET ") &&
+        goose_core::contains(klog_bytes[..], "CLIENT_TRAFFIC_SECRET_0 ");
 
     // Conn 2: tls_require_ocsp_stapling: true fails closed without stapled OCSP.
     client::set_tls_require_ocsp_stapling(sess, true);
@@ -707,7 +709,7 @@ fn test_live_no_proxy_and_split_timeouts() {
     sess.read_timeout_ms = 80;
     let t_r0 = core::monotonic_now().nanos;
     let _, e_rto = client::get(sess, url_buf[..]);
-    let read_ms = core::sub_sat_u64(core::monotonic_now().nanos, t_r0) / 1000000;
+    let read_ms = goose_core::sub_sat_u64(core::monotonic_now().nanos, t_r0) / 1000000;
     let ok_read_to = !http::ok(e_rto) && read_ms < 2500;
     client::close(sess);
     assert(thread_wait(tid));
@@ -731,7 +733,7 @@ fn test_live_no_proxy_and_split_timeouts() {
     });
     let t_h0 = core::monotonic_now().nanos;
     let _, e_hto = client::get(sess_tls, tls_url[..]);
-    let hs_ms = core::sub_sat_u64(core::monotonic_now().nanos, t_h0) / 1000000;
+    let hs_ms = goose_core::sub_sat_u64(core::monotonic_now().nanos, t_h0) / 1000000;
     let ok_tls_to = !http::ok(e_hto) && hs_ms < 2500;
     client::close(sess_tls);
     assert(thread_wait(tid_tls));

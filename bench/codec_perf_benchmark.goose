@@ -13,6 +13,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -24,8 +26,8 @@ const AEAD_RECORD_SIZE:    i64 = 1024;
 // Prints a non-negative integer scaled by 100 as `whole.frac` (2 decimal places).
 fn format_fixed_x100<B>(scaled: u64, out: B&) {
     let clamped = min(scaled, 9000000000000000000) as i64;
-    let whole = core::div_euclid_i64(clamped, 100) as u64;
-    let frac = core::rem_euclid_i64(clamped, 100) as u64;
+    let whole = goose_core::div_euclid_i64(clamped, 100) as u64;
+    let frac = goose_core::rem_euclid_i64(clamped, 100) as u64;
     whole.format_u64_dec(out);
     let _ = out.try_push('.');
     if frac < 10 {
@@ -45,10 +47,10 @@ fn report_bench(
     assert(checksum != 0);
     let eff_ns = max(elapsed_ns, 1) as u64;
     let u_iters = max(iters, 1) as u64;
-    let num_ns = core::add_sat_u64(core::mul_sat_u64(eff_ns, 100), u_iters >> 1);
-    let num_mb = core::add_sat_u64(core::mul_sat_u64(bytes_total, 100000), eff_ns >> 1);
-    let ns_op_x100 = core::div_euclid_i64(min(num_ns, 9000000000000000000) as i64, u_iters as i64) as u64;
-    let mb_s_x100 = core::div_euclid_i64(min(num_mb, 9000000000000000000) as i64, eff_ns as i64) as u64;
+    let num_ns = goose_core::add_sat_u64(goose_core::mul_sat_u64(eff_ns, 100), u_iters >> 1);
+    let num_mb = goose_core::add_sat_u64(goose_core::mul_sat_u64(bytes_total, 100000), eff_ns >> 1);
+    let ns_op_x100 = goose_core::div_euclid_i64(min(num_ns, 9000000000000000000) as i64, u_iters as i64) as u64;
+    let mb_s_x100 = goose_core::div_euclid_i64(min(num_mb, 9000000000000000000) as i64, eff_ns as i64) as u64;
 
     var ns_buf: u8[..32] = [];
     var mb_buf: u8[..32] = [];
@@ -132,7 +134,7 @@ fn bench_h1_request(iters: i64) -> u64 {
         checksum += (map.entries.len + req_id.len) as u64;
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, req_wire.len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, req_wire.len as u64);
     report_bench("h1_parse_request", iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -173,7 +175,7 @@ fn bench_h1_response(iters: i64) -> u64 {
         checksum += (map.status_code as u64) + (etag.len as u64);
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, resp_wire.len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, resp_wire.len as u64);
     report_bench("h1_parse_response", iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -206,7 +208,7 @@ fn bench_headermap_write(iters: i64) -> u64 {
         checksum += (bytes_per_op + map.entries.len) as u64;
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, bytes_per_op as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, bytes_per_op as u64);
     report_bench("headermap_append_set", iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -234,7 +236,7 @@ fn bench_headermap_lookup(iters: i64) -> u64 {
         checksum += (val.len as u64) + val[0];
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, avg_bytes);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, avg_bytes);
     report_bench("headermap_get_has_hit", iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -283,7 +285,7 @@ fn bench_bloom_filter(iters: i64) -> u64 {
         checksum += mk.len as u64;
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, 18);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, 18);
     report_bench("bloom_fast_miss", iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -299,8 +301,8 @@ fn bench_url_parse(iters: i64) -> u64 {
     let warmup = calc_warmup_iters(iters);
     var checksum: u64 = 0;
     for k in warmup {
-        let u, err = core::parse_url(urls[k & 3]);
-        assert(core::is_ok(err) && u.valid);
+        let u, err = url::parse(urls[k & 3]);
+        assert(url::is_ok(err) && u.valid);
         checksum += u.href.len as u64;
     }
 
@@ -309,8 +311,8 @@ fn bench_url_parse(iters: i64) -> u64 {
     for k in iters {
         let raw = urls[k & 3];
         total_bytes += raw.len as u64;
-        let u, err = core::parse_url(raw);
-        assert(core::is_ok(err) && u.valid);
+        let u, err = url::parse(raw);
+        assert(url::is_ok(err) && u.valid);
         let path_len = max(u.pathname_end - u.pathname_start, 0) as u64;
         checksum += (u.href.len as u64) + path_len;
     }
@@ -330,8 +332,8 @@ fn bench_url_parse_view(iters: i64) -> u64 {
     let warmup = calc_warmup_iters(iters);
     var checksum: u64 = 0;
     for k in warmup {
-        let v, err = core::parse_url_view(urls[k & 3]);
-        assert(core::is_ok(err) && v.valid);
+        let v, err = url::parse_view(urls[k & 3]);
+        assert(url::is_ok(err) && v.valid);
         checksum += v.host.len as u64;
     }
 
@@ -340,8 +342,8 @@ fn bench_url_parse_view(iters: i64) -> u64 {
     for k in iters {
         let raw = urls[k & 3];
         total_bytes += raw.len as u64;
-        let v, err = core::parse_url_view(raw);
-        assert(core::is_ok(err) && v.valid);
+        let v, err = url::parse_view(raw);
+        assert(url::is_ok(err) && v.valid);
         checksum += (v.host.len + v.pathname.len + v.search.len) as u64;
     }
     let dt = core::elapsed(watch);
@@ -420,7 +422,7 @@ fn bench_hpack_decode(iters: i64) -> u64 {
         checksum += (pseudo.path.len + req_id.len) as u64;
     }
     let dt_elapsed = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, raw_bytes);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, raw_bytes);
     report_bench("hpack_decode_huffman", iters, dt_elapsed.as_nanos(), total_bytes, checksum);
 
     var name_buf: u8[..256]  = [];
@@ -487,7 +489,7 @@ fn bench_aes128_gcm(
         checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
-    let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
     report_bench("aes128_gcm_seal_1kb", iters, dt_seal.as_nanos(), total_bytes, checksum);
 
     var ct: u8[1024] = pt;
@@ -532,7 +534,7 @@ fn bench_aes256_gcm(
         checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
-    let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
     report_bench("aes256_gcm_seal_1kb", iters, dt_seal.as_nanos(), total_bytes, checksum);
 
     var ct: u8[1024] = pt;
@@ -577,7 +579,7 @@ fn bench_chacha20_poly1305(
         checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
-    let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
     report_bench("chacha20_poly1305_seal_1kb", iters, dt_seal.as_nanos(), total_bytes, checksum);
 
     var ct: u8[1024] = pt;
@@ -609,8 +611,8 @@ fn bench_url_parse_into(iters: i64) -> u64 {
     let warmup = calc_warmup_iters(iters);
     var checksum: u64 = 0;
     for k in warmup {
-        let u, err = core::parse_url(urls[k & 3]);
-        assert(core::is_ok(err) && u.valid);
+        let u, err = url::parse(urls[k & 3]);
+        assert(url::is_ok(err) && u.valid);
         checksum += u.href.len as u64;
     }
 
@@ -619,8 +621,8 @@ fn bench_url_parse_into(iters: i64) -> u64 {
     for k in iters {
         let raw = urls[k & 3];
         total_bytes += raw.len as u64;
-        let u, err = core::parse_url(raw);
-        assert(core::is_ok(err) && u.valid);
+        let u, err = url::parse(raw);
+        assert(url::is_ok(err) && u.valid);
         let path_len = max(u.pathname_end - u.pathname_start, 0) as u64;
         checksum += (u.href.len as u64) + path_len;
     }
@@ -659,7 +661,7 @@ fn bench_aes_gcm_prepared(
         checksum += tag[0] + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
-    let total_bytes = core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
     report_bench(seal_name, iters, dt_seal.as_nanos(), total_bytes, checksum);
 
     var ct: u8[1024] = pt;
@@ -729,7 +731,7 @@ fn bench_deflate_compress(
         checksum += (comp.len as u64) + comp[0];
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, pt.len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, pt.len as u64);
     report_bench(name, iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -759,7 +761,7 @@ fn bench_deflate_decompress(
         checksum += (decomp.len as u64) + decomp[0];
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, raw_len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, raw_len as u64);
     report_bench(name, iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -788,7 +790,7 @@ fn bench_zstd_compress(
         checksum += (comp.len as u64) + comp[0];
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, pt.len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, pt.len as u64);
     report_bench(name, iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -818,7 +820,7 @@ fn bench_zstd_decompress(
         checksum += (decomp.len as u64) + decomp[0];
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, raw_len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, raw_len as u64);
     report_bench(name, iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -848,7 +850,7 @@ fn bench_brotli_compress(
         checksum += (comp.len as u64) + comp[0];
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, pt.len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, pt.len as u64);
     report_bench(name, iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -878,7 +880,7 @@ fn bench_brotli_decompress(
         checksum += (decomp.len as u64) + decomp[0];
     }
     let dt = core::elapsed(watch);
-    let total_bytes = core::mul_sat_u64(iters as u64, raw_len as u64);
+    let total_bytes = goose_core::mul_sat_u64(iters as u64, raw_len as u64);
     report_bench(name, iters, dt.as_nanos(), total_bytes, checksum);
     return checksum;
 }
@@ -888,16 +890,16 @@ fn main() {
     let iters = parse_iters_arg(argv[..]);
     var total_checksum: u64 = 0;
 
-    total_checksum = core::add_sat_u64(total_checksum, bench_h1_request(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_h1_response(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_headermap_write(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_headermap_lookup(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_bloom_filter(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_url_parse(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_url_parse_into(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_url_parse_view(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_hpack_encode(iters));
-    total_checksum = core::add_sat_u64(total_checksum, bench_hpack_decode(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_h1_request(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_h1_response(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_headermap_write(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_headermap_lookup(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_bloom_filter(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_url_parse(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_url_parse_into(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_url_parse_view(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_hpack_encode(iters));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_hpack_decode(iters));
 
     var pt:    u8[1024] = [0; 1024];
     var aad:   u8[13]   = [0; 13];
@@ -906,8 +908,8 @@ fn main() {
     var nonce: u8[12]   = [0; 12];
     fill_aead_fixtures(pt, aad, key16, key32, nonce);
 
-    total_checksum = core::add_sat_u64(total_checksum, bench_aes128_gcm(iters, pt, aad, key16, nonce));
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_aes128_gcm(iters, pt, aad, key16, nonce));
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_aes_gcm_prepared(
             iters,
@@ -919,8 +921,8 @@ fn main() {
             nonce,
         ),
     );
-    total_checksum = core::add_sat_u64(total_checksum, bench_aes256_gcm(iters, pt, aad, key32, nonce));
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_aes256_gcm(iters, pt, aad, key32, nonce));
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_aes_gcm_prepared(
             iters,
@@ -932,7 +934,7 @@ fn main() {
             nonce,
         ),
     );
-    total_checksum = core::add_sat_u64(total_checksum, bench_chacha20_poly1305(iters, pt, aad, key32, nonce));
+    total_checksum = goose_core::add_sat_u64(total_checksum, bench_chacha20_poly1305(iters, pt, aad, key32, nonce));
 
     var comp_pt: u8[1024] = [0; 1024];
     fill_compression_payload(comp_pt);
@@ -950,43 +952,43 @@ fn main() {
     var br_l1_wire: u8[..2048] = [];
     assert(core::brotli_compress(comp_pt[..], br_l1_wire, 1));
 
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_deflate_compress(iters, comp_pt, 1, "deflate_l1_compress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_deflate_decompress(iters, def_l1_wire[..], 1024, "deflate_l1_decompress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_deflate_compress(iters, comp_pt, 6, "deflate_compress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_deflate_decompress(iters, def_l6_wire[..], 1024, "deflate_decompress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_zstd_compress(iters, comp_pt, "zstd_compress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_zstd_decompress(iters, zstd_wire[..], 1024, "zstd_decompress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_brotli_compress(iters, comp_pt, 0, "brotli_compress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_brotli_decompress(iters, br_l0_wire[..], 1024, "brotli_decompress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_brotli_compress(iters, comp_pt, 1, "brotli_l1_compress_1kb"),
     );
-    total_checksum = core::add_sat_u64(
+    total_checksum = goose_core::add_sat_u64(
         total_checksum,
         bench_brotli_decompress(iters, br_l1_wire[..], 1024, "brotli_l1_decompress_1kb"),
     );

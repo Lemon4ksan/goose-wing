@@ -16,6 +16,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import os;
 import core;
 import rfc.http;
@@ -32,7 +34,6 @@ import tls.io_stream;
 import http.response;
 import http.altsvc;
 import http.hsts;
-import security.ssrf;
 import net.pool;
 import net.proxy;
 import net.socks5;
@@ -52,7 +53,6 @@ namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace tls = wing_tls;
 
 inline fn calc_effective_timeout_ms(session_timeout: i64, req_timeout: i64) -> u32 {
@@ -70,18 +70,18 @@ inline fn calc_phase_timeout_ms(phase_ms: i64, session_timeout: i64, req_timeout
 
 fn validate_resolved_ips_against_ssrf(
     ips:    const u8[:][:],
-    policy: const security::SsrfGuardPolicy&,
+    policy: const url::SsrfPolicy&,
 ) -> client::RedirectError {
     guard policy.enabled else { return client::RedirectError.None; }
     guard ips.len > 0 else { return client::RedirectError.SsrfBlockedIp; }
     for ip in ips {
-        guard security::is_valid_resolved_ip_literal(ip) else {
+        guard url::is_valid_resolved_ip_literal(ip) else {
             return client::RedirectError.SsrfBlockedIp;
         }
         let blocked = if policy.deny_local_network {
-            security::is_private_or_reserved_ip(ip)
+            url::is_private_or_reserved_ip(ip)
         } else {
-            security::is_cloud_metadata_or_reserved_ip(ip)
+            url::is_cloud_metadata_or_reserved_ip(ip)
         };
         if blocked {
             return client::RedirectError.SsrfBlockedIp;
@@ -90,12 +90,12 @@ fn validate_resolved_ips_against_ssrf(
     return client::RedirectError.None;
 }
 
-inline fn is_ssrf_blocked_ip(policy: const security::SsrfGuardPolicy&, ip: const u8[:]) -> bool {
+inline fn is_ssrf_blocked_ip(policy: const url::SsrfPolicy&, ip: const u8[:]) -> bool {
     guard policy.enabled else { return false; }
     return if policy.deny_local_network {
-        security::is_private_or_reserved_ip(ip)
+        url::is_private_or_reserved_ip(ip)
     } else {
-        security::is_cloud_metadata_or_reserved_ip(ip)
+        url::is_cloud_metadata_or_reserved_ip(ip)
     };
 }
 
@@ -133,9 +133,9 @@ fn try_resolve_override_candidate(
     }
     if session.ssrf_guard.enabled {
         let blocked = if session.ssrf_guard.deny_local_network {
-            security::is_private_or_reserved_ip(ov_ip[..])
+            url::is_private_or_reserved_ip(ov_ip[..])
         } else {
-            security::is_cloud_metadata_or_reserved_ip(ov_ip[..])
+            url::is_cloud_metadata_or_reserved_ip(ov_ip[..])
         };
         if blocked {
             return true, http::make_error(
@@ -157,14 +157,14 @@ fn try_resolve_override_candidate(
 }
 
 fn collect_ipv4_dns_candidates(
-    ssrf_guard: const security::SsrfGuardPolicy&,
+    ssrf_guard: const url::SsrfPolicy&,
     a_entry:    const dns::CacheEntry&,
     port_num:   u16,
     out_list:   net::DnsCandidate[..8]&,
 ) -> bool {
     var ip4_buf: u8[..64] = [];
     for ip4 in a_entry.ipv4_hints {
-        core::format_ipv4_u32(ip4, ip4_buf);
+        url::format_ipv4_u32(ip4, ip4_buf);
         guard !is_ssrf_blocked_ip(ssrf_guard, ip4_buf[..]) else { return false; }
         let _ = out_list.try_push(
             net::new_dns_candidate(net::AddressFamily.IPv4, ip4_buf[..], port_num, net::L4Protocol.Tcp, 40),
@@ -174,14 +174,14 @@ fn collect_ipv4_dns_candidates(
 }
 
 fn collect_ipv6_dns_candidates(
-    ssrf_guard: const security::SsrfGuardPolicy&,
+    ssrf_guard: const url::SsrfPolicy&,
     aaaa_entry: const dns::CacheEntry&,
     port_num:   u16,
     out_list:   net::DnsCandidate[..8]&,
 ) -> bool {
     var ip6_buf: u8[..64] = [];
     for &ip6 in aaaa_entry.ipv6_hints {
-        core::format_ipv6_bytes(ip6, ip6_buf);
+        url::format_ipv6_bytes(ip6, ip6_buf);
         guard !is_ssrf_blocked_ip(ssrf_guard, ip6_buf[..]) else { return false; }
         let _ = out_list.try_push(
             net::new_dns_candidate(net::AddressFamily.IPv6, ip6_buf[..], port_num, net::L4Protocol.Tcp, 50),
@@ -190,18 +190,18 @@ fn collect_ipv6_dns_candidates(
     return true;
 }
 
-inline fn is_ssrf_blocked_port(policy: const security::SsrfGuardPolicy&, port: u16) -> bool {
+inline fn is_ssrf_blocked_port(policy: const url::SsrfPolicy&, port: u16) -> bool {
     guard policy.enabled else { return false; }
     let port_val = port as i32;
     if policy.denied_ports.contains(port_val) { return true; }
     if policy.allowed_ports.len > 0 {
         return !policy.allowed_ports.contains(port_val);
     }
-    return policy.deny_local_network && security::is_dangerous_service_port(port_val);
+    return policy.deny_local_network && url::is_dangerous_service_port(port_val);
 }
 
 fn append_svcb_hint_candidate(
-    ssrf_guard: const security::SsrfGuardPolicy&,
+    ssrf_guard: const url::SsrfPolicy&,
     ip_str:     const u8[:],
     fam:        net::AddressFamily,
     eff_port:   u16,
@@ -216,7 +216,7 @@ fn append_svcb_hint_candidate(
 }
 
 fn collect_https_svcb_hint_candidates(
-    ssrf_guard: const security::SsrfGuardPolicy&,
+    ssrf_guard: const url::SsrfPolicy&,
     meta:       const net::ConnectionEndpointMetadata&,
     eff_port:   u16,
     task:       net::DnsRaceTask&,
@@ -298,11 +298,11 @@ fn append_resolved_ip_hint(
     aaaa_entry: dns::CacheEntry&,
 ) {
     if ip.contains_byte(':') {
-        let oct6, ok6 = core::parse_ipv6_octets(ip);
+        let oct6, ok6 = url::parse_ipv6_octets(ip);
         if ok6 { let _ = aaaa_entry.ipv6_hints.try_push(oct6); }
         return;
     }
-    let ip4, ok4 = core::parse_ipv4_u32(ip);
+    let ip4, ok4 = url::parse_ipv4_u32(ip);
     if ok4 { let _ = a_entry.ipv4_hints.try_push(ip4); }
 }
 
@@ -313,7 +313,7 @@ fn cache_resolved_system_dns(
     now_sec:      i64,
 ) {
     guard host_str.len > 0 && host_str.len <= 255 else { return; }
-    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    let _, is_ip_lit = url::parse_ip_addr(host_str);
     guard !is_ip_lit else { return; }
 
     var a_entry = dns::CacheEntry {
@@ -419,7 +419,7 @@ fn execute_dot_live_query(
         calc_effective_timeout_ms(session.timeout_ms, 0)
     };
     let start_ns = core::sim_now_ns();
-    let deadline_ns = core::add_sat_i64(start_ns, core::mul_sat_i64(timeout_ms, 1000000));
+    let deadline_ns = goose_core::add_sat_i64(start_ns, goose_core::mul_sat_i64(timeout_ms, 1000000));
     let sock = net::tcp_connect(host_str, port_num, timeout_ms);
     guard sock > 0 else { return dns::Response { .. }, false; }
 
@@ -431,14 +431,14 @@ fn execute_dot_live_query(
     }
     defer tls::close(tls_stream);
 
-    let rem_hs_ms = div_euclid(core::sub_sat_i64(deadline_ns, core::sim_now_ns()), 1000000);
+    let rem_hs_ms = div_euclid(goose_core::sub_sat_i64(deadline_ns, core::sim_now_ns()), 1000000);
     guard rem_hs_ms > 0 else { return dns::Response { .. }, false; }
     let eff_hs_ms = min(rem_hs_ms, timeout_ms) as u32;
     guard tls::tls_io_handshake(tls_stream, eff_hs_ms) == tls::TlsBackendStatus.Ok else {
         return dns::Response { .. }, false;
     }
 
-    let rem_ex_ms = div_euclid(core::sub_sat_i64(deadline_ns, core::sim_now_ns()), 1000000);
+    let rem_ex_ms = div_euclid(goose_core::sub_sat_i64(deadline_ns, core::sim_now_ns()), 1000000);
     guard rem_ex_ms > 0 else { return dns::Response { .. }, false; }
     let eff_ex_ms = min(rem_ex_ms, timeout_ms) as u32;
     var resp = dns::Response { .. };
@@ -462,7 +462,7 @@ fn try_resolve_dot_ips(
     resolved_ips: u8[..64][..16]&,
 ) -> bool {
     guard session.enable_dot else { return false; }
-    let _, is_ip = core::parse_ip_addr(host_str);
+    let _, is_ip = url::parse_ip_addr(host_str);
     guard !is_ip else { return false; }
 
     var ip_buf: u8[..64] = [];
@@ -471,7 +471,7 @@ fn try_resolve_dot_ips(
         if ok6 {
             for &ip6 in r6.aaaa_records {
                 ip_buf.clear();
-                core::format_ipv6_bytes(ip6, ip_buf);
+                url::format_ipv6_bytes(ip6, ip_buf);
                 let _ = resolved_ips.try_push(ip_buf);
             }
         }
@@ -481,7 +481,7 @@ fn try_resolve_dot_ips(
         if ok4 {
             for ip4 in r4.a_records {
                 ip_buf.clear();
-                core::format_ipv4_u32(ip4, ip_buf);
+                url::format_ipv4_u32(ip4, ip_buf);
                 let _ = resolved_ips.try_push(ip_buf);
             }
         }
@@ -495,7 +495,7 @@ fn try_resolve_doh_ips(
     resolved_ips: u8[..64][..16]&,
 ) -> bool {
     guard session.enable_doh else { return false; }
-    let _, is_ip = core::parse_ip_addr(host_str);
+    let _, is_ip = url::parse_ip_addr(host_str);
     guard !is_ip else { return false; }
 
     var ip_buf: u8[..64] = [];
@@ -504,7 +504,7 @@ fn try_resolve_doh_ips(
         if ok6 {
             for &ip6 in r6.aaaa_records {
                 ip_buf.clear();
-                core::format_ipv6_bytes(ip6, ip_buf);
+                url::format_ipv6_bytes(ip6, ip_buf);
                 let _ = resolved_ips.try_push(ip_buf);
             }
         }
@@ -514,7 +514,7 @@ fn try_resolve_doh_ips(
         if ok4 {
             for ip4 in r4.a_records {
                 ip_buf.clear();
-                core::format_ipv4_u32(ip4, ip_buf);
+                url::format_ipv4_u32(ip4, ip_buf);
                 let _ = resolved_ips.try_push(ip_buf);
             }
         }
@@ -567,7 +567,7 @@ fn resolve_direct_dns_candidates(
     out_candidates: net::DnsCandidate[..32]&,
 ) -> http::Error {
     var resolved_ips: u8[..64][..16] = [];
-    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    let _, is_ip_lit = url::parse_ip_addr(host_str);
     if session.enable_dot && !is_ip_lit {
         guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
@@ -595,7 +595,7 @@ fn resolve_system_dns_candidates(
     out_candidates: net::DnsCandidate[..32]&,
 ) -> http::Error {
     var resolved_ips: u8[..64][..16] = [];
-    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    let _, is_ip_lit = url::parse_ip_addr(host_str);
     if session.enable_dot && !is_ip_lit {
         guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
@@ -689,7 +689,7 @@ fn resolve_bootstrap_dns_candidates(
     out_candidates: net::DnsCandidate[..32]&,
 ) -> http::Error {
     var resolved_ips: u8[..64][..16] = [];
-    let _, is_ip_lit = core::parse_ip_addr(host_str);
+    let _, is_ip_lit = url::parse_ip_addr(host_str);
     if session.enable_dot && !is_ip_lit {
         guard try_resolve_dot_ips(session, host_str, resolved_ips) else {
             return http::make_error(rfc::STATUS_BAD_GATEWAY, "dns", "DoT DNS resolution failed (fail-closed)");
@@ -718,14 +718,14 @@ fn prepare_live_host_candidates_no_ech(
         return true, ov_err;
     }
 
-    let now_ms = core::mul_sat_i64(now_sec, 1000);
+    let now_ms = goose_core::mul_sat_i64(now_sec, 1000);
     guard collect_cached_address_candidates(session, host_str, port_num, now_sec, task) else {
         return true, http::make_error(rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: DNS rebinding to private IP blocked");
     }
     if session.ip_family == net::IpFamily.Ipv6Only { task.ipv4_candidates.clear(); }
     if session.ip_family == net::IpFamily.Ipv4Only { task.ipv6_candidates.clear(); }
 
-    let _ = task.check_dns_resolution_delay_tick(core::add_sat_i64(now_ms, rfc::HE_RESOLUTION_DELAY_MS));
+    let _ = task.check_dns_resolution_delay_tick(goose_core::add_sat_i64(now_ms, rfc::HE_RESOLUTION_DELAY_MS));
     let pref_fam, _ = net::lookup_preferred_family(session.af_cache, host_str, now_sec);
     net::interleave_candidates_by_preference(
         task.ipv6_candidates[..], task.ipv4_candidates[..], pref_fam, out_candidates,
@@ -840,7 +840,7 @@ fn resolve_and_validate_live_host<B>(
         return http::Error { .. };
     }
 
-    let now_ms = core::mul_sat_i64(now_sec, 1000);
+    let now_ms = goose_core::mul_sat_i64(now_sec, 1000);
     var task = net::new_dns_race_task(port_num);
 
     guard collect_cached_address_candidates(session, host_str, port_num, now_sec, task) else {
@@ -858,7 +858,7 @@ fn resolve_and_validate_live_host<B>(
     if session.ip_family == net::IpFamily.Ipv6Only { task.ipv4_candidates.clear(); }
     if session.ip_family == net::IpFamily.Ipv4Only { task.ipv6_candidates.clear(); }
 
-    let _ = task.check_dns_resolution_delay_tick(core::add_sat_i64(now_ms, rfc::HE_RESOLUTION_DELAY_MS));
+    let _ = task.check_dns_resolution_delay_tick(goose_core::add_sat_i64(now_ms, rfc::HE_RESOLUTION_DELAY_MS));
     let pref_fam, _ = net::lookup_preferred_family(session.af_cache, host_str, now_sec);
     net::interleave_candidates_by_preference(
         task.ipv6_candidates[..], task.ipv4_candidates[..], pref_fam, out_candidates,
@@ -896,7 +896,7 @@ fn normalize_no_proxy_host(raw: const u8[:]) -> const u8[:] {
 }
 
 fn match_no_proxy_domain_suffix(pat: const u8[:], norm_host: const u8[:]) -> bool {
-    let dot_sfx = if pat.len >= 2 && core::starts_with(pat, "*.") { pat[1..] } else { pat };
+    let dot_sfx = if pat.len >= 2 && goose_core::starts_with(pat, "*.") { pat[1..] } else { pat };
     let clean_sfx = dot_sfx.trim_end_byte('.');
     guard clean_sfx.len > 1 else { return false; }
     return norm_host.ends_with_fold(clean_sfx) || norm_host.eq_ascii_fold(clean_sfx[1..]);
@@ -906,21 +906,21 @@ fn match_no_proxy_pattern(pattern: const u8[:], norm_host: const u8[:]) -> bool 
     let pat = pattern.trim_ascii_space();
     guard pat.len > 0 && norm_host.len > 0 else { return false; }
     if pat == "*" { return true; }
-    if pat.eq_ascii_fold("localhost") { return security::is_localhost_name(norm_host); }
+    if pat.eq_ascii_fold("localhost") { return url::is_localhost_name(norm_host); }
     if pat.contains_byte('/') {
-        let cidr, ok_cidr = core::parse_cidr(pat);
-        let hip, ok_hip = core::parse_ip_addr(norm_host);
-        return ok_cidr && ok_hip && core::cidr_contains_ip(cidr, hip);
+        let cidr, ok_cidr = url::parse_cidr(pat);
+        let hip, ok_hip = url::parse_ip_addr(norm_host);
+        return ok_cidr && ok_hip && url::cidr_contains_ip(cidr, hip);
     }
-    if core::starts_with(pat, ".") || core::starts_with(pat, "*.") {
+    if goose_core::starts_with(pat, ".") || goose_core::starts_with(pat, "*.") {
         return match_no_proxy_domain_suffix(pat, norm_host);
     }
     let norm_pat = normalize_no_proxy_host(pat);
     guard norm_pat.len > 0 else { return false; }
-    let pip, ok_pip = core::parse_ip_addr(norm_pat);
+    let pip, ok_pip = url::parse_ip_addr(norm_pat);
     if ok_pip {
-        let hip, ok_hip = core::parse_ip_addr(norm_host);
-        return ok_hip && core::ip_addr_equals(pip, hip);
+        let hip, ok_hip = url::parse_ip_addr(norm_host);
+        return ok_hip && url::ip_addr_equals(pip, hip);
     }
     return norm_host.eq_ascii_fold(norm_pat);
 }
@@ -931,9 +931,9 @@ fn matches_env_no_proxy(norm_host: const u8[:]) -> bool {
         raw.clear();
         guard env("no_proxy", raw) && raw.len > 0 else { return false; }
     }
-    var tokenizer = core::make_byte_tokenizer(raw[..], ',');
+    var tokenizer = goose_core::make_byte_tokenizer(raw[..], ',');
     loop {
-        let tok, has_tok = core::token_next(tokenizer);
+        let tok, has_tok = goose_core::token_next(tokenizer);
         guard has_tok else { break; }
         if match_no_proxy_pattern(tok, norm_host) {
             return true;
@@ -964,7 +964,7 @@ fn resolve_env_proxy_url(is_https: bool, out_url: u8[..256]&) -> bool, bool {
     return read_first_non_empty_env(http_vars[..], out_url);
 }
 
-fn hash_proxy_url_creds(p_url: const core::Url&) -> u64 {
+fn hash_proxy_url_creds(p_url: const url::Url&) -> u64 {
     let user = p_url.username();
     let pass = p_url.password();
     guard user.len > 0 || pass.len > 0 else { return 0; }
@@ -975,7 +975,7 @@ fn hash_proxy_url_creds(p_url: const core::Url&) -> u64 {
 
 fn build_proxy_chain_from_url(proxy_url: const u8[:]) -> net::ProxyChain, bool {
     guard proxy_url.len > 0 else { return net::new_direct_proxy_chain(), true; }
-    let p_url = core::new_url(proxy_url);
+    let p_url, _ = url::parse(proxy_url);
     guard p_url.valid && p_url.hostname().len > 0 else { return net::new_direct_proxy_chain(), false; }
     let sc = p_url.scheme();
     var p_scheme = net::ProxyScheme.Http;
@@ -1007,7 +1007,7 @@ fn resolve_hop_proxy_chain(session: const client::Session&) -> net::ProxyChain, 
     if session.proxy_url.len == 0 {
         return net::new_direct_proxy_chain(), true;
     }
-    let p_url = core::new_url(session.proxy_url[..]);
+    let p_url, _ = url::parse(session.proxy_url[..]);
     guard p_url.valid && p_url.hostname().len > 0 else {
         return net::new_direct_proxy_chain(), false;
     }
@@ -1254,7 +1254,7 @@ fn dial_proxy_hop(
     }
     var proxy_ready = false;
     defer if !proxy_ready { net::fd_close(sock); };
-    let p_url = core::new_url(proxy_url);
+    let p_url, _ = url::parse(proxy_url);
     let p_user = p_url.username();
     let p_pass = p_url.password();
     if ps.scheme == net::ProxyScheme.Socks5 || ps.scheme == net::ProxyScheme.Socks5h {
@@ -1297,7 +1297,7 @@ fn dial_proxy_hop(
 }
 
 inline fn tick_attempt_cadence(mgr: net::AttemptManager&, now_ms: i64) {
-    let _ = mgr.tick_attempt_manager(core::add_sat_i64(now_ms, mgr.effective_cad_ms));
+    let _ = mgr.tick_attempt_manager(goose_core::add_sat_i64(now_ms, mgr.effective_cad_ms));
 }
 
 fn launch_he_candidate_attempt(
@@ -1383,8 +1383,8 @@ fn run_he_race_epoll_loop(
     let max_cands = min(candidates.len, 16);
     let start_ns = max(core::sim_now_ns(), 0);
     let tmo_ms: i64 = if eff_timeout > 0 { eff_timeout } else { 5000 };
-    let deadline_ns = core::add_sat_i64(start_ns, core::mul_sat_i64(tmo_ms, 1000000));
-    let cad_ns = core::mul_sat_i64(max(mgr.effective_cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS), 1000000);
+    let deadline_ns = goose_core::add_sat_i64(start_ns, goose_core::mul_sat_i64(tmo_ms, 1000000));
+    let cad_ns = goose_core::mul_sat_i64(max(mgr.effective_cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS), 1000000);
     var next_idx:   i64 = 0;
     var active_cnt: i64 = 0;
     var next_launch_ns = start_ns;
@@ -1404,7 +1404,7 @@ fn run_he_race_epoll_loop(
             }
             next_idx += 1;
             let now_l = max(core::sim_now_ns(), 0);
-            next_launch_ns = if now_l <= core::I64_MAX - cad_ns { now_l + cad_ns } else { core::I64_MAX };
+            next_launch_ns = if now_l <= goose_core::I64_MAX - cad_ns { now_l + cad_ns } else { goose_core::I64_MAX };
         }
         guard active_cnt > 0 || next_idx < max_cands else { return false; }
         var wake_ns = deadline_ns;
@@ -1417,10 +1417,10 @@ fn run_he_race_epoll_loop(
             out_res.sock = win_fd;
             return true;
         }
-        let cad_now = if now_ms <= core::I64_MAX - rfc::HE_DEFAULT_CAD_MS {
+        let cad_now = if now_ms <= goose_core::I64_MAX - rfc::HE_DEFAULT_CAD_MS {
             now_ms + rfc::HE_DEFAULT_CAD_MS
         } else {
-            core::I64_MAX
+            goose_core::I64_MAX
         };
         tick_attempt_cadence(mgr, cad_now);
     }
@@ -1596,7 +1596,7 @@ fn establish_pooled_connection(
     let cap_connect_tls = spec.is_https && session.tls_handshake_timeout_ms <= 0 &&
         session.connect_timeout_ms > 0 && spec.connect_timeout_ms > 0;
     let conn_dl_ns = if cap_connect_tls {
-        core::add_sat_i64(core::sim_now_ns(), core::mul_sat_i64(spec.connect_timeout_ms, 1000000))
+        goose_core::add_sat_i64(core::sim_now_ns(), goose_core::mul_sat_i64(spec.connect_timeout_ms, 1000000))
     } else {
         0
     };
@@ -1614,7 +1614,7 @@ fn establish_pooled_connection(
     guard http::ok(dial_err) else { return -1, dial_err; }
     var eff_spec = spec;
     if cap_connect_tls {
-        let rem_ns = core::sub_sat_i64(conn_dl_ns, core::sim_now_ns());
+        let rem_ns = goose_core::sub_sat_i64(conn_dl_ns, core::sim_now_ns());
         guard rem_ns > 0 else {
             net::fd_close(dial_res.sock);
             return -1, http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "tls", "connect timeout exhausted before TLS");

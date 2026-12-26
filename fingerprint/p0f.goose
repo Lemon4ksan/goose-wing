@@ -17,6 +17,7 @@
 namespace wing_fingerprint;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .types;
 import .p0f_internal;
@@ -321,13 +322,13 @@ fn to_socket_opts(sig: const P0fSignature&, base_mss: i32 = 1460) -> P0fSocketOp
             }
         },
         Mss => {
-            let prod = core::mul_sat_u64(eff_mss, max(sig.window_size, 0) as u64);
+            let prod = goose_core::mul_sat_u64(eff_mss, max(sig.window_size, 0) as u64);
             opts.receive_buffer_size = min(prod, 2147483647) as i32;
         },
         Mtu => {
             let hdr_len: u64 = if sig.ip_version == 6 { 60 } else { 40 };
-            let mtu = core::add_sat_u64(eff_mss, hdr_len);
-            let prod = core::mul_sat_u64(mtu, max(sig.window_size, 0) as u64);
+            let mtu = goose_core::add_sat_u64(eff_mss, hdr_len);
+            let prod = goose_core::mul_sat_u64(mtu, max(sig.window_size, 0) as u64);
             opts.receive_buffer_size = min(prod, 2147483647) as i32;
         },
         _ => {},

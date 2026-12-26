@@ -20,6 +20,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -198,11 +200,11 @@ fn test_wave2_proxy_cookie_cache_policies(t: lit::T&) {
         var wire_req: u8[>..] = [];
         let _, ok_p = proxy::prepare_proxy_request(rp, "GET", "/api", hdrs, "203.0.113.10", "https", "", wire_req);
         sub.assert_true(ok_p, "Proxy request serialized");
-        sub.assert_false(core::contains(wire_req[..], "1.2.3.4"), "Spoofed X-Real-IP stripped");
-        sub.assert_false(core::contains(wire_req[..], "5.6.7.8"), "Spoofed True-Client-IP stripped");
-        sub.assert_false(core::contains(wire_req[..], "9.9.9.9"), "Underscore X_Real_IP stripped");
-        sub.assert_false(core::contains(wire_req[..], "drop-me"), "Custom Connection hop header stripped");
-        sub.assert_true(core::contains(wire_req[..], "Bearer top-secret"), "Authorization preserved despite Connection smuggling");
+        sub.assert_false(goose_core::contains(wire_req[..], "1.2.3.4"), "Spoofed X-Real-IP stripped");
+        sub.assert_false(goose_core::contains(wire_req[..], "5.6.7.8"), "Spoofed True-Client-IP stripped");
+        sub.assert_false(goose_core::contains(wire_req[..], "9.9.9.9"), "Underscore X_Real_IP stripped");
+        sub.assert_false(goose_core::contains(wire_req[..], "drop-me"), "Custom Connection hop header stripped");
+        sub.assert_true(goose_core::contains(wire_req[..], "Bearer top-secret"), "Authorization preserved despite Connection smuggling");
 
         var hop_src = http::HeaderMap { .. };
         http::append_header(hop_src, "Connection", "Authorization, Cookie, Content-Security-Policy, X-Custom-Hop");
@@ -242,7 +244,7 @@ fn test_wave2_proxy_cookie_cache_policies(t: lit::T&) {
         let pp_wire = "PROXY TCP4 198.51.100.77 10.0.0.1 61234 8080\r\nGET /ok HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         let _, ok_pp = server::handle_connection_wire(srv_pp, "127.0.0.1", pp_wire, 1700000000, pp_out);
         sub.assert_false(ok_pp, "Empty proxy_protocol_trusted_cidrs fails closed");
-        sub.assert_true(core::contains(pp_out[..], "400 Bad Request"), "Untrusted PROXY protocol emits 400");
+        sub.assert_true(goose_core::contains(pp_out[..], "400 Bad Request"), "Untrusted PROXY protocol emits 400");
     };
 
     t.run("Cookie Jar evicts non-Secure before Secure & PSL rejects fallback public suffixes") { sub =>
@@ -346,7 +348,7 @@ fn test_wave2_framing_mux_realtime(t: lit::T&) {
         );
         // Never-Indexed indexed-name prefix is 0001xxxx (0x10..0x1F)
         sub.assert_true((hp_out[0] & 0xF0) == 0x10, "HPACK cookie forced to NeverIndexed (0x10)");
-        sub.assert_true(core::contains(hp_out[..], ck_val), "HPACK cookie disables Huffman (cleartext length)");
+        sub.assert_true(goose_core::contains(hp_out[..], ck_val), "HPACK cookie disables Huffman (cleartext length)");
 
         var qp_out: u8[..128] = [];
         sub.require_true(
@@ -355,7 +357,7 @@ fn test_wave2_framing_mux_realtime(t: lit::T&) {
         );
         // QPACK Literal Field Line With Name Reference + Never-Indexed N=1 static T=1 => 0111xxxx (0x70..0x7F)
         sub.assert_true((qp_out[0] & 0xF0) == 0x70, "QPACK cookie forced to NeverIndexed (0x70)");
-        sub.assert_true(core::contains(qp_out[..], "secret=abc123"), "QPACK cookie disables Huffman (cleartext length)");
+        sub.assert_true(goose_core::contains(qp_out[..], "secret=abc123"), "QPACK cookie disables Huffman (cleartext length)");
     };
 
     t.run("WebSocket Origin check, gRPC trailer CRLF/CT guards, and SSE CTL/rollback invariants") { sub =>
@@ -649,7 +651,7 @@ fn test_w3_bloom_and_router_invariants(sub: lit::T&) {
     for i in 68 {
         idx_hdr.clear();
         let _ = idx_hdr.try_append("X-Fill-");
-        core::format_i64_dec(i, idx_hdr);
+        goose_core::format_i64_dec(i, idx_hdr);
         let _ = http::append_header_spill(map, arena, idx_hdr[..], "1");
     }
     sub.assert_true(http::append_header_spill(map, arena, "User-Agent", "wing/1.0"), "spilled well-known header appended");
@@ -801,8 +803,8 @@ fn test_w3_problem_x509_and_cookies(sub: lit::T&) {
     };
     let pres = http::new_problem_response(prob);
     sub.assert_true(http::header(pres, "X-Content-Type-Options") == "nosniff", "WB2-06 sets nosniff");
-    sub.assert_false(core::contains(pres.body[..], "javascript:"), "WB2-06 rejects javascript: type_uri");
-    sub.assert_false(core::contains(pres.body[..], "internal trace secret"), "WB2-06 redact_5xx hides detail");
+    sub.assert_false(goose_core::contains(pres.body[..], "javascript:"), "WB2-06 rejects javascript: type_uri");
+    sub.assert_false(goose_core::contains(pres.body[..], "internal trace secret"), "WB2-06 redact_5xx hides detail");
 
     // WB2-07: X.509 GeneralizedTime < 2050 rejected
     let bad_val: u8[36] = [
@@ -889,8 +891,8 @@ fn test_w3_pool_redirect_and_ssrf_defaults(sub: lit::T&) {
     let resp, err = c2.do(req);
     sub.assert_true(http::ok(err) && resp.status_code == 200, "WB3-013 cross-origin redirect follows");
 
-    let u_bad, u_ok = core::parse_url("https://user:pass@evil.example/cb");
-    sub.assert_true(u_ok == core::UrlParseError.None && (u_bad.username().len > 0 || u_bad.password().len > 0), "parsed userinfo");
+    let u_bad, u_ok = url::parse("https://user:pass@evil.example/cb");
+    sub.assert_true(u_ok == url::ParseError.None && (u_bad.username().len > 0 || u_bad.password().len > 0), "parsed userinfo");
 }
 
 fn test_wave3_quic_pools_and_ssrf(t: lit::T&) {
@@ -963,7 +965,7 @@ fn test_w3_server_trace_and_sni_isolation(sub: lit::T&) {
     let _, ok_tr = server::handle_connection_wire(
         srv_mut, "127.0.0.1", "TRACE / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", 1000, wire_trace,
     );
-    sub.assert_true(!ok_tr || core::contains(wire_trace[..], "405"), "TRACE returns 405 when allow_trace=false");
+    sub.assert_true(!ok_tr || goose_core::contains(wire_trace[..], "405"), "TRACE returns 405 when allow_trace=false");
 
     var h3s = http3::h3_edge_open();
     defer http3::h3_edge_close(h3s);
@@ -1108,14 +1110,14 @@ fn test_wave5_server_hardening(sub: lit::T&) {
     sub.assert_true(tiny_wire.len == 0, "SRV-01 tiny wire rolls back cleanly without panic");
     var wire_out: u8[..4096] = [];
     server::serialize_http1_response(res, "wing/1.0", wire_out);
-    sub.assert_true(wire_out.len > 0 && core::contains(wire_out[..], "hello-world-response-body"), "SRV-01 normal H1 serializes");
+    sub.assert_true(wire_out.len > 0 && goose_core::contains(wire_out[..], "hello-world-response-body"), "SRV-01 normal H1 serializes");
 
     // M7: HeaderMap slab overflow between 8 KiB and 16 KiB returns 431 HeadersTooLarge, not 400.
     var big_hdr_req: u8[>..] = [];
     big_hdr_req.append("GET / HTTP/1.1\r\nHost: example.com\r\n");
     for h_i in 10 {
         big_hdr_req.append("X-Pad-");
-        core::format_u64_dec(h_i as u64, big_hdr_req);
+        goose_core::format_u64_dec(h_i as u64, big_hdr_req);
         big_hdr_req.append(": ");
         for _ in 900 {
             big_hdr_req.push('a');
@@ -1134,7 +1136,7 @@ fn test_wave5_client_and_http_hardening(sub: lit::T&) {
     sub.assert_true(http::hsts_cache_update(hsts_cache, "github.com", "max-age=31536000", 1000), "H-1 HSTS recorded");
     var out_u: u8[..2048] = [];
     let ok_bs = http::hsts_upgrade_url(hsts_cache, "http://github.com\\secret", 1001, out_u);
-    sub.assert_true(ok_bs && core::starts_with(out_u[..], "https://github.com"), "H-1 backslash authority upgraded");
+    sub.assert_true(ok_bs && goose_core::starts_with(out_u[..], "https://github.com"), "H-1 backslash authority upgraded");
 
     var max_http: u8[..2048] = [];
     max_http.append("http://github.com/");
@@ -1157,14 +1159,14 @@ fn test_wave5_client_and_http_hardening(sub: lit::T&) {
             q_b.push('&');
         }
         q_a.append("k");
-        core::format_u64_dec(i as u64, q_a);
+        goose_core::format_u64_dec(i as u64, q_a);
         q_a.push('=');
         for j in 220 {
             q_a.push('v');
         }
         let rev = 4 - i;
         q_b.append("k");
-        core::format_u64_dec(rev as u64, q_b);
+        goose_core::format_u64_dec(rev as u64, q_b);
         q_b.push('=');
         for j in 220 {
             q_b.push('v');
@@ -1223,10 +1225,10 @@ fn test_wave5_client_and_http_hardening(sub: lit::T&) {
     // H11: UDP peer IP canonicalization compares IPv6 forms and IPv4-mapped IPv6 equally.
     let ip6_a, ok_a = net::canonicalize_udp_peer_ip("[2001:DB8::1]");
     let ip6_b, ok_b = net::canonicalize_udp_peer_ip("2001:0db8:0:0:0:0:0:1");
-    sub.assert_true(ok_a && ok_b && core::ip_addr_equals(ip6_a, ip6_b), "H11 IPv6 forms match");
+    sub.assert_true(ok_a && ok_b && url::ip_addr_equals(ip6_a, ip6_b), "H11 IPv6 forms match");
     let ip4_a, ok_4a = net::canonicalize_udp_peer_ip("::ffff:127.0.0.1");
     let ip4_b, ok_4b = net::canonicalize_udp_peer_ip("127.0.0.1");
-    sub.assert_true(ok_4a && ok_4b && core::ip_addr_equals(ip4_a, ip4_b), "H11 v4-mapped matches v4");
+    sub.assert_true(ok_4a && ok_4b && url::ip_addr_equals(ip4_a, ip4_b), "H11 v4-mapped matches v4");
 
     // H14: sign_response_ed25519 rolls back Content-Digest on failure and verifies HEAD/304 responses.
     var bad_sig_res = http::Response { status_code: 200, .. };
@@ -1301,7 +1303,7 @@ fn test_wave5_h2_and_h1_client_hardening(sub: lit::T&) {
     );
     sub.assert_true(st_many == client_internal::H2RecvStatus.Complete, "H12 200x 1B DATA succeeds");
     sub.assert_true(resp_many.body.len == 200, "H12 all 200 bytes collected");
-    sub.assert_true(ctrl_out.len == 13 && core::read_be_u32(ctrl_out[..], 9) == 200, "H12 coalesced conn WU=200");
+    sub.assert_true(ctrl_out.len == 13 && goose_core::read_be_u32(ctrl_out[..], 9) == 200, "H12 coalesced conn WU=200");
 
     // H13: H2 and H1 chunked body limits propagate BodyTooLarge / body_limit_exceeded.
     var rx_over: u8[..128] = [];

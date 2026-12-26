@@ -7,8 +7,10 @@
 // RUN: %t.exe
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import core from "../../..";
+import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -91,7 +93,7 @@ fn test_root_and_ufcs(t: lit::T&) {
         sub.assert_bytes_eq(dyn[..], "EF");
 
         var qv: u8[..16] = [];
-        sub.assert_true("k=v&f".get_query_param_fast("k", qv) == core::QueryParamMatch.Value);
+        sub.assert_true("k=v&f".get_query_param_fast("k", qv) == url::QueryParamMatch.Value);
         sub.assert_true("k=v&f".has_query_param_fast("f"));
 
         var m64: u64 = 0;

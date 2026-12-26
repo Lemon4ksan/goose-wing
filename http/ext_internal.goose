@@ -13,6 +13,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.altsvc;
 import http.cache.cache_control;
@@ -59,7 +61,7 @@ fn parse_altsvc_param(param_str: const u8[:], ep: http::AltSvcEndpoint&) -> bool
     if p_name == "ma" {
         guard p_val.len > 0 else { return false; }
         for b in p_val[..] {
-            guard core::is_ascii_digit(b) else { return false; }
+            guard goose_core::is_ascii_digit(b) else { return false; }
         }
         let num, num_ok = p_val[..].parse_u32_dec();
         guard num_ok else { return false; }
@@ -110,11 +112,11 @@ inline fn is_valid_altsvc_host(host_part: const u8[:]) -> bool {
         let last_idx = host_part.len - 1;
         guard host_part[last_idx] == ']' else { return false; }
         let inner = host_part[1..last_idx];
-        let _, ok_v6 = core::parse_ipv6_octets(inner);
+        let _, ok_v6 = url::parse_ipv6_octets(inner);
         return ok_v6;
     }
     for b in host_part {
-        let ok_ch = core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_';
+        let ok_ch = goose_core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_';
         guard ok_ch else { return false; }
     }
     return true;
@@ -144,10 +146,10 @@ fn decode_altsvc_proto_id(proto_token: const u8[:], out_proto: u8[..16]&) -> boo
             let hex_pair = proto_token[i + 1..i + 3];
             guard is_upper_hex_digit(hex_pair[0]) && is_upper_hex_digit(hex_pair[1]) else { return false; }
             let dec, ok_hex = hex_pair.parse_u8_hex();
-            guard ok_hex && core::is_ascii_printable(dec) && out_proto.try_push(dec) else { return false; }
+            guard ok_hex && goose_core::is_ascii_printable(dec) && out_proto.try_push(dec) else { return false; }
             i += 3;
         } else {
-            guard core::is_tchar(b) && out_proto.try_push(b) else { return false; }
+            guard goose_core::is_tchar(b) && out_proto.try_push(b) else { return false; }
             i += 1;
         }
     }
@@ -438,8 +440,8 @@ fn compute_casper_key(set: const http::CasperSet&, path: const u8[:], etag: cons
     let h_path = core::fnv1a_64(path);
     let h_etag = core::fnv1a_64(etag);
     let combined = core::hash_combine_u64(h_path, h_etag);
-    let total_bits = min(core::add_sat_u64(set.capacity_bits, set.remainder_bits), 14);
-    let drop_bits = core::sub_sat_u64(64, total_bits);
+    let total_bits = min(goose_core::add_sat_u64(set.capacity_bits, set.remainder_bits), 14);
+    let drop_bits = goose_core::sub_sat_u64(64, total_bits);
     let mask = if total_bits == 0 { 0 } else { 0xFFFFFFFFFFFFFFFF >> drop_bits };
     return combined & mask;
 }

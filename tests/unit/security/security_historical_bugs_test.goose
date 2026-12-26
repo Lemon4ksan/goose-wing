@@ -16,6 +16,8 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.ct;
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -250,36 +252,36 @@ fn test_uwebsockets_1662_streaming_utf8_continuation(t: lit::T&) {
     t.run("uWS #1662 / Autobahn 6.x: Incomplete multi-byte codepoint split across frame chunks") { sub =>
         // Euro sign is 3 bytes: 0xE2, 0x82, 0xAC
         let chunk1: u8[2] = [0xE2, 0x82];
-        var dfa: u8 = core::UTF8_DFA_ACCEPT;
-        let ok1_non_final = core::validate_utf8_dfa_chunk(chunk1[..], dfa, false);
+        var dfa: u8 = goose_core::UTF8_DFA_ACCEPT;
+        let ok1_non_final = goose_core::validate_utf8_dfa_chunk(chunk1[..], dfa, false);
         sub.assert_true(ok1_non_final, "Valid prefix of incomplete 3-byte codepoint accepted when non-final");
-        sub.assert_true(dfa != core::UTF8_DFA_ACCEPT, "DFA state remains in multi-byte sequence after chunk1");
+        sub.assert_true(dfa != goose_core::UTF8_DFA_ACCEPT, "DFA state remains in multi-byte sequence after chunk1");
 
-        var dfa_final: u8 = core::UTF8_DFA_ACCEPT;
-        let ok1_final = core::validate_utf8_dfa_chunk(chunk1[..], dfa_final, true);
+        var dfa_final: u8 = goose_core::UTF8_DFA_ACCEPT;
+        let ok1_final = goose_core::validate_utf8_dfa_chunk(chunk1[..], dfa_final, true);
         sub.assert_false(ok1_final, "Incomplete codepoint at final boundary MUST be rejected");
 
         // Complete sequence in assembled buffer
         let full: u8[3] = [0xE2, 0x82, 0xAC];
-        var dfa_full: u8 = core::UTF8_DFA_ACCEPT;
-        let ok_full = core::validate_utf8_dfa_chunk(full[..], dfa_full, true);
+        var dfa_full: u8 = goose_core::UTF8_DFA_ACCEPT;
+        let ok_full = goose_core::validate_utf8_dfa_chunk(full[..], dfa_full, true);
         sub.assert_true(ok_full, "Complete 3-byte codepoint accepted");
-        sub.assert_eq(dfa_full, core::UTF8_DFA_ACCEPT, "DFA returns to accept state");
+        sub.assert_eq(dfa_full, goose_core::UTF8_DFA_ACCEPT, "DFA returns to accept state");
     };
 
     t.run("uWS #1662 / Autobahn 6.x: Overlong UTF-8 prefix rejected immediately") { sub =>
         // Overlong 2-byte: 0xC0 0x80 (ASCII NUL encoded as 2 bytes)
         let overlong: u8[2] = [0xC0, 0x80];
-        var dfa: u8 = core::UTF8_DFA_ACCEPT;
-        let ok_overlong = core::validate_utf8_dfa_chunk(overlong[..], dfa, false);
+        var dfa: u8 = goose_core::UTF8_DFA_ACCEPT;
+        let ok_overlong = goose_core::validate_utf8_dfa_chunk(overlong[..], dfa, false);
         sub.assert_false(ok_overlong, "Overlong prefix must be rejected immediately even on non-final chunk");
     };
 
     t.run("uWS #1662 / Autobahn 6.x: UTF-16 surrogate prefix rejected immediately") { sub =>
         // High surrogate U+D800: 0xED 0xA0 0x80
         let surrogate: u8[2] = [0xED, 0xA0];
-        var dfa: u8 = core::UTF8_DFA_ACCEPT;
-        let ok_surrogate = core::validate_utf8_dfa_chunk(surrogate[..], dfa, false);
+        var dfa: u8 = goose_core::UTF8_DFA_ACCEPT;
+        let ok_surrogate = goose_core::validate_utf8_dfa_chunk(surrogate[..], dfa, false);
         sub.assert_false(ok_surrogate, "Surrogate prefix must be rejected immediately");
     };
 }
@@ -396,9 +398,9 @@ fn test_cve_2026_42507_diagnostic_log_injection_defense(t: lit::T&) {
         var out: u8[..128] = [];
         http::escape_diagnostic_control_chars("admin\r\nSet-Cookie: pwn=1\x00\x1b", out);
 
-        sub.assert_false(core::contains_byte(out[..], 13), "Raw CR (13) must not be present in output");
-        sub.assert_false(core::contains_byte(out[..], 10), "Raw LF (10) must not be present in output");
-        sub.assert_false(core::contains_byte(out[..], 0), "Raw NUL (0) must not be present in output");
+        sub.assert_false(goose_core::contains_byte(out[..], 13), "Raw CR (13) must not be present in output");
+        sub.assert_false(goose_core::contains_byte(out[..], 10), "Raw LF (10) must not be present in output");
+        sub.assert_false(goose_core::contains_byte(out[..], 0), "Raw NUL (0) must not be present in output");
         sub.assert_true(find(out[..], "\\r\\n") >= 0, "CRLF properly escaped as literal '\\r\\n'");
     };
 }
@@ -595,22 +597,22 @@ fn test_rfc4648_base64_canonical_and_malleability_defenses(t: lit::T&) {
 fn test_core_codecs_boundary_and_overflow_defenses(t: lit::T&) {
     t.run("Hex integer parsing with leading zeros and boundary limits") { sub =>
         // Hex with leading zeros MUST succeed
-        let val_1, ok_1 = core::parse_u64_hex("0x00000000000000000001");
+        let val_1, ok_1 = goose_core::parse_u64_hex("0x00000000000000000001");
         sub.assert_true(ok_1, "Hex with leading zeros MUST succeed");
         sub.assert_eq(val_1, 1, "Parsed value must equal 1");
 
-        let val_zero, ok_zero = core::parse_u64_hex("00000000000000000000");
+        let val_zero, ok_zero = goose_core::parse_u64_hex("00000000000000000000");
         sub.assert_true(ok_zero, "Hex with 20 leading zeros MUST succeed");
         sub.assert_eq(val_zero, 0, "Parsed value must equal 0");
 
         // Hex overflow (> 16 significant digits) MUST be rejected
-        let _, ok_overflow = core::parse_u64_hex("0x10000000000000000");
+        let _, ok_overflow = goose_core::parse_u64_hex("0x10000000000000000");
         sub.assert_false(ok_overflow, "Hex with 17 significant digits MUST be rejected as overflow");
     };
 
     t.run("Path percent decode capacity safety") { sub =>
         var out_small: u8[..4] = [];
-        let ok_dec = core::percent_decode("hello_world_too_long", out_small);
+        let ok_dec = url::percent_decode("hello_world_too_long", out_small);
         sub.assert_false(ok_dec, "Percent decode into undersized buffer MUST return false without panic");
     };
 }
@@ -682,7 +684,7 @@ fn test_url_relative_resolution_capacity_defense(t: lit::T&) {
         for i in 1900 {
             long_base.push('a');
         }
-        let base_url = core::new_url(long_base[..]);
+        let base_url, _ = url::parse(long_base[..]);
         sub.assert_true(base_url.valid, "Base URL within 2048 bytes must be valid");
 
         // 1. Fragment-only relative reference causing overflow (> 2048 bytes total)
@@ -691,9 +693,9 @@ fn test_url_relative_resolution_capacity_defense(t: lit::T&) {
         for i in 200 {
             long_frag.push('b');
         }
-        let url_frag, err_frag = core::parse_url_with_base(long_frag[..], base_url);
+        let url_frag, err_frag = url::parse_with_base(long_frag[..], base_url);
         sub.assert_false(url_frag.valid, "Oversized relative fragment reference must fail");
-        sub.assert_true(err_frag == core::UrlParseError.InputTooLong, "Must return InputTooLong instead of aborting");
+        sub.assert_true(err_frag == url::ParseError.InputTooLong, "Must return InputTooLong instead of aborting");
 
         // 2. Query-only relative reference causing overflow
         var long_query: u8[..256] = [];
@@ -701,9 +703,9 @@ fn test_url_relative_resolution_capacity_defense(t: lit::T&) {
         for i in 200 {
             long_query.push('c');
         }
-        let url_query, err_query = core::parse_url_with_base(long_query[..], base_url);
+        let url_query, err_query = url::parse_with_base(long_query[..], base_url);
         sub.assert_false(url_query.valid, "Oversized relative query reference must fail");
-        sub.assert_true(err_query == core::UrlParseError.InputTooLong, "Must return InputTooLong instead of aborting");
+        sub.assert_true(err_query == url::ParseError.InputTooLong, "Must return InputTooLong instead of aborting");
 
         // 3. Directory-relative path reference with base trailing slash causing combined path overflow
         var long_dir_base: u8[..2048] = [];
@@ -712,16 +714,16 @@ fn test_url_relative_resolution_capacity_defense(t: lit::T&) {
             long_dir_base.push('a');
         }
         long_dir_base.push('/');
-        let dir_base_url = core::new_url(long_dir_base[..]);
+        let dir_base_url, _ = url::parse(long_dir_base[..]);
         sub.assert_true(dir_base_url.valid, "Base URL with trailing slash must be valid");
 
         var long_rel_path: u8[..256] = [];
         for i in 200 {
             long_rel_path.push('d');
         }
-        let url_path, err_path = core::parse_url_with_base(long_rel_path[..], dir_base_url);
+        let url_path, err_path = url::parse_with_base(long_rel_path[..], dir_base_url);
         sub.assert_false(url_path.valid, "Oversized relative directory path reference must fail");
-        sub.assert_true(err_path == core::UrlParseError.InputTooLong, "Must return InputTooLong instead of aborting");
+        sub.assert_true(err_path == url::ParseError.InputTooLong, "Must return InputTooLong instead of aborting");
 
         // 4. Opaque base URL fragment resolution causing overflow
         var long_opaque_base: u8[..2048] = [];
@@ -730,7 +732,7 @@ fn test_url_relative_resolution_capacity_defense(t: lit::T&) {
             long_opaque_base.push('u');
         }
         long_opaque_base.append("@example.com");
-        let opaque_base = core::new_url(long_opaque_base[..]);
+        let opaque_base, _ = url::parse(long_opaque_base[..]);
         sub.assert_true(opaque_base.valid, "Opaque base URL must be valid");
 
         var long_frag_opaque: u8[..256] = [];
@@ -738,9 +740,9 @@ fn test_url_relative_resolution_capacity_defense(t: lit::T&) {
         for i in 200 {
             long_frag_opaque.push('f');
         }
-        let url_opaque, err_opaque = core::parse_url_with_base(long_frag_opaque[..], opaque_base);
+        let url_opaque, err_opaque = url::parse_with_base(long_frag_opaque[..], opaque_base);
         sub.assert_false(url_opaque.valid, "Oversized fragment on opaque base must fail");
-        sub.assert_true(err_opaque == core::UrlParseError.InputTooLong, "Opaque fragment overflow returns InputTooLong");
+        sub.assert_true(err_opaque == url::ParseError.InputTooLong, "Opaque fragment overflow returns InputTooLong");
     };
 }
 
@@ -753,37 +755,37 @@ fn test_url_query_delimiter_and_decoding_defenses(t: lit::T&) {
 
         // 1. get_query_param_fast must not leak fragment parameters
         var out_val: u8[..64] = [];
-        let match_admin = core::get_query_param_fast(poisoned_query, "admin", out_val);
-        sub.assert_true(match_admin == core::QueryParamMatch.Missing, "Injected fragment param 'admin' must not be found by get_query_param_fast");
+        let match_admin = url::get_query_param(poisoned_query, "admin", out_val);
+        sub.assert_true(match_admin == url::QueryParamMatch.Missing, "Injected fragment param 'admin' must not be found by get_query_param_fast");
 
-        let match_role = core::get_query_param_fast(poisoned_query, "role", out_val);
-        sub.assert_true(match_role == core::QueryParamMatch.Missing, "Injected fragment param 'role' must not be found by get_query_param_fast");
+        let match_role = url::get_query_param(poisoned_query, "role", out_val);
+        sub.assert_true(match_role == url::QueryParamMatch.Missing, "Injected fragment param 'role' must not be found by get_query_param_fast");
 
         // 2. has_query_param_fast must not report existence of fragment parameters
-        sub.assert_false(core::has_query_param_fast(poisoned_query, "admin"), "has_query_param_fast must return false for fragment params");
-        sub.assert_false(core::has_query_param_fast(poisoned_query, "role"), "has_query_param_fast must return false for fragment params");
+        sub.assert_false(url::has_query_param(poisoned_query, "admin"), "has_query_param_fast must return false for fragment params");
+        sub.assert_false(url::has_query_param(poisoned_query, "role"), "has_query_param_fast must return false for fragment params");
 
         // 3. get_query_param_fast must terminate at '#' and preserve clean valid param
         var out_auth: u8[..64] = [];
-        let match_auth = core::get_query_param_fast(poisoned_query, "auth", out_auth);
-        sub.assert_true(match_auth == core::QueryParamMatch.Value, "Query param 'auth' before fragment must exist");
+        let match_auth = url::get_query_param(poisoned_query, "auth", out_auth);
+        sub.assert_true(match_auth == url::QueryParamMatch.Value, "Query param 'auth' before fragment must exist");
         sub.assert_bytes_eq(out_auth[..], "token123", "Query param 'auth' before fragment must equal 'token123'");
     };
 
     t.run("URI query key lookup per RFC 3986 §3.4 ('+' preserved verbatim)") { sub =>
         let query_str = "?user+name=Alice&order+by=desc";
         var out_name: u8[..64] = [];
-        let match_name = core::get_query_param_fast(query_str, "user+name", out_name);
-        sub.assert_true(match_name == core::QueryParamMatch.Value, "get_query_param_fast must find 'user+name' verbatim");
+        let match_name = url::get_query_param(query_str, "user+name", out_name);
+        sub.assert_true(match_name == url::QueryParamMatch.Value, "get_query_param_fast must find 'user+name' verbatim");
         sub.assert_bytes_eq(out_name[..], "Alice", "Matched param value must be 'Alice'");
-        sub.assert_true(core::has_query_param_fast(query_str, "user+name"), "has_query_param_fast must find plus key");
+        sub.assert_true(url::has_query_param(query_str, "user+name"), "has_query_param_fast must find plus key");
     };
 
     t.run("Query parameter lookup into undersized buffer fails safely without truncation") { sub =>
         let query_str = "?token=012345678901234567890123456789";
         var small_buf: u8[..8] = [];
-        let match_tok = core::get_query_param_fast(query_str, "token", small_buf);
-        sub.assert_true(match_tok == core::QueryParamMatch.Missing, "get_query_param_fast into undersized buffer must fail closed without silent truncation");
+        let match_tok = url::get_query_param(query_str, "token", small_buf);
+        sub.assert_true(match_tok == url::QueryParamMatch.Missing, "get_query_param_fast into undersized buffer must fail closed without silent truncation");
     };
 }
 

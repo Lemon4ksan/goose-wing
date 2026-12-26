@@ -16,6 +16,8 @@
 namespace wing_cookie_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -73,14 +75,14 @@ inline fn has_prohibited_ctl(s: const u8[:]) -> bool {
 // RFC 6265 Section 4.1.1: cookie-name is HTTP token (1*tchar; empty name permitted for nameless cookies).
 inline fn is_valid_cookie_name(name: const u8[:]) -> bool {
     for b in name {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }
 
 // RFC 6265 Section 4.1.1: cookie-octet (%x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E).
 inline fn is_cookie_octet(b: u8) -> bool {
-    guard core::is_ascii_vchar(b) else { return false; }
+    guard goose_core::is_ascii_vchar(b) else { return false; }
     return b != '"' && b != ',' && b != ';' && b != '\\';
 }
 
@@ -106,7 +108,7 @@ inline fn is_valid_cookie_pair(name: const u8[:], val: const u8[:]) -> bool {
 
 inline fn remove_ordered_at<A>(arr: A&, idx: i64) {
     guard idx >= 0 && idx < arr.len else { return; }
-    let last = core::sub_sat_i64(arr.len, 1);
+    let last = goose_core::sub_sat_i64(arr.len, 1);
     for j in idx..last {
         let next_idx = j + 1;
         guard j >= 0 && j < arr.len && next_idx >= 0 && next_idx < arr.len else { break; }
@@ -128,7 +130,7 @@ fn normalize_match_domain(raw: const u8[:]) -> const u8[:], bool {
     if trimmed.contains_byte('[') || trimmed.contains_byte(']') {
         let after_open, has_open = trimmed.strip_prefix("[");
         let inner, has_close = after_open.strip_suffix("]");
-        guard has_open && has_close && core::is_ip_address_literal(inner) else {
+        guard has_open && has_close && url::is_ip_address_literal(inner) else {
             return "", false;
         }
         return inner, true;
@@ -137,10 +139,10 @@ fn normalize_match_domain(raw: const u8[:]) -> const u8[:], bool {
 }
 
 inline fn is_valid_domain_attr(dom: const u8[:]) -> bool {
-    guard dom.len > 0 && !core::ends_with(dom, ".") && !core::contains(dom, "..") else {
+    guard dom.len > 0 && !goose_core::ends_with(dom, ".") && !goose_core::contains(dom, "..") else {
         return false;
     }
-    let is_ip = core::is_ip_address_literal(dom);
+    let is_ip = url::is_ip_address_literal(dom);
     if !is_ip && (dom.contains_byte(':') || dom.contains_byte('[') || dom.contains_byte(']')) {
         return false;
     }

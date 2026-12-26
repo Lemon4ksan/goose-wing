@@ -12,6 +12,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -95,8 +96,8 @@ thread_fn h2_large_window_multi_mb_worker(lst_fd: i64) {
         if hdr.frame_type == rfc::H2_FRAME_SETTINGS && (hdr.flags & rfc::H2_FLAG_ACK) == 0 {
             var off: i64 = 0;
             while off + 6 <= pay.len {
-                let sid = core::read_be_u16(pay[..], off);
-                let sval = core::read_be_u32(pay[..], off + 2) as i64;
+                let sid = goose_core::read_be_u16(pay[..], off);
+                let sval = goose_core::read_be_u32(pay[..], off + 2) as i64;
                 if sid == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
                     peer_init_stream_win = sval;
                     saw_client_init_win = true;
@@ -110,7 +111,7 @@ thread_fn h2_large_window_multi_mb_worker(lst_fd: i64) {
             assert(wire::encode_frame_header(ah, ack));
             guard h2_tls_send_all(cfd, slot, ack[..]) else { return; }
         } else if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && hdr.stream_id == 0 && pay.len == 4 {
-            let inc = (core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
+            let inc = (goose_core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
             peer_conn_win += inc;
             if inc == client_internal::H2_DEFAULT_CLIENT_CONN_WINDOW_UPDATE {
                 saw_client_conn_wu = true;
@@ -143,7 +144,7 @@ thread_fn h2_large_window_multi_mb_worker(lst_fd: i64) {
     while !s3_opened {
         guard h2_tls_read_frame(cfd, slot, hdr, pay) else { return; }
         if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && pay.len == 4 {
-            let inc = (core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
+            let inc = (goose_core::read_be_u32(pay[..], 0) & 0x7FFFFFFF) as i64;
             if hdr.stream_id == 0 {
                 peer_conn_win += inc;
             }
@@ -260,7 +261,7 @@ fn test_h2_default_preface_large_window(t: lit::T&) {
             "encode_h2_preface_shaping succeeds for empty config",
         );
         sub.assert_true(
-            core::starts_with(out[..], rfc::H2_CLIENT_PREFACE[..]),
+            goose_core::starts_with(out[..], rfc::H2_CLIENT_PREFACE[..]),
             "starts with H2_CLIENT_PREFACE",
         );
         var reader = wire::new_wire_h2_frame_reader(out[rfc::H2_CLIENT_PREFACE.len..]);
@@ -275,8 +276,8 @@ fn test_h2_default_preface_large_window(t: lit::T&) {
         var saw_mf_32k = false;
         var off: i64 = 0;
         while off + 6 <= p_set.len {
-            let sid = core::read_be_u16(p_set, off);
-            let sval = core::read_be_u32(p_set, off + 2);
+            let sid = goose_core::read_be_u16(p_set, off);
+            let sval = goose_core::read_be_u32(p_set, off + 2);
             if sid == rfc::H2_SETTING_ENABLE_PUSH && sval == 0 { saw_push_0 = true; }
             if sid == rfc::H2_SETTING_INITIAL_WINDOW_SIZE && sval == 4194304 { saw_win_4m = true; }
             if sid == rfc::H2_SETTING_MAX_FRAME_SIZE && sval == 32768 { saw_mf_32k = true; }
@@ -293,7 +294,7 @@ fn test_h2_default_preface_large_window(t: lit::T&) {
             ok_wu && f_wu.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && f_wu.stream_id == 0 && p_wu.len == 4,
             "second frame is stream-0 WINDOW_UPDATE",
         );
-        let inc = core::read_be_u32(p_wu, 0) & 0x7FFFFFFF;
+        let inc = goose_core::read_be_u32(p_wu, 0) & 0x7FFFFFFF;
         sub.assert_eq(
             inc as i64,
             client_internal::H2_DEFAULT_CLIENT_CONN_WINDOW_UPDATE as i64,
@@ -317,8 +318,8 @@ fn test_h2_flow_control_batching_and_overflow(t: lit::T&) {
             "small-window 16384B DATA credit succeeds",
         );
         sub.assert_eq(small_ctrl.len, 13, "small 16384B window flushes stream WU immediately (threshold=8192)");
-        sub.assert_eq(core::read_be_u32(small_ctrl[..], 5) as i64, 1, "flushed WU targets stream 1");
-        sub.assert_eq(core::read_be_u32(small_ctrl[..], 9) as i64, 16384, "flushed stream WU = 16384");
+        sub.assert_eq(goose_core::read_be_u32(small_ctrl[..], 5) as i64, 1, "flushed WU targets stream 1");
+        sub.assert_eq(goose_core::read_be_u32(small_ctrl[..], 9) as i64, 16384, "flushed stream WU = 16384");
         sub.assert_eq(small_st.pending_stream_wu as i64, 0, "pending_stream_wu cleared after flush");
 
         // 2. Overflow protection near H2_MAX_WINDOW_SIZE (0x7FFFFFFF) with end_d=true.
@@ -335,7 +336,7 @@ fn test_h2_flow_control_batching_and_overflow(t: lit::T&) {
         );
         sub.assert_eq(ov_ctrl.len, 13, "only conn WU flushed on end_d=true (no closed-stream WU)");
         sub.assert_eq(
-            core::read_be_u32(ov_ctrl[..], 9) as i64,
+            goose_core::read_be_u32(ov_ctrl[..], 9) as i64,
             (rfc::H2_MAX_WINDOW_SIZE - 10) as i64,
             "flushed conn WU stays <= H2_MAX_WINDOW_SIZE",
         );
@@ -365,8 +366,8 @@ fn test_h2_flow_control_batching_and_overflow(t: lit::T&) {
         var wu_wire: u8[32] = [0; 32];
         let wn = net::fd_recv(fd_srv, wu_wire[..], 500);
         sub.assert_eq(wn, 13, "emitted exactly 1 connection WINDOW_UPDATE frame on stream_ended");
-        sub.assert_eq(core::read_be_u32(wu_wire[..], 5) as i64, 0, "WU targets stream 0");
-        sub.assert_eq(core::read_be_u32(wu_wire[..], 9) as i64, 4096, "WU increments by 4096");
+        sub.assert_eq(goose_core::read_be_u32(wu_wire[..], 5) as i64, 0, "WU targets stream 0");
+        sub.assert_eq(goose_core::read_be_u32(wu_wire[..], 9) as i64, 4096, "WU increments by 4096");
     };
 }
 

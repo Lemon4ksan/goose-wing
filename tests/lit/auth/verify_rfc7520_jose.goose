@@ -8,6 +8,8 @@
 
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -217,8 +219,8 @@ fn verify_rfc7520_jwe_dir_gcm() {
     );
     assert(ok_open && pt_len == ct.len);
     let pt_slice = pt[..pt_len];
-    assert(core::starts_with(pt_slice, "You can trust us to stick with you"));
-    assert(core::ends_with(pt_slice, "We are your friends, Frodo."));
+    assert(goose_core::starts_with(pt_slice, "You can trust us to stick with you"));
+    assert(goose_core::ends_with(pt_slice, "We are your friends, Frodo."));
 
     // Negative auth tag flip
     tag16[0] ^= 0x01;

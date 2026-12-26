@@ -15,6 +15,7 @@
 namespace wing_auth_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import json;
 import core;
 import tls.types;
@@ -60,7 +61,7 @@ inline fn read_nonempty_jwk_str<B>(reader: json::Reader&, dst: B&, invalid: bool
         invalid = true;
         return;
     }
-    if !core::read_json_string_into(reader, dst) || dst.len == 0 {
+    if !goose_core::read_json_string_into(reader, dst) || dst.len == 0 {
         dst.clear();
         invalid = true;
     }
@@ -92,14 +93,14 @@ inline fn parse_jwk_key_ops_array(reader: json::Reader&, key_item: auth::JwksKey
     var count:    i64 = 0;
     var seen_ops: u8  = 0;
     json::each_element(reader) {
-        count = core::add_sat_i64(count, 1);
+        count = goose_core::add_sat_i64(count, 1);
         guard json::peek(reader) == '"' else {
             json::skip(reader);
             key_item.has_invalid_type = true;
             return;
         }
         var op_buf: u8[..16] = [];
-        if !core::read_json_string_into(reader, op_buf) {
+        if !goose_core::read_json_string_into(reader, op_buf) {
             key_item.has_invalid_type = true;
             return;
         }
@@ -161,14 +162,14 @@ struct JwkRawMaterial {
 inline fn append_valid_x5c_cert_b64(reader: json::Reader&, mat: JwkRawMaterial&) -> bool {
     var b64_buf: u8[..3072] = [];
     var der_buf: u8[..2048] = [];
-    guard core::read_json_string_into(reader, b64_buf) && b64_buf.len > 0 else { return false; }
+    guard goose_core::read_json_string_into(reader, b64_buf) && b64_buf.len > 0 else { return false; }
     guard core::base64_decode(b64_buf[..], der_buf) && der_buf.len > 0 else { return false; }
     var cert = tls::ParsedCert { .. };
     guard tls::parse_x509_certificate(der_buf[..], cert) else { return false; }
     let off = mat.x5c_buf.len;
     guard off >= 0 && off <= 0xFFFF && der_buf.len <= 0xFFFF else { return false; }
     if mat.x5c_spans.len >= mat.x5c_spans.cap ||
-        core::add_sat_i64(off, der_buf.len) > mat.x5c_buf.cap {
+        goose_core::add_sat_i64(off, der_buf.len) > mat.x5c_buf.cap {
         mat.x5c_over_cap = true;
         return true;
     }
@@ -208,7 +209,7 @@ inline fn parse_jwk_x5c_array(
         } else if !append_valid_x5c_cert_b64(reader, mat) {
             key_item.has_invalid_type = true;
         }
-        count = core::add_sat_i64(count, 1);
+        count = goose_core::add_sat_i64(count, 1);
     };
     if count == 0 {
         key_item.has_invalid_type = true;
@@ -216,7 +217,7 @@ inline fn parse_jwk_x5c_array(
 }
 
 inline fn read_jwk_material_field<B>(reader: json::Reader&, dst: B&, key_item: auth::JwksKey&) -> bool {
-    if !core::read_json_string_into(reader, dst) || dst[..].index_of_byte('=') != -1 {
+    if !goose_core::read_json_string_into(reader, dst) || dst[..].index_of_byte('=') != -1 {
         dst.clear();
         key_item.has_invalid_type = true;
     }

@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -69,7 +70,7 @@ fn validate_handshake_record_boundary(data: const u8[:], record_payload_len: i64
     guard record_payload_len >= 4 else { return 0, 0, false; }
     let msg_type, msg_len, ok_hdr = tls::parse_handshake_header(data);
     guard ok_hdr else { return 0, 0, false; }
-    let total_msg_len = core::add_sat_i64(msg_len, 4);
+    let total_msg_len = goose_core::add_sat_i64(msg_len, 4);
     guard total_msg_len <= record_payload_len && data.len >= total_msg_len else { return 0, 0, false; }
     return msg_type, msg_len, true;
 }
@@ -154,8 +155,8 @@ fn validate_hrr_selected_group(
 // Returns true if the last 8 bytes of server_random match DOWNGRD\x01 or DOWNGRD\x00
 inline fn has_downgrade_sentinel(server_random: const u8[32]&) -> bool {
     let last8 = server_random[24..32];
-    return core::equal_short(last8, rfc::DOWNGRADE_SENTINEL_TLS12) ||
-           core::equal_short(last8, rfc::DOWNGRADE_SENTINEL_TLS11);
+    return goose_core::equal_short(last8, rfc::DOWNGRADE_SENTINEL_TLS12) ||
+           goose_core::equal_short(last8, rfc::DOWNGRADE_SENTINEL_TLS11);
 }
 
 // Validates server-selected cipher suite against client-offered cipher suites and TLS 1.3 rules (RFC 8446 §4.1.3).
@@ -374,8 +375,8 @@ fn decompress_incoming_certificate<B>(
 fn encode_supported_groups_extension<B>(out: B&, groups: const u16[:]) {
     guard groups.len >= 1 && groups.len <= 127 else { return; }
     out.append_u16_be(rfc::TLS_EXT_SUPPORTED_GROUPS);
-    let list_len = core::shl_sat_u64(groups.len as u64, 1) as u16;
-    out.append_u16_be(core::add_sat_u64(list_len as u64, 2) as u16);
+    let list_len = goose_core::shl_sat_u64(groups.len as u64, 1) as u16;
+    out.append_u16_be(goose_core::add_sat_u64(list_len as u64, 2) as u16);
     out.append_u16_be(list_len);
     for g in groups {
         out.append_u16_be(g);
@@ -436,7 +437,7 @@ fn apply_hrr_server_hello_exts(
     let ks_data, has_ks = tls::find_extension(entries, rfc::TLS_EXT_KEY_SHARE);
     if has_ks {
         guard ks_data.len == 2 else { return false; }
-        out.selected_group = core::read_be_u16(ks_data, 0);
+        out.selected_group = goose_core::read_be_u16(ks_data, 0);
     }
     let cookie_data, has_cookie = tls::find_extension(entries, rfc::TLS_EXT_COOKIE);
     if has_cookie {
@@ -464,7 +465,7 @@ fn apply_regular_server_hello_exts(
     }
     let psk_data, has_psk = tls::find_extension(entries, rfc::TLS_EXT_PRE_SHARED_KEY);
     if has_psk {
-        guard psk_data.len == 2 && core::read_be_u16(psk_data, 0) == 0 else { return false; }
+        guard psk_data.len == 2 && goose_core::read_be_u16(psk_data, 0) == 0 else { return false; }
         out.psk_resumed = true;
     }
     return true;
@@ -515,7 +516,7 @@ fn fragment_client_hello<B>(
     guard first_record_len >= 4 && first_record_len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else { return false; }
     guard first_record_len < raw_ch.len else { return false; }
 
-    let rem_len = core::sub_sat_i64(raw_ch.len, first_record_len);
+    let rem_len = goose_core::sub_sat_i64(raw_ch.len, first_record_len);
     guard rem_len > 0 && rem_len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else { return false; }
 
     let saved_len = out_records.len;
@@ -604,8 +605,8 @@ fn track_received_key_update(
     // DoS Protection: Limit consecutive KeyUpdates without intervening application data
     guard tracker.consecutive_updates < MAX_CONSECUTIVE_KEY_UPDATES else { return false, false; }
 
-    tracker.consecutive_updates = core::add_sat_u32(tracker.consecutive_updates, 1);
-    tracker.total_updates = core::add_sat_u32(tracker.total_updates, 1);
+    tracker.consecutive_updates = goose_core::add_sat_u32(tracker.consecutive_updates, 1);
+    tracker.total_updates = goose_core::add_sat_u32(tracker.total_updates, 1);
 
     if req == rfc::KEY_UPDATE_REQUESTED {
         tracker.pending_response = true;
@@ -713,7 +714,7 @@ inline fn early_data_can_send_eoed(ctrl: const tls::EarlyDataController&) -> boo
 // Records an early data record transmission and enforces max_early_data_size bounds.
 fn early_data_record_sent(ctrl: tls::EarlyDataController&, record_len: u32) -> bool {
     guard ctrl.state == tls::EarlyDataState.Offered else { return false; }
-    let new_total = core::add_sat_u64(ctrl.bytes_sent, record_len);
+    let new_total = goose_core::add_sat_u64(ctrl.bytes_sent, record_len);
     guard new_total <= ctrl.max_early_data_size else { return false; }
     ctrl.bytes_sent = new_total as u32;
     return true;

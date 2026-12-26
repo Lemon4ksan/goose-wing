@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace cookie = wing_cookie;
 namespace core = wing_core;
@@ -211,14 +213,14 @@ fn test_wsrt05_utf8_dfa_streaming() {
     // 4-byte emoji U+1F600 (F0 9F 98 80) split 2+2 across fragments after 16-byte ASCII prefix
     let chunk1 = "0123456789abcdef\xF0\x9F";
     let chunk2 = "\x98\x80!";
-    assert(core::validate_utf8_dfa_chunk(chunk1, state, false));
+    assert(goose_core::validate_utf8_dfa_chunk(chunk1, state, false));
     assert(state != 0);
-    assert(core::validate_utf8_dfa_chunk(chunk2, state, true));
+    assert(goose_core::validate_utf8_dfa_chunk(chunk2, state, true));
     assert(state == 0);
 
     // Incomplete codepoint at FIN must fail
     var state_bad: u8 = 0;
-    assert(!core::validate_utf8_dfa_chunk(chunk1, state_bad, true));
+    assert(!goose_core::validate_utf8_dfa_chunk(chunk1, state_bad, true));
     print("WSRT05_UTF8_DFA: ok");
 }
 
@@ -531,9 +533,9 @@ fn test_sse_regressions() {
     sub_inj.parser.last_event_id.append("42\r\nX-Injected: pwn");
     var hdr_buf: u8[..512] = [];
     realtime::sse_build_request_headers(sub_inj, "example.com\r\nX-Host: bad", "/sse\r\nX-Path: bad", hdr_buf);
-    let has_injected = core::find(hdr_buf[..], "X-Injected") >= 0 ||
-                       core::find(hdr_buf[..], "X-Host") >= 0 ||
-                       core::find(hdr_buf[..], "X-Path") >= 0;
+    let has_injected = goose_core::find(hdr_buf[..], "X-Injected") >= 0 ||
+                       goose_core::find(hdr_buf[..], "X-Host") >= 0 ||
+                       goose_core::find(hdr_buf[..], "X-Path") >= 0;
     print("SSE_HDR_INJECTION_BLOCKED: blocked=", !has_injected, "\n");
     // CHECK: SSE_HDR_INJECTION_BLOCKED: blocked=true
 }
@@ -1363,14 +1365,14 @@ fn run_07_verify_ws_masking_simd() {
 fn wing_validate_ws_close_wire(buf: const u8[:]) -> i64 {
     guard buf.len > 0 else { return 1005; }
     guard buf.len >= 2 else { return -1; }
-    let code = core::read_be_u16(buf, 0);
+    let code = goose_core::read_be_u16(buf, 0);
     guard rfc::is_valid_ws_close_code(code) else { return -2; }
     return code;
 }
 
 // Wire validator for UTF-8 using core::validate_utf8
 fn wing_validate_utf8_wire(buf: const u8[:]) -> i32 {
-    if core::validate_utf8(buf) {
+    if goose_core::validate_utf8(buf) {
         return 1;
     }
     return -2;

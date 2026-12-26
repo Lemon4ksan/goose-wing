@@ -16,6 +16,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .proxy_protocol;
 
@@ -118,7 +119,7 @@ fn parse_hex_u16(str: const u8[:]) -> u16, bool {
     guard str.len > 0 && str.len <= 4 else { return 0, false; }
     var acc: u32 = 0;
     for b in str {
-        let d = core::hex_digit_to_val(b);
+        let d = goose_core::hex_digit_to_val(b);
         guard d >= 0 else { return 0, false; }
         acc = (acc << 4) | (d as u32);
     }
@@ -171,19 +172,19 @@ fn parse_ipv6_hex(str: const u8[:]) -> u8[16], bool {
     var out_ip: u8[16] = [0; 16];
     guard str.len >= 2 && str.len <= 39 else { return out_ip, false; }
 
-    let dcolon_idx = core::find(str, "::");
+    let dcolon_idx = goose_core::find(str, "::");
     if dcolon_idx >= 0 && dcolon_idx <= str.len - 2 {
         let after_dcolon = dcolon_idx + 2;
-        guard core::find(str[after_dcolon..], "::") < 0 else { return out_ip, false; }
+        guard goose_core::find(str[after_dcolon..], "::") < 0 else { return out_ip, false; }
 
         var head_groups: u16[..8] = [];
         var tail_groups: u16[..8] = [];
         guard parse_colon_groups(str[..dcolon_idx], head_groups) else { return out_ip, false; }
         guard parse_colon_groups(str[after_dcolon..], tail_groups) else { return out_ip, false; }
 
-        let total_present = core::add_sat_i64(head_groups.len, tail_groups.len);
+        let total_present = goose_core::add_sat_i64(head_groups.len, tail_groups.len);
         guard total_present < 8 else { return out_ip, false; }
-        let zeros_needed = core::sub_sat_i64(8, total_present);
+        let zeros_needed = goose_core::sub_sat_i64(8, total_present);
 
         var byte_idx: i64 = 0;
         for v in head_groups {
@@ -216,7 +217,7 @@ struct ProxyTokenSpan {
 
 fn proxy_span_slice(raw: const u8[:], span: ProxyTokenSpan) -> const u8[:] {
     let start: i64 = span.offset;
-    let end:   i64 = core::add_sat_i64(start, span.length);
+    let end:   i64 = goose_core::add_sat_i64(start, span.length);
     guard start >= 0 && start <= end && end <= raw.len else { return raw[..0]; }
     return raw[start..end];
 }
@@ -388,8 +389,8 @@ fn parse_proxy_v2_inet4_addrs(
             hdr.src_ipv4[i] = wire[16 + i];
             hdr.dst_ipv4[i] = wire[20 + i];
         }
-        hdr.src_port = core::read_be_u16(wire, 24);
-        hdr.dst_port = core::read_be_u16(wire, 26);
+        hdr.src_port = goose_core::read_be_u16(wire, 24);
+        hdr.dst_port = goose_core::read_be_u16(wire, 26);
         format_ipv4(hdr.src_ipv4, hdr.src_ip_str);
         format_ipv4(hdr.dst_ipv4, hdr.dst_ip_str);
     }
@@ -413,8 +414,8 @@ fn parse_proxy_v2_inet6_addrs(
             hdr.src_ipv6[i] = wire[16 + i];
             hdr.dst_ipv6[i] = wire[32 + i];
         }
-        hdr.src_port = core::read_be_u16(wire, 48);
-        hdr.dst_port = core::read_be_u16(wire, 50);
+        hdr.src_port = goose_core::read_be_u16(wire, 48);
+        hdr.dst_port = goose_core::read_be_u16(wire, 50);
         if pp2_is_ipv4_mapped_16(hdr.src_ipv6) {
             pp2_copy_mapped_v4(hdr.src_ipv6, hdr.src_ipv4);
         }
@@ -439,7 +440,7 @@ fn parse_proxy_v2_addresses(
     fam:         net::ProxyAddressFamily,
     hdr:         net::ProxyHeader&,
 ) -> i64, bool {
-    guard payload_len >= 0 && wire.len >= core::add_sat_i64(16, payload_len) else { return 0, false; }
+    guard payload_len >= 0 && wire.len >= goose_core::add_sat_i64(16, payload_len) else { return 0, false; }
     // HAProxy PROXY Protocol v2 Specification §2.2 & uWS #1948:
     // For command LOCAL (0x00), the receiver MUST NOT interpret addresses.
     let is_local = hdr.command == net::ProxyCommand.Local;
@@ -489,7 +490,7 @@ fn apply_proxy_v2_tlv(
     }
     if tlv_type == PP2_TYPE_CRC32C {
         guard val.len == 4 else { return false; }
-        let expected_crc = core::read_be_u32(val, 0);
+        let expected_crc = goose_core::read_be_u32(val, 0);
         let actual_crc = compute_proxy_v2_crc32c(wire, tlv_limit, val_start);
         return actual_crc == expected_crc;
     }
@@ -524,7 +525,7 @@ fn parse_proxy_v2_tlvs(
     while off >= 0 && off <= tlv_limit - 3 {
         guard off >= 0 && off < wire.len && off <= tlv_limit - 3 else { break; }
         let tlv_type = wire[off];
-        let tlv_len = core::read_be_u16(wire, off + 1) as i64;
+        let tlv_len = goose_core::read_be_u16(wire, off + 1) as i64;
         let val_start = off + 3;
         guard tlv_len >= 0 && val_start >= 0 && val_start <= tlv_limit && tlv_len <= tlv_limit - val_start else {
             return false;
@@ -541,13 +542,13 @@ fn parse_proxy_v2_tlvs(
 }
 
 fn format_unix_addresses<B>(hdr: const net::ProxyHeader&, out: B&) -> bool {
-    let src_pad = core::sub_sat_i64(108, hdr.src_unix.len);
+    let src_pad = goose_core::sub_sat_i64(108, hdr.src_unix.len);
     guard out.try_append(hdr.src_unix[..]) else { return false; }
     for _ in src_pad {
         guard out.try_push(0) else { return false; }
     }
 
-    let dst_pad = core::sub_sat_i64(108, hdr.dst_unix.len);
+    let dst_pad = goose_core::sub_sat_i64(108, hdr.dst_unix.len);
     guard out.try_append(hdr.dst_unix[..]) else { return false; }
     for _ in dst_pad {
         guard out.try_push(0) else { return false; }
@@ -573,7 +574,7 @@ fn format_proxy_v2_addresses<B>(hdr: const net::ProxyHeader&, out: B&) -> bool {
 }
 
 inline fn calc_proxy_v2_sub_tlv_len(val: const u8[:]) -> i64 {
-    if val.len > 0 { return core::add_sat_i64(3, val.len); }
+    if val.len > 0 { return goose_core::add_sat_i64(3, val.len); }
     return 0;
 }
 
@@ -589,11 +590,11 @@ fn format_proxy_v2_ssl_tlv<B>(ssl: const net::ProxySslInfo&, out: B&) -> bool {
     guard out.try_push(PP2_TYPE_SSL) else { return false; }
 
     var sub_len: i64 = 5;
-    sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.version[..]));
-    sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.cipher[..]));
-    sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.sig_alg[..]));
-    sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.key_alg[..]));
-    sub_len = core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.client_cn[..]));
+    sub_len = goose_core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.version[..]));
+    sub_len = goose_core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.cipher[..]));
+    sub_len = goose_core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.sig_alg[..]));
+    sub_len = goose_core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.key_alg[..]));
+    sub_len = goose_core::add_sat_i64(sub_len, calc_proxy_v2_sub_tlv_len(ssl.client_cn[..]));
     guard sub_len <= 65535 else { return false; }
 
     return pp2_write_u16_be(out, sub_len as u16) &&

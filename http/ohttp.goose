@@ -17,6 +17,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.tls;
 import .bhttp;
@@ -97,9 +98,9 @@ fn ohttp_strike_register_init(ttl_sec: i64 = 300) -> OhttpStrikeRegister {
 //   returns: ok = true, out.key_id = 1, out.kem_id = 0x0020, first pair 0x0001/0x0001
 fn parse_ohttp_key_config(raw: const u8[:], out: OhttpKeyConfig&) -> bool {
     guard raw.len >= rfc::OHTTP_MIN_KEY_CONFIG_LEN else { return false; }
-    let kem_id = core::read_be_u16(raw, 1);
+    let kem_id = goose_core::read_be_u16(raw, 1);
     guard kem_id == rfc::HPKE_KEM_DHKEM_X25519_HKDF_SHA256 else { return false; }
-    let sym_len = core::read_be_u16(raw, 35);
+    let sym_len = goose_core::read_be_u16(raw, 35);
     guard sym_len >= 4 && (sym_len & 3) == 0 else { return false; }
     guard 37 + (sym_len as i64) == raw.len else { return false; }
 

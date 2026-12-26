@@ -17,6 +17,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .router;
@@ -396,7 +397,7 @@ inline fn is_reserved_reply_header(name: const u8[:]) -> bool {
 // Rejects CRLF/CTL bytes and framing or auto-emitted headers that could cause response smuggling.
 fn set_reply_header(reply: ServerReply&, name: const u8[:], value: const u8[:]) -> bool {
     guard name.len > 0 && http::is_valid_header_name(name) && !is_reserved_reply_header(name) &&
-        core::swar_find_ctl(value) == value.len && !value.contains_byte(0x7F) else {
+        goose_core::swar_find_ctl(value) == value.len && !value.contains_byte(0x7F) else {
         return false;
     }
     let saved_len = reply.extra_headers.len;
@@ -683,9 +684,9 @@ fn extract_effective_client_ip(
 fn client_accepts_encoding(accept_enc: const u8[:], token: const u8[:]) -> bool {
     guard accept_enc.len > 0 && token.len > 0 else { return false; }
     if accept_enc.eq_ascii_fold(token) { return true; }
-    var tok = core::make_byte_tokenizer(accept_enc, ',');
+    var tok = goose_core::make_byte_tokenizer(accept_enc, ',');
     loop {
-        let item, ok = core::token_next(tok);
+        let item, ok = goose_core::token_next(tok);
         guard ok else { break; }
         let head, params, has_semi = item.trim_lws().split_once_byte(';');
         if head.trim_lws().eq_ascii_fold(token) && (!has_semi || !http::is_zero_qvalue(params)) {
@@ -822,7 +823,7 @@ fn feed_server_body_chunk_with_stage<UserStage>(
         }
     }
     let active_chunk = if is_compressed { decoded[..] } else { chunk };
-    state.bytes_processed = core::add_sat_u64(state.bytes_processed, active_chunk.len as u64);
+    state.bytes_processed = goose_core::add_sat_u64(state.bytes_processed, active_chunk.len as u64);
     if cfg.max_body_bytes >= 0 && state.bytes_processed > (cfg.max_body_bytes as u64) {
         return body_stream_short_circuit(state, res, rfc::STATUS_CONTENT_TOO_LARGE);
     }

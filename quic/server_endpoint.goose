@@ -19,6 +19,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import .packet;
@@ -184,7 +185,7 @@ struct QuicSrvConnSlot {
     next_tx_pn_init:               u64                  = 0,
     next_tx_pn_hs:                 u64                  = 0,
     next_tx_pn_app:                u64                  = 0,
-    pn_skip_rng:                   core::WyRand         = core::WyRand {},
+    pn_skip_rng:                   goose_core::WyRand   = goose_core::WyRand {},
     next_app_skip_pn:              u64                  = 0,
     pto_count:                     u32                  = 0,
     idle_timeout_ms:               u64                  = 30000,
@@ -345,7 +346,7 @@ fn enqueue_srv_event(
     let ev_h, ok_ev = alloc_srv_event_node();
     let ev_idx = ev_h.slot_idx;
     guard ok_ev && ev_idx >= 0 && ev_idx < g_quic_srv_events.len else {
-        eslot.drops.global_pool_full = core::add_sat_u64(eslot.drops.global_pool_full, 1);
+        eslot.drops.global_pool_full = goose_core::add_sat_u64(eslot.drops.global_pool_full, 1);
         return false;
     }
     let node .= g_quic_srv_events[ev_idx].value;
@@ -356,10 +357,10 @@ fn enqueue_srv_event(
     quic_internal::quic_try_set_capped(node.sni, sni);
     guard core::nest_fifo_push(g_quic_srv_events[..], eslot.ev_fifo, ev_h) else {
         free_srv_event_node(ev_h);
-        eslot.drops.global_pool_full = core::add_sat_u64(eslot.drops.global_pool_full, 1);
+        eslot.drops.global_pool_full = goose_core::add_sat_u64(eslot.drops.global_pool_full, 1);
         return false;
     }
-    eslot.pending_events = core::add_sat_u32(eslot.pending_events, 1);
+    eslot.pending_events = goose_core::add_sat_u32(eslot.pending_events, 1);
     return true;
 }
 
@@ -374,7 +375,7 @@ fn zeroize_and_free_conn_slot(c_idx: i64) {
     srv_unindex_conn_slot(c_idx);
     let eslot .= g_quic_srv_endpoints[ep_i].value;
     if eslot.active && eslot.generation == cslot.ep_gen && eslot.active_conns > 0 {
-        eslot.active_conns = core::sub_sat_u32(eslot.active_conns, 1);
+        eslot.active_conns = goose_core::sub_sat_u32(eslot.active_conns, 1);
     }
     quic_internal::ep_stream_free_conn(
         g_quic_srv_streams, g_quic_srv_slabs, g_quic_srv_free_slab, c_idx, cslot.conn_id,
@@ -490,7 +491,7 @@ fn build_srv_retry_aad(
 ) -> bool {
     aad.clear();
     var p2: u8[2] = [0; 2];
-    core::write_be_u16_at(p2[..], 0, peer_port);
+    goose_core::write_be_u16_at(p2[..], 0, peer_port);
     return aad.try_append(p2[..])
         && aad.try_push(peer_ip.len as u8)
         && aad.try_append(peer_ip)
@@ -519,7 +520,7 @@ fn seal_srv_address_token(
         guard aad.try_set(peer_ip) else { return false; }
     }
     var ts8: u8[8] = [0; 8];
-    core::write_be_u64_at(ts8[..], 0, now_ns);
+    goose_core::write_be_u64_at(ts8[..], 0, now_ns);
     var plain: u8[..32] = [];
     defer core::secure_zeroize_slice(plain[..]);
     guard plain.try_push(tok_ver)
@@ -571,13 +572,13 @@ fn open_srv_retry_token(
     guard ok_open && plain_r.len >= 10 else { return false; }
     let ver = plain_r[0];
     guard ver == QUIC_SRV_RETRY_TOKEN_VERSION || ver == QUIC_SRV_NEW_TOKEN_VERSION else { return false; }
-    let issued_ns = core::read_be_u64(plain_r[..], 1);
+    let issued_ns = goose_core::read_be_u64(plain_r[..], 1);
     let max_age = if ver == QUIC_SRV_NEW_TOKEN_VERSION {
         QUIC_SRV_NEW_TOKEN_MAX_AGE_NS
     } else {
         QUIC_SRV_RETRY_MAX_AGE_NS
     };
-    guard now_ns > 0 && now_ns >= issued_ns && core::sub_sat_u64(now_ns, issued_ns) <= max_age else {
+    guard now_ns > 0 && now_ns >= issued_ns && goose_core::sub_sat_u64(now_ns, issued_ns) <= max_age else {
         return false;
     }
     let odcid_len = plain_r[9] as i64;
@@ -665,7 +666,7 @@ fn reset_conn_slot_for_initial(
     if !core::csprng_fill(skip_seed_bytes[..]) {
         skip_seed_bytes[0] = 1;
     }
-    let skip_seed = core::read_le_u64(skip_seed_bytes[..], 0) ^ (now_ns | 1);
+    let skip_seed = goose_core::read_le_u64(skip_seed_bytes[..], 0) ^ (now_ns | 1);
     var local_tp: u8[..2048] = [];
     guard build_server_local_tp(
         orig_dcid, scid[..], eslot.idle_timeout_ms, reset_tok, local_tp, retry_scid,
@@ -683,14 +684,14 @@ fn reset_conn_slot_for_initial(
         conn_id:                 core::next_generation(g_quic_srv_next_conn_id),
         tls_srv:                 tls_srv,
         peer_port:               peer_port,
-        pn_skip_rng:             core::new_wyrand(skip_seed),
+        pn_skip_rng:             goose_core::new_wyrand(skip_seed),
         idle_timeout_ms:         eslot.idle_timeout_ms,
         last_activity_ns:        now_ns,
         max_streams_bidi_tx_val: QUIC_SRV_INIT_MAX_STREAMS_BIDI,
         max_streams_uni_tx_val:  QUIC_SRV_INIT_MAX_STREAMS_UNI,
         ..
     };
-    eslot.active_conns = core::add_sat_u32(eslot.active_conns, 1);
+    eslot.active_conns = goose_core::add_sat_u32(eslot.active_conns, 1);
     init_conn_inplace(cslot.conn, scid[..], hdr.version);
     cslot.conn.bbr.strict_draft = true;
     cslot.conn.validated_address = validated;
@@ -1160,7 +1161,7 @@ fn close_conn_with_error(
         }
     }
     if cslot.drain_deadline_ns == 0 && now_ns > 0 {
-        cslot.drain_deadline_ns = core::add_sat_u64(
+        cslot.drain_deadline_ns = goose_core::add_sat_u64(
             now_ns, quic_internal::ep_calc_drain_duration_ns(cslot.conn),
         );
     }
@@ -1282,7 +1283,7 @@ fn apply_tls_status(
 ) -> bool {
     if st == tls::QuicTlsStatus.AlertError {
         let alert = tls::quic_tls_server_last_alert(cslot.tls_srv);
-        let qerr = core::add_sat_u64(rfc::QUIC_CRYPTO_ERROR_BASE, tls::alert_to_u8(alert));
+        let qerr = goose_core::add_sat_u64(rfc::QUIC_CRYPTO_ERROR_BASE, tls::alert_to_u8(alert));
         close_conn_with_error(eslot, cslot, qerr, "tls alert", false, now_ns);
         return false;
     }
@@ -1424,7 +1425,7 @@ fn step_coalesced_srv_packet(
     guard off >= 0 && off <= pkt.len else { return false; }
     let tail = pkt[off..];
     let rx_hdr, ok_rx_hdr = quic_internal::parse_quic_packet_pre_hp(cslot.conn, tail, cslot.conn.scid.len as u8);
-    let now_us, _ = core::div_rem_u64(now_ns, 1000);
+    let now_us, _ = goose_core::div_rem_u64(now_ns, 1000);
     var ack = AckFrame { .. };
     var htype = QuicHeaderType.Initial;
     let consumed, res = process_coalesced_packet(cslot.conn, tail, pkt.len, now_us, ack, plain, htype);
@@ -1436,7 +1437,7 @@ fn step_coalesced_srv_packet(
             return false;
         }
         if consumed > 0 && consumed <= tail.len {
-            offset = core::add_sat_i64(offset, consumed);
+            offset = goose_core::add_sat_i64(offset, consumed);
             return true;
         }
         return false;
@@ -1451,7 +1452,7 @@ fn step_coalesced_srv_packet(
     handle_decrypted_plain_frames(
         eslot, cslot, c_idx, htype, plain[..], now_ns, pkt_dcid, peer_ip, peer_port, rx_st.has_non_probing,
     );
-    offset = core::add_sat_i64(offset, consumed);
+    offset = goose_core::add_sat_i64(offset, consumed);
     return handle_post_packet_transition(eslot, cslot, htype, now_ns);
 }
 
@@ -1484,7 +1485,7 @@ fn update_authenticated_peer_addr(
     let new_addr = new_endpoint_addr(peer_ip, peer_port);
     if cslot.conn.migration.has_probing_path
         && addr_eq(cslot.conn.migration.probing_path.remote_addr, new_addr) {
-        cslot.conn.migration.probing_path.bytes_received = core::add_sat_u64(
+        cslot.conn.migration.probing_path.bytes_received = goose_core::add_sat_u64(
             cslot.conn.migration.probing_path.bytes_received, dgram_len,
         );
         return true;
@@ -1507,8 +1508,8 @@ fn update_authenticated_peer_addr(
     cslot.has_path_challenge = true;
     cslot.probe_uses_probing_addr = true;
     if now_ns > 0 {
-        let pto_ns = core::mul_sat_u64(compute_pto_duration(cslot.conn.rtt, 0, true), 1000);
-        cslot.probe_deadline_ns = core::add_sat_u64(now_ns, max(pto_ns, 50000000));
+        let pto_ns = goose_core::mul_sat_u64(compute_pto_duration(cslot.conn.rtt, 0, true), 1000);
+        cslot.probe_deadline_ns = goose_core::add_sat_u64(now_ns, max(pto_ns, 50000000));
     }
     return true;
 }
@@ -1542,7 +1543,7 @@ fn process_conn_datagram_packets(
         guard quic_internal::verify_closing_datagram_authentic(cslot.conn, pkt) else {
             return false;
         }
-        cslot.conn.bytes_received = core::add_sat_u64(cslot.conn.bytes_received, pkt.len as u64);
+        cslot.conn.bytes_received = goose_core::add_sat_u64(cslot.conn.bytes_received, pkt.len as u64);
         maybe_schedule_srv_closing_close_tx(cslot, now_ns);
         return true;
     }
@@ -1569,7 +1570,7 @@ fn process_conn_datagram_packets(
         let match_path_resp = cslot.has_path_resp && cslot.path_resp_port == peer_port
             && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip);
         if match_path_resp {
-            cslot.path_resp_bytes_rx = core::add_sat_u64(cslot.path_resp_bytes_rx, pkt.len as u64);
+            cslot.path_resp_bytes_rx = goose_core::add_sat_u64(cslot.path_resp_bytes_rx, pkt.len as u64);
         }
         cslot.last_activity_ns = now_ns;
         cslot.ack_eliciting_sent_since_rx = false;
@@ -1578,9 +1579,9 @@ fn process_conn_datagram_packets(
                 return false;
             }
         } else if same_peer {
-            cslot.conn.bytes_received = core::add_sat_u64(cslot.conn.bytes_received, pkt.len as u64);
+            cslot.conn.bytes_received = goose_core::add_sat_u64(cslot.conn.bytes_received, pkt.len as u64);
         } else if match_path_resp && matches_srv_unvalidated_probing(cslot, peer_ip, peer_port) {
-            cslot.conn.migration.probing_path.bytes_received = core::add_sat_u64(
+            cslot.conn.migration.probing_path.bytes_received = goose_core::add_sat_u64(
                 cslot.conn.migration.probing_path.bytes_received, pkt.len as u64,
             );
         }
@@ -1606,9 +1607,9 @@ fn select_close_space_and_pn(cslot: const QuicSrvConnSlot&) -> PnSpaceId, QuicHe
 
 fn advance_space_tx_pn(cslot: QuicSrvConnSlot&, space_id: PnSpaceId) {
     if space_id == PnSpaceId.Initial {
-        cslot.next_tx_pn_init = core::add_sat_u64(cslot.next_tx_pn_init, 1);
+        cslot.next_tx_pn_init = goose_core::add_sat_u64(cslot.next_tx_pn_init, 1);
     } else if space_id == PnSpaceId.Handshake {
-        cslot.next_tx_pn_hs = core::add_sat_u64(cslot.next_tx_pn_hs, 1);
+        cslot.next_tx_pn_hs = goose_core::add_sat_u64(cslot.next_tx_pn_hs, 1);
     } else {
         quic_internal::ep_advance_app_tx_pn(
             cslot.conn, cslot.next_tx_pn_app, cslot.pn_skip_rng, cslot.next_app_skip_pn,
@@ -1651,7 +1652,7 @@ fn try_emit_close_packet(
         guard hdr.scid.try_set(cslot.conn.scid[..]) else { return false; }
     }
     let budget = quic_internal::ep_calc_remaining_aa_budget(cslot.conn, QUIC_SRV_MAX_DGRAM_OUT);
-    guard budget >= core::add_sat_u64(plain.len as u64, 64) else { return false; }
+    guard budget >= goose_core::add_sat_u64(plain.len as u64, 64) else { return false; }
     guard quic_internal::ep_seal_and_track_packet(
         cslot.conn, space_id, hdr, plain, false, now_us, out_pkt,
     ) else {
@@ -1660,9 +1661,9 @@ fn try_emit_close_packet(
     advance_space_tx_pn(cslot, space_id);
     cslot.pending_close_tx = false;
     cslot.last_close_tx_ns = now_ns;
-    cslot.close_tx_count = core::add_sat_u32(cslot.close_tx_count, 1);
+    cslot.close_tx_count = goose_core::add_sat_u32(cslot.close_tx_count, 1);
     if cslot.drain_deadline_ns == 0 && now_ns > 0 {
-        cslot.drain_deadline_ns = core::add_sat_u64(
+        cslot.drain_deadline_ns = goose_core::add_sat_u64(
             now_ns, quic_internal::ep_calc_drain_duration_ns(cslot.conn),
         );
     }
@@ -1679,9 +1680,9 @@ fn has_crypto_space_tx_work(cslot: const QuicSrvConnSlot&, is_initial: bool) -> 
     guard keys_ok else { return -1, false, false; }
     let retx_idx = quic_internal::ep_find_pending_retx_chunk(cslot.sent_chunks, space_id);
     let unsent = if is_initial {
-        core::sub_sat_u64(cslot.tx_init_crypto.len as u64, cslot.tx_init_crypto_sent)
+        goose_core::sub_sat_u64(cslot.tx_init_crypto.len as u64, cslot.tx_init_crypto_sent)
     } else {
-        core::sub_sat_u64(cslot.tx_hs_crypto.len as u64, cslot.tx_hs_crypto_sent)
+        goose_core::sub_sat_u64(cslot.tx_hs_crypto.len as u64, cslot.tx_hs_crypto_sent)
     };
     let needs_ack = if is_initial { cslot.needs_ack_initial } else { cslot.needs_ack_hs };
     let has_probe = cslot.ping_probe_pending && cslot.ping_probe_space == space_id;
@@ -1709,10 +1710,10 @@ fn seal_crypto_space_packet(
     out_ack_el:     bool,
     out_pkt:        u8[..1500]&,
 ) -> bool {
-    let total_est = core::add_sat_u64(hdr_overhead, plain.len as u64);
+    let total_est = goose_core::add_sat_u64(hdr_overhead, plain.len as u64);
     let pad_required = out_ack_el || !is_initial;
     if pad_required && pad_target_len > total_est && pad_target_len <= budget {
-        let _ = encode_padding_frame(plain, core::sub_sat_u64(pad_target_len, total_est));
+        let _ = encode_padding_frame(plain, goose_core::sub_sat_u64(pad_target_len, total_est));
     }
     let space_id = if is_initial { PnSpaceId.Initial } else { PnSpaceId.Handshake };
     let htype = if is_initial { QuicHeaderType.Initial } else { QuicHeaderType.Handshake };
@@ -1769,10 +1770,10 @@ fn emit_crypto_space_packet(
     let pn = if is_initial { cslot.next_tx_pn_init } else { cslot.next_tx_pn_hs };
     let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, ack_space, pn);
     let base_ov: u64 = (if is_initial { 26 } else { 25 }) + (pn_len as u64);
-    let cid_len = core::add_sat_u64(cslot.conn.dcid.len as u64, cslot.conn.scid.len as u64);
-    let hdr_overhead = core::add_sat_u64(base_ov, cid_len);
-    guard budget > core::add_sat_u64(hdr_overhead, 16) else { return false; }
-    let max_plain = core::sub_sat_u64(budget, hdr_overhead);
+    let cid_len = goose_core::add_sat_u64(cslot.conn.dcid.len as u64, cslot.conn.scid.len as u64);
+    let hdr_overhead = goose_core::add_sat_u64(base_ov, cid_len);
+    guard budget > goose_core::add_sat_u64(hdr_overhead, 16) else { return false; }
+    let max_plain = goose_core::sub_sat_u64(budget, hdr_overhead);
 
     let saved_ack = if is_initial { cslot.needs_ack_initial } else { cslot.needs_ack_hs };
     let saved_init_sent = cslot.tx_init_crypto_sent;
@@ -1817,7 +1818,7 @@ fn encode_app_path_frames(
     has_path_probe: bool&,
 ) {
     let path_resp_unvalidated = is_srv_path_resp_unvalidated(cslot);
-    if cslot.has_path_resp && !path_resp_unvalidated && core::add_sat_u64(plain.len as u64, 10) <= max_plain {
+    if cslot.has_path_resp && !path_resp_unvalidated && goose_core::add_sat_u64(plain.len as u64, 10) <= max_plain {
         if encode_path_response_frame(cslot.pending_path_resp, plain) {
             cslot.has_path_resp = false;
             ack_el = true;
@@ -1825,7 +1826,7 @@ fn encode_app_path_frames(
         }
     }
     if !cslot.probe_uses_probing_addr && cslot.has_path_challenge && cslot.conn.migration.has_probing_path
-        && core::add_sat_u64(plain.len as u64, 10) <= max_plain {
+        && goose_core::add_sat_u64(plain.len as u64, 10) <= max_plain {
         if encode_path_challenge_frame(cslot.conn.migration.probing_path.challenge_data, plain) {
             cslot.has_path_challenge = false;
             ack_el = true;
@@ -1843,7 +1844,7 @@ fn encode_app_window_frames(
     has_path_probe: bool&,
 ) {
     encode_app_path_frames(cslot, plain, max_plain, ack_el, has_path_probe);
-    if cslot.need_max_data_tx && core::add_sat_u64(plain.len as u64, 10) <= max_plain
+    if cslot.need_max_data_tx && goose_core::add_sat_u64(plain.len as u64, 10) <= max_plain
         && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 1) {
         let mark = plain.len;
         if encode_max_data_frame(cslot.max_data_tx_val, plain)
@@ -1871,7 +1872,7 @@ inline fn encode_app_retire_cid_frames(
     ack_el:    bool&,
 ) {
     while cslot.conn.pending_retire_cids.len > 0
-        && core::add_sat_u64(plain.len as u64, 9) <= max_plain
+        && goose_core::add_sat_u64(plain.len as u64, 9) <= max_plain
         && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 1) {
         let rseq = cslot.conn.pending_retire_cids[0];
         let mark = plain.len;
@@ -1910,7 +1911,7 @@ fn encode_app_control_frames(
             }
     }
     if cslot.has_path_resp && !is_srv_path_resp_unvalidated(cslot) &&
-        core::add_sat_u64(plain.len as u64, 10) <= max_plain {
+        goose_core::add_sat_u64(plain.len as u64, 10) <= max_plain {
         if encode_path_response_frame(cslot.pending_path_resp, plain) {
             cslot.has_path_resp = false;
             ack_el = true;
@@ -1919,7 +1920,7 @@ fn encode_app_control_frames(
     }
     guard paced_ok else { return; }
     if cslot.new_cid_queued && cslot.alt_cid.len > 0
-        && core::add_sat_u64(plain.len as u64, 32) <= max_plain
+        && goose_core::add_sat_u64(plain.len as u64, 32) <= max_plain
         && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 1) {
         let mark = plain.len;
         if encode_new_conn_id_frame(1, 0, cslot.alt_cid[..], cslot.alt_reset_token, plain)
@@ -1930,7 +1931,10 @@ fn encode_app_control_frames(
             }
     }
     if cslot.new_token_queued && cslot.pending_new_token.len > 0
-        && core::add_sat_u64(plain.len as u64, core::add_sat_u64(4, cslot.pending_new_token.len as u64)) <= max_plain
+        && goose_core::add_sat_u64(
+            plain.len as u64,
+            goose_core::add_sat_u64(4, cslot.pending_new_token.len as u64),
+        ) <= max_plain
         && quic_internal::ep_has_sent_chunk_room(cslot.sent_chunks, 1) {
         let mark = plain.len;
         if encode_new_token_frame(cslot.pending_new_token[..], plain)
@@ -1971,7 +1975,7 @@ fn try_retx_single_app_chunk(
             return true;
         },
         NewConnectionId => {
-            guard cslot.alt_cid.len > 0 && core::add_sat_u64(plen, 32) <= max_plain else { return false; }
+            guard cslot.alt_cid.len > 0 && goose_core::add_sat_u64(plen, 32) <= max_plain else { return false; }
             guard encode_new_conn_id_frame(1, 0, cslot.alt_cid[..], cslot.alt_reset_token, plain) else {
                 return false;
             }
@@ -1983,7 +1987,7 @@ fn try_retx_single_app_chunk(
             return true;
         },
         RetireConnectionId => {
-            guard core::add_sat_u64(plen, 9) <= max_plain
+            guard goose_core::add_sat_u64(plen, 9) <= max_plain
                 && encode_retire_conn_id_frame(copy_ch.stream_id, plain) else {
                 return false;
             }
@@ -2031,8 +2035,9 @@ fn try_retx_single_app_chunk(
             );
         },
         NewToken => {
+            let nt_len = goose_core::add_sat_u64(4, cslot.pending_new_token.len as u64);
             guard cslot.pending_new_token.len > 0
-                && core::add_sat_u64(plen, core::add_sat_u64(4, cslot.pending_new_token.len as u64)) <= max_plain
+                && goose_core::add_sat_u64(plen, nt_len) <= max_plain
                 && encode_new_token_frame(cslot.pending_new_token[..], plain) else {
                 return false;
             }
@@ -2080,15 +2085,15 @@ inline fn try_pad_srv_probe_packet(
 ) -> bool {
     var did_pmtu = false;
     if has_path_probe {
-        let cur_wire = core::add_sat_u64(hdr_overhead, plain.len as u64);
+        let cur_wire = goose_core::add_sat_u64(hdr_overhead, plain.len as u64);
         let target = min(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, budget);
         if target > cur_wire {
-            let _ = encode_padding_frame(plain, core::sub_sat_u64(target, cur_wire));
+            let _ = encode_padding_frame(plain, goose_core::sub_sat_u64(target, cur_wire));
         }
     } else if cslot.dplpmtud_probe_pending && plain.len == 0 {
         let target_pmtu = cslot.conn.dplpmtud.probed_size as u64;
         if target_pmtu > hdr_overhead && target_pmtu <= budget {
-            let need_plain = core::sub_sat_u64(target_pmtu, hdr_overhead);
+            let need_plain = goose_core::sub_sat_u64(target_pmtu, hdr_overhead);
             if generate_ping_probe(need_plain as u32, plain) {
                 cslot.dplpmtud_probe_pending = false;
                 cslot.has_dplpmtud_probe = true;
@@ -2112,9 +2117,9 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     guard out_pkt.len == 0 else { return false; }
     let pn = cslot.next_tx_pn_app;
     let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, PnSpaceId.ApplicationData, pn);
-    let hdr_overhead = core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
+    let hdr_overhead = goose_core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
     let aa_lim = quic_internal::calc_amplification_limit(cslot.path_resp_bytes_rx);
-    var aa_rem = core::sub_sat_u64(aa_lim, cslot.path_resp_bytes_tx);
+    var aa_rem = goose_core::sub_sat_u64(aa_lim, cslot.path_resp_bytes_tx);
     let match_probe = matches_srv_unvalidated_probing(
         cslot, cslot.path_resp_ip[..], cslot.path_resp_port,
     );
@@ -2122,10 +2127,10 @@ fn try_emit_srv_unvalidated_path_resp_packet(
         let p_lim = quic_internal::calc_amplification_limit(
             cslot.conn.migration.probing_path.bytes_received,
         );
-        aa_rem = min(aa_rem, core::sub_sat_u64(p_lim, cslot.conn.migration.probing_path.bytes_sent));
+        aa_rem = min(aa_rem, goose_core::sub_sat_u64(p_lim, cslot.conn.migration.probing_path.bytes_sent));
     }
     let eff_budget = min(budget, aa_rem);
-    guard eff_budget >= core::add_sat_u64(hdr_overhead, 10) else {
+    guard eff_budget >= goose_core::add_sat_u64(hdr_overhead, 10) else {
         cslot.has_path_resp = false;
         cslot.path_resp_ip.clear();
         cslot.path_resp_port = 0;
@@ -2139,9 +2144,9 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     }
     // RFC 9000 Section 8.2.2: Path Validation - MUST NOT expand PATH_RESPONSE datagram beyond anti-amplification limit.
     if eff_budget >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN {
-        let cur_wire = core::add_sat_u64(hdr_overhead, plain.len as u64);
+        let cur_wire = goose_core::add_sat_u64(hdr_overhead, plain.len as u64);
         if rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN > cur_wire {
-            let _ = encode_padding_frame(plain, core::sub_sat_u64(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, cur_wire));
+            let _ = encode_padding_frame(plain, goose_core::sub_sat_u64(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, cur_wire));
         }
     }
     var hdr = QuicHeader { header_type: QuicHeaderType.OneRtt, packet_number: pn, .. };
@@ -2152,10 +2157,10 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     ) else {
         return false;
     }
-    let tx_bytes = core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
-    cslot.path_resp_bytes_tx = core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+    let tx_bytes = goose_core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
+    cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
     if match_probe {
-        cslot.conn.migration.probing_path.bytes_sent = core::add_sat_u64(
+        cslot.conn.migration.probing_path.bytes_sent = goose_core::add_sat_u64(
             cslot.conn.migration.probing_path.bytes_sent, tx_bytes,
         );
     }
@@ -2179,13 +2184,13 @@ fn try_emit_srv_probe_packet(
     }
     let pn = cslot.next_tx_pn_app;
     let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, PnSpaceId.ApplicationData, pn);
-    let hdr_overhead = core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
+    let hdr_overhead = goose_core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
     let p_lim = quic_internal::calc_amplification_limit(
         cslot.conn.migration.probing_path.bytes_received,
     );
-    let p_rem = core::sub_sat_u64(p_lim, cslot.conn.migration.probing_path.bytes_sent);
+    let p_rem = goose_core::sub_sat_u64(p_lim, cslot.conn.migration.probing_path.bytes_sent);
     let rem_budget = min(budget, p_rem);
-    guard rem_budget >= core::add_sat_u64(hdr_overhead, 10) else {
+    guard rem_budget >= goose_core::add_sat_u64(hdr_overhead, 10) else {
         cslot.has_path_challenge = false;
         cslot.probe_uses_probing_addr = false;
         return false;
@@ -2199,10 +2204,10 @@ fn try_emit_srv_probe_packet(
     }
     // RFC 9000 Section 8.2.1: MUST expand probe to 1200B only when probing path AA allows it.
     if rem_budget >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN {
-        let cur_wire = core::add_sat_u64(hdr_overhead, plain.len as u64);
+        let cur_wire = goose_core::add_sat_u64(hdr_overhead, plain.len as u64);
         if rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN > cur_wire {
             let _ = encode_padding_frame(
-                plain, core::sub_sat_u64(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, cur_wire),
+                plain, goose_core::sub_sat_u64(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, cur_wire),
             );
         }
     }
@@ -2214,14 +2219,14 @@ fn try_emit_srv_probe_packet(
     ) else {
         return false;
     }
-    let tx_bytes = core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
-    cslot.conn.migration.probing_path.bytes_sent = core::add_sat_u64(
+    let tx_bytes = goose_core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
+    cslot.conn.migration.probing_path.bytes_sent = goose_core::add_sat_u64(
         cslot.conn.migration.probing_path.bytes_sent, tx_bytes,
     );
     let paddr .= cslot.conn.migration.probing_path.remote_addr;
     if cslot.has_path_resp && cslot.path_resp_port == paddr.port
         && core::ct_eq_bytes(cslot.path_resp_ip[..], paddr.ip[..]) {
-        cslot.path_resp_bytes_tx = core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+        cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
     }
     cslot.has_path_challenge = false;
     cslot.probe_uses_probing_addr = false;
@@ -2268,9 +2273,9 @@ fn try_emit_app_packet(
 
     let pn = cslot.next_tx_pn_app;
     let pn_len = quic_internal::ep_calc_pn_len(cslot.conn, PnSpaceId.ApplicationData, pn);
-    let hdr_overhead = core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
-    guard budget > core::add_sat_u64(hdr_overhead, 4) else { return false; }
-    let max_plain = core::sub_sat_u64(budget, hdr_overhead);
+    let hdr_overhead = goose_core::add_sat_u64(17 + (pn_len as u64), cslot.conn.dcid.len as u64);
+    guard budget > goose_core::add_sat_u64(hdr_overhead, 4) else { return false; }
+    let max_plain = goose_core::sub_sat_u64(budget, hdr_overhead);
 
     let saved_ack = cslot.needs_ack_app;
     let saved_hs = cslot.handshake_done_queued;
@@ -2351,7 +2356,7 @@ fn try_emit_app_packet(
         return false;
     }
     if ok_pace && out_ack_el {
-        let tx_bytes = core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
+        let tx_bytes = goose_core::sub_sat_i64(out_pkt.len, pkt_start) as u64;
         let _, _ = cslot.conn.pacer.can_send(now_us, tx_bytes);
     }
     advance_space_tx_pn(cslot, PnSpaceId.ApplicationData);
@@ -2377,7 +2382,7 @@ fn emit_conn_closing_datagram(cslot: QuicSrvConnSlot&, now_ns: u64, now_us: u64,
     guard cslot.conn.validated_address || can_send(cslot.conn, 128) else {
         cslot.pending_close_tx = false;
         if cslot.drain_deadline_ns == 0 && now_ns > 0 {
-            cslot.drain_deadline_ns = core::add_sat_u64(
+            cslot.drain_deadline_ns = goose_core::add_sat_u64(
                 now_ns, quic_internal::ep_calc_drain_duration_ns(cslot.conn),
             );
         }
@@ -2389,7 +2394,7 @@ fn emit_conn_closing_datagram(cslot: QuicSrvConnSlot&, now_ns: u64, now_us: u64,
 fn try_build_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> bool {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
     let cslot .= g_quic_srv_conns[c_idx].value;
-    let now_us, _ = core::div_rem_u64(now_ns, 1000);
+    let now_us, _ = goose_core::div_rem_u64(now_ns, 1000);
     guard cslot.conn.state != QuicConnState.Draining && cslot.conn.state != QuicConnState.Closed else {
         return false;
     }
@@ -2406,19 +2411,19 @@ fn try_build_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> boo
     let init_pad = calc_initial_pad_target(cslot, rem_budget);
     let sent_init = emit_crypto_space_packet(cslot, true, rem_budget, now_us, out_pkt, init_pad, init_ack_el);
     rem_budget = quic_internal::ep_calc_remaining_aa_budget(
-        cslot.conn, core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
+        cslot.conn, goose_core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
     );
 
     var hs_ack_el = false;
     let min_pad = if sent_init && init_ack_el {
-        core::sub_sat_u64(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, out_pkt.len as u64)
+        goose_core::sub_sat_u64(rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN, out_pkt.len as u64)
     } else {
         0
     };
     let sent_hs = emit_crypto_space_packet(cslot, false, rem_budget, now_us, out_pkt, min_pad, hs_ack_el);
 
     rem_budget = quic_internal::ep_calc_remaining_aa_budget(
-        cslot.conn, core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
+        cslot.conn, goose_core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
     );
     var app_ack_el = false;
     let sent_app = try_emit_app_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el);
@@ -2447,7 +2452,7 @@ fn schedule_pto_probe_in_space(cslot: QuicSrvConnSlot&, space_id: PnSpaceId) {
 
 inline fn process_closing_conn_timeout(cslot: QuicSrvConnSlot&, c_idx: i64, now_ns: u64) {
     if cslot.drain_deadline_ns == 0 && now_ns > 0 {
-        cslot.drain_deadline_ns = core::add_sat_u64(
+        cslot.drain_deadline_ns = goose_core::add_sat_u64(
             now_ns, quic_internal::ep_calc_drain_duration_ns(cslot.conn),
         );
         return;
@@ -2515,7 +2520,7 @@ fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
         return;
     }
     retry_srv_deferred_events(eslot, cslot, c_idx);
-    let now_us, _ = core::div_rem_u64(now_ns, 1000);
+    let now_us, _ = goose_core::div_rem_u64(now_ns, 1000);
     discard_expired_prev_keys(cslot.conn, now_us);
     on_search_timer(cslot.conn.dplpmtud, now_us / 1000);
     if cslot.probe_deadline_ns > 0 && now_ns >= cslot.probe_deadline_ns {
@@ -2525,9 +2530,9 @@ fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
         if cslot.conn.migration.probing_path.bytes_sent < p_lim && retry_probe(cslot.conn.migration) {
             cslot.has_path_challenge = true;
             cslot.probe_uses_probing_addr = true;
-            let pto_ns = core::mul_sat_u64(compute_pto_duration(cslot.conn.rtt, 0, true), 1000);
+            let pto_ns = goose_core::mul_sat_u64(compute_pto_duration(cslot.conn.rtt, 0, true), 1000);
             let mult = min(cslot.conn.migration.probing_path.retry_count, 3);
-            cslot.probe_deadline_ns = core::add_sat_u64(now_ns, max(pto_ns, 50000000) << mult);
+            cslot.probe_deadline_ns = goose_core::add_sat_u64(now_ns, max(pto_ns, 50000000) << mult);
         } else {
             cslot.probe_deadline_ns = 0;
         }
@@ -2543,7 +2548,7 @@ fn process_conn_timeout(eslot: QuicSrvEndpointSlot&, c_idx: i64, now_ns: u64) {
     if (dec.mode == PtoTimerMode.StandardPto || dec.mode == PtoTimerMode.AntiDeadlock)
         && dec.target_time_us > 0 && now_us >= dec.target_time_us {
         // RFC 9002 Section 6.2.4: Retransmit unacked data or emit PING probe on PTO / AntiDeadlock.
-        cslot.pto_count = min(core::add_sat_u32(cslot.pto_count, 1), 16);
+        cslot.pto_count = min(goose_core::add_sat_u32(cslot.pto_count, 1), 16);
         schedule_pto_probe_in_space(cslot, dec.space_id);
     }
 }
@@ -2670,12 +2675,12 @@ fn handle_unsupported_version_datagram(
         return false;
     }
     let dcid_len = pkt[5] as i64;
-    let dcid_end = core::add_sat_i64(6, dcid_len);
+    let dcid_end = goose_core::add_sat_i64(6, dcid_len);
     guard dcid_end >= 6 && dcid_end < pkt.len else { return false; }
     let dcid = pkt[6..dcid_end];
     let scid_len = pkt[dcid_end] as i64;
-    let scid_start = core::add_sat_i64(dcid_end, 1);
-    let scid_end = core::add_sat_i64(scid_start, scid_len);
+    let scid_start = goose_core::add_sat_i64(dcid_end, 1);
+    let scid_end = goose_core::add_sat_i64(scid_start, scid_len);
     guard scid_start >= 0 && scid_end >= scid_start && scid_end <= pkt.len else { return false; }
     let scid = pkt[scid_start..scid_end];
     guard eslot.stateless_tx.len < eslot.stateless_tx.cap else { return false; }
@@ -2764,13 +2769,13 @@ fn maybe_queue_stateless_reset(
     // RFC 9000 Section 10.3: Stateless Reset - Require > 42B trigger and emit strictly shorter response.
     guard pkt.len > 42 && eslot.stateless_tx.len < eslot.stateless_tx.cap else { return false; }
     if now_ns < eslot.stateless_reset_window_ns
-        || core::sub_sat_u64(now_ns, eslot.stateless_reset_window_ns) >= QUIC_SRV_RESET_WINDOW_NS {
+        || goose_core::sub_sat_u64(now_ns, eslot.stateless_reset_window_ns) >= QUIC_SRV_RESET_WINDOW_NS {
         eslot.stateless_reset_window_ns = now_ns;
         eslot.stateless_reset_count = 0;
     }
     guard eslot.stateless_reset_count < QUIC_SRV_RESET_BURST_MAX else { return false; }
 
-    let rand_len = min(core::sub_sat_i64(pkt.len, 17), 25);
+    let rand_len = min(goose_core::sub_sat_i64(pkt.len, 17), 25);
     guard rand_len >= 5 else { return false; }
     var rand_bytes: u8[..25] = [];
     rand_bytes.resize(rand_len, 0);
@@ -2844,7 +2849,7 @@ fn quic_server_poll_event(ep: QuicServerEndpoint&, out_ev: QuicServerEvent&) -> 
     let ev_h, ok_ev = core::nest_fifo_pop(g_quic_srv_events[..], eslot.ev_fifo);
     let ev_idx = ev_h.slot_idx;
     guard ok_ev && ev_idx >= 0 && ev_idx < g_quic_srv_events.len else { return false; }
-    eslot.pending_events = core::sub_sat_u32(eslot.pending_events, 1);
+    eslot.pending_events = goose_core::sub_sat_u32(eslot.pending_events, 1);
 
     let node = g_quic_srv_events[ev_idx].value;
     out_ev = QuicServerEvent {
@@ -2965,7 +2970,7 @@ inline fn calc_single_conn_deadline_ns(cslot: const QuicSrvConnSlot&) -> u64 {
         if cslot.drain_deadline_ns > 0 {
             return cslot.drain_deadline_ns;
         }
-        return core::add_sat_u64(
+        return goose_core::add_sat_u64(
             cslot.last_activity_ns, quic_internal::ep_calc_drain_duration_ns(cslot.conn),
         );
     }
@@ -2973,7 +2978,7 @@ inline fn calc_single_conn_deadline_ns(cslot: const QuicSrvConnSlot&) -> u64 {
         cslot.conn, cslot.idle_timeout_ms, cslot.last_activity_ns,
     );
     let dec = eval_conn_pto(cslot, 0);
-    let pto_dl = if dec.target_time_us > 0 { core::mul_sat_u64(dec.target_time_us, 1000) } else { 0 };
+    let pto_dl = if dec.target_time_us > 0 { goose_core::mul_sat_u64(dec.target_time_us, 1000) } else { 0 };
     var earliest = if idle_dl > 0 && pto_dl > 0 { min(idle_dl, pto_dl) } else { max(idle_dl, pto_dl) };
     if cslot.probe_deadline_ns > 0 {
         let p = cslot.probe_deadline_ns;

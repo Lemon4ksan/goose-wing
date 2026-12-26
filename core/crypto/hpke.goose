@@ -6,7 +6,7 @@
 namespace wing_core;
 
 import std;
-import core.bytes;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.math;
 import core.io;
 import core.crypto.ct;
@@ -69,7 +69,8 @@ fn hpke_labeled_expand(
 ) -> bool {
     // RFC 9180 Section 7.2.1: Input Length Restrictions - Support multi-KB ECHConfig and application info buffers.
     var labeled_info: u8[..4096] = [];
-    let needed = add_sat_i64(9, add_sat_i64(suite_id.len, add_sat_i64(label.len, info.len)));
+    let tail = goose_core::add_sat_i64(suite_id.len, goose_core::add_sat_i64(label.len, info.len));
+    let needed = goose_core::add_sat_i64(9, tail);
     guard needed <= labeled_info.cap && length <= out.len && length <= 8160 else {
         return false;
     }
@@ -169,7 +170,7 @@ fn hpke_seal<B>(
     guard hpke_dispatch_seal(ctx.aead_id, ctx.key, nonce, pt, aad, out) else {
         return false;
     }
-    ctx.seq = add_sat_u64(ctx.seq, 1);
+    ctx.seq = goose_core::add_sat_u64(ctx.seq, 1);
     return true;
 }
 
@@ -204,7 +205,7 @@ fn hpke_open<B>(
     guard hpke_dispatch_open(ctx.aead_id, ctx.key, nonce, ct, aad, tag, out) else {
         return false;
     }
-    ctx.seq = add_sat_u64(ctx.seq, 1);
+    ctx.seq = goose_core::add_sat_u64(ctx.seq, 1);
     committed = true;
     return true;
 }
@@ -222,7 +223,7 @@ fn hpke_export(ctx: const HpkeContext&, exporter_context: const u8[:], out: u8[:
     }
     // RFC 9180 Section 5.3: Secret Export - Enforce L <= 255 * Nh (8160 bytes for SHA-256).
     guard out.len > 0 && out.len <= 8160 else { return false; }
-    guard add_sat_i64(exporter_context.len, 22) <= 4096 else { return false; }
+    guard goose_core::add_sat_i64(exporter_context.len, 22) <= 4096 else { return false; }
     let suite_id = build_hpke_suite_id(ctx.kem_id, ctx.kdf_id, ctx.aead_id);
     return hpke_labeled_expand(
         suite_id[..],

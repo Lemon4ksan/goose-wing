@@ -17,6 +17,7 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers.chunked;
 import http.headers.lexical;
@@ -97,9 +98,9 @@ inline fn record_chunk_fsm_overhead(
 ) -> ChunkFsmStatus {
     guard st != ChunkFsmStatus.Error else { return st; }
     let read_add = max(0, consumed_len);
-    let ovh_add = core::sub_sat_i64(read_add, max(0, payload_len));
-    dec.total_read = core::add_sat_i64(dec.total_read, read_add);
-    dec.total_overhead = core::add_sat_i64(dec.total_overhead, ovh_add);
+    let ovh_add = goose_core::sub_sat_i64(read_add, max(0, payload_len));
+    dec.total_read = goose_core::add_sat_i64(dec.total_read, read_add);
+    dec.total_overhead = goose_core::add_sat_i64(dec.total_overhead, ovh_add);
     if http::is_chunk_overhead_excessive(dec.total_read, dec.total_overhead) {
         dec.state = CHUNK_STATE_IS_ERROR;
         return ChunkFsmStatus.Error;
@@ -142,7 +143,7 @@ fn feed_chunk_trailer(
         if sub_st == 0 {
             if c == '\r' {
                 dec.state = (dec.state & ~CHUNK_STATE_SIZE_MASK) | 1;
-            } else if core::is_tchar(c) {
+            } else if goose_core::is_tchar(c) {
                 dec.trailer_name.clear();
                 dec.trailer_name.push(c);
                 dec.state = (dec.state & ~CHUNK_STATE_SIZE_MASK) | 2;
@@ -160,7 +161,7 @@ fn feed_chunk_trailer(
             if c == ':' {
                 guard !rfc::is_disallowed_trailer_field(dec.trailer_name[..]) else { return fail_chunk_trailer(dec); }
                 dec.state = (dec.state & ~CHUNK_STATE_SIZE_MASK) | 4;
-            } else if core::is_tchar(c) && dec.trailer_name.try_push(c) {
+            } else if goose_core::is_tchar(c) && dec.trailer_name.try_push(c) {
                 // trailer name byte appended
             } else {
                 return fail_chunk_trailer(dec);
@@ -230,7 +231,7 @@ checkfree fn feed_chunk_hex_char(dec: ChunkFsmDecoder&, c: u8) -> bool {
         return false;
     }
 
-    let digit: i64 = core::hex_digit_to_val(c);
+    let digit: i64 = goose_core::hex_digit_to_val(c);
     guard digit >= 0 else {
         dec.state = CHUNK_STATE_IS_ERROR;
         return false;
@@ -293,7 +294,7 @@ checkfree fn feed_chunk_ext_char(dec: ChunkFsmDecoder&, c: u8, done: bool&) -> b
         if c == ' ' || c == '\t' {
             return true; // BWS after ';'
         }
-        if !core::is_tchar(c) {
+        if !goose_core::is_tchar(c) {
             dec.state = CHUNK_STATE_IS_ERROR;
             return false;
         }
@@ -308,7 +309,7 @@ checkfree fn feed_chunk_ext_char(dec: ChunkFsmDecoder&, c: u8, done: bool&) -> b
             dec.state |= CHUNK_STATE_EXTENSION_EXPECTS_NAME;
         } else if c == ' ' || c == '\t' {
             dec.state |= CHUNK_STATE_SEEN_BWS;
-        } else if (dec.state & CHUNK_STATE_SEEN_BWS) != 0 || !core::is_tchar(c) {
+        } else if (dec.state & CHUNK_STATE_SEEN_BWS) != 0 || !goose_core::is_tchar(c) {
             dec.state = CHUNK_STATE_IS_ERROR;
             return false;
         }
@@ -319,7 +320,7 @@ checkfree fn feed_chunk_ext_char(dec: ChunkFsmDecoder&, c: u8, done: bool&) -> b
         if c == '"' {
             dec.state &= ~CHUNK_STATE_EXTENSION_EXPECTS_VAL;
             dec.state |= CHUNK_STATE_EXTENSION_QUOTED;
-        } else if core::is_tchar(c) {
+        } else if goose_core::is_tchar(c) {
             dec.state &= ~CHUNK_STATE_EXTENSION_EXPECTS_VAL;
         } else {
             dec.state = CHUNK_STATE_IS_ERROR;
@@ -351,7 +352,7 @@ checkfree fn feed_chunk_ext_char(dec: ChunkFsmDecoder&, c: u8, done: bool&) -> b
                 dec.state |= CHUNK_STATE_EXTENSION_EXPECTS_NAME;
             } else if c == ' ' || c == '\t' {
                 dec.state |= CHUNK_STATE_SEEN_BWS;
-            } else if !core::is_tchar(c) {
+            } else if !goose_core::is_tchar(c) {
                 dec.state = CHUNK_STATE_IS_ERROR;
                 return false;
             }

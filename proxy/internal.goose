@@ -17,6 +17,8 @@
 namespace wing_proxy_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.headers;
 import http.request;
@@ -65,8 +67,8 @@ inline fn is_valid_upstream_host(host: const u8[:]) -> bool {
 }
 
 inline fn record_target_dispatch(target: proxy::UpstreamTarget&) {
-    target.active_conns = min(core::add_sat_i64(max(target.active_conns, 0), 1), 2147483647) as i32;
-    target.total_requests = core::add_sat_u64(target.total_requests, 1);
+    target.active_conns = min(goose_core::add_sat_i64(max(target.active_conns, 0), 1), 2147483647) as i32;
+    target.total_requests = goose_core::add_sat_u64(target.total_requests, 1);
 }
 
 inline fn dec_active_conns(target: proxy::UpstreamTarget&) {
@@ -75,12 +77,12 @@ inline fn dec_active_conns(target: proxy::UpstreamTarget&) {
 }
 
 inline fn inc_target_successes(target: proxy::UpstreamTarget&) -> i32 {
-    target.successes = min(core::add_sat_i64(max(target.successes, 0), 1), 2147483647) as i32;
+    target.successes = min(goose_core::add_sat_i64(max(target.successes, 0), 1), 2147483647) as i32;
     return target.successes;
 }
 
 inline fn inc_target_fails(target: proxy::UpstreamTarget&) -> i32 {
-    target.fails = min(core::add_sat_i64(max(target.fails, 0), 1), 2147483647) as i32;
+    target.fails = min(goose_core::add_sat_i64(max(target.fails, 0), 1), 2147483647) as i32;
     return target.fails;
 }
 
@@ -164,7 +166,7 @@ fn select_weighted_rr_dynamic(cluster: proxy::UpstreamCluster&, n: i32) -> i32, 
     if chosen < cluster.dyn_balancer.entries.len {
         let cur_inf = cluster.dyn_balancer.entries[chosen].active_inflight;
         cluster.dyn_balancer.entries[chosen].active_inflight =
-            min(core::add_sat_i64(max(cur_inf, 0), 1), 2147483647) as i32;
+            min(goose_core::add_sat_i64(max(cur_inf, 0), 1), 2147483647) as i32;
     }
     return chosen, true;
 }
@@ -329,13 +331,13 @@ fn insert_ketama_point(ring: proxy::KetamaRing&, pt: proxy::KetamaPoint) {
 
 inline fn calc_ketama_target_points(w: i64, total_weight: i64, target_count: i64, ring_cap: i64) -> i64 {
     let pts_per_w = KETAMA_POINTS_PER_WEIGHT as i64;
-    let raw_total = core::mul_sat_i64(total_weight, pts_per_w);
+    let raw_total = goose_core::mul_sat_i64(total_weight, pts_per_w);
     if raw_total <= ring_cap {
-        return core::mul_sat_i64(w, pts_per_w);
+        return goose_core::mul_sat_i64(w, pts_per_w);
     }
-    let avail = max(core::sub_sat_i64(ring_cap, target_count), 0);
-    let scaled = core::div_euclid_i64(core::mul_sat_i64(w, avail), max(total_weight, 1));
-    return core::add_sat_i64(1, scaled);
+    let avail = max(goose_core::sub_sat_i64(ring_cap, target_count), 0);
+    let scaled = goose_core::div_euclid_i64(goose_core::mul_sat_i64(w, avail), max(total_weight, 1));
+    return goose_core::add_sat_i64(1, scaled);
 }
 
 // Binary-searches `ring.points` for the first point with `hash >= key_hash`, wrapping to index 0.
@@ -356,10 +358,11 @@ fn gcd_positive_i32(a_in: i32, b_in: i32) -> i32 {
 }
 
 inline fn step_weighted_round_robin(bal: proxy::DynamicWeightBalancer&, n: i32) -> i64 {
-    let next_idx = core::add_sat_i64(bal.current_index, 1);
+    let next_idx = goose_core::add_sat_i64(bal.current_index, 1);
     bal.current_index = if next_idx >= n || next_idx < 0 { 0 } else { next_idx as i32 };
     if bal.current_index == 0 {
-        bal.current_weight = min(max(core::sub_sat_i64(bal.current_weight, bal.weight_gcd), 0), 2147483647) as i32;
+        let dec = goose_core::sub_sat_i64(bal.current_weight, bal.weight_gcd);
+        bal.current_weight = min(max(dec, 0), 2147483647) as i32;
         if bal.current_weight <= 0 {
             bal.current_weight = bal.max_effective_weight;
         }
@@ -473,7 +476,7 @@ inline fn sync_cluster_target_health(
 
 inline fn inc_timeouts_count(cnt: i32&) {
     let cur: i64 = cnt;
-    cnt = min(core::add_sat_i64(max(cur, 0), 1), 2147483647) as i32;
+    cnt = min(goose_core::add_sat_i64(max(cur, 0), 1), 2147483647) as i32;
 }
 
 // ---- Upstream Authority & Connection Exchange Helpers ---------------------
@@ -492,7 +495,7 @@ fn append_upstream_authority_host(host: const u8[:], out: u8[..160]&) -> bool, b
     let _, after_colon, has_colon = host.split_once_byte(':');
     let is_bracketed = host[0] == '[';
     let is_bare_ipv6 = !is_bracketed && has_colon && after_colon.contains_byte(':');
-    let has_port = if is_bracketed { core::find(host, "]:") >= 0 } else { has_colon && !is_bare_ipv6 };
+    let has_port = if is_bracketed { goose_core::find(host, "]:") >= 0 } else { has_colon && !is_bare_ipv6 };
     if is_bare_ipv6 {
         guard out.try_set("[") && out.try_append(host) && out.try_push(']') else {
             return false, false;
@@ -599,7 +602,7 @@ inline fn build_upstream_pool_key(target: const proxy::UpstreamTarget&) -> net::
 inline fn is_ip_literal_or_localhost(host: const u8[:]) -> bool {
     guard host.len > 0 else { return false; }
     if host.eq_ascii_fold("localhost") { return true; }
-    let _, ok_ip = core::parse_ip_addr(host);
+    let _, ok_ip = url::parse_ip_addr(host);
     return ok_ip;
 }
 
@@ -633,9 +636,9 @@ enum UpstreamProtoMode {
 }
 
 inline fn alpn_csv_has_token(alpn_csv: const u8[:], target: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(alpn_csv, ',');
+    var tok = goose_core::make_byte_tokenizer(alpn_csv, ',');
     loop {
-        let raw_tok, ok = core::token_next(tok);
+        let raw_tok, ok = goose_core::token_next(tok);
         guard ok else { break; }
         if raw_tok.trim_lws().eq_ascii_fold(target) {
             return true;
@@ -895,9 +898,9 @@ fn exchange_prepared_wire_impl(
     }
 
     var parsed_req = http::new_request(method, "/");
-    let crlf_end = core::fast_find_crlfcrlf(wire_req);
+    let crlf_end = goose_core::fast_find_crlfcrlf(wire_req);
     if crlf_end >= 0 {
-        let hdr_end = min(max(core::add_sat_i64(crlf_end, 4), 0), wire_req.len);
+        let hdr_end = min(max(goose_core::add_sat_i64(crlf_end, 4), 0), wire_req.len);
         let _ = http::parse_request_headers(wire_req[..hdr_end], parsed_req.headers);
     }
     // RFC 9110 Section 15.2: Informational 1xx - cap consecutive 1xx interim responses to 5.
@@ -1099,7 +1102,7 @@ fn read_probe_status_wire(
         let n = trans.recv_slice(chunk[..rem], remaining_ms);
         guard n > 0 && n <= chunk.len else { break; }
         guard rx_buf.try_append(chunk[..n]) else { break; }
-        if core::find_crlf(rx_buf[..]) >= 0 { break; }
+        if goose_core::find_crlf(rx_buf[..]) >= 0 { break; }
     }
 }
 
@@ -1139,9 +1142,9 @@ fn encode_alpn_csv_to_wire_64(alpn_csv: const u8[:], out_wire: u8[..64]&) -> boo
     out_wire.clear();
     var committed = false;
     defer if !committed { out_wire.clear(); };
-    var tok = core::make_byte_tokenizer(alpn_csv, ',');
+    var tok = goose_core::make_byte_tokenizer(alpn_csv, ',');
     loop {
-        let raw_tok, ok = core::token_next(tok);
+        let raw_tok, ok = goose_core::token_next(tok);
         guard ok else { break; }
         let proto = raw_tok.trim_lws();
         guard proto.len > 0 && proto.len <= 255 else { continue; }
@@ -1317,7 +1320,7 @@ fn step_async_probe_send(slot: proxy::TargetProbeSlot&) -> i32 {
 
 fn step_async_probe_recv_plain(slot: proxy::TargetProbeSlot&, expected_status: u16) -> i32 {
     var chunk: u8[512] = [0; 512];
-    let rem = core::sub_sat_i64(slot.rx_buf.cap, slot.rx_buf.len);
+    let rem = goose_core::sub_sat_i64(slot.rx_buf.cap, slot.rx_buf.len);
     let take = min(rem, chunk.len);
     guard take > 0 && take <= chunk.len else {
         return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
@@ -1328,7 +1331,7 @@ fn step_async_probe_recv_plain(slot: proxy::TargetProbeSlot&, expected_status: u
         return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
     }
     guard n > 0 && n <= take && slot.rx_buf.try_append(chunk[..n]) else { return -1; }
-    if core::find_crlf(slot.rx_buf[..]) >= 0 {
+    if goose_core::find_crlf(slot.rx_buf[..]) >= 0 {
         return if proxy::evaluate_probe_response(slot.rx_buf[..], expected_status) { 1 } else { -1 };
     }
     return 0;
@@ -1352,13 +1355,13 @@ inline fn read_async_probe_tls_app_step(
     n_w:   i64,
     chunk: u8[512]&,
 ) -> i32 {
-    let rem = core::sub_sat_i64(slot.rx_buf.cap, slot.rx_buf.len);
+    let rem = goose_core::sub_sat_i64(slot.rx_buf.cap, slot.rx_buf.len);
     let take = min(rem, chunk.len);
     guard take > 0 && take <= chunk.len else { return 2; }
     let nr, rst = tls::tls_endpoint_read_app(slot.tls_ep, chunk[..take]);
     if nr > 0 && nr <= take {
         guard slot.rx_buf.try_append(chunk[..nr]) else { return -1; }
-        return if core::find_crlf(slot.rx_buf[..]) >= 0 { 2 } else { 3 };
+        return if goose_core::find_crlf(slot.rx_buf[..]) >= 0 { 2 } else { 3 };
     }
     if rst == tls::TlsBackendStatus.Ok { return 3; }
     if rst == tls::TlsBackendStatus.Closed { return 2; }

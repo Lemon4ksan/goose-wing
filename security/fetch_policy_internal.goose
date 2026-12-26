@@ -16,6 +16,7 @@
 namespace wing_security_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 
@@ -29,9 +30,9 @@ namespace security = wing_security;
 inline fn is_valid_sf_param_key(key: const u8[:]) -> bool {
     guard key.len > 0 else { return false; }
     let first = key[0];
-    guard core::is_ascii_lower(first) || first == '*' else { return false; }
+    guard goose_core::is_ascii_lower(first) || first == '*' else { return false; }
     for b in key {
-        let ok = core::is_ascii_lower(b) || core::is_ascii_digit(b) ||
+        let ok = goose_core::is_ascii_lower(b) || goose_core::is_ascii_digit(b) ||
             b == '_' || b == '-' || b == '.' || b == '*';
         guard ok else { return false; }
     }
@@ -46,7 +47,7 @@ inline fn is_valid_sf_quoted_val(val: const u8[:]) -> bool {
     let inner = val[1..end];
     var escaped = false;
     for b in inner {
-        guard core::is_ascii_printable(b) else { return false; }
+        guard goose_core::is_ascii_printable(b) else { return false; }
         if escaped {
             guard b == '"' || b == '\\' else { return false; }
             escaped = false;
@@ -65,9 +66,9 @@ inline fn is_valid_sf_bool(val: const u8[:]) -> bool {
 
 inline fn is_valid_sf_token(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
-    guard core::is_ascii_alpha(val[0]) || val[0] == '*' else { return false; }
+    guard goose_core::is_ascii_alpha(val[0]) || val[0] == '*' else { return false; }
     for b in val {
-        guard core::is_tchar(b) || b == ':' || b == '/' else { return false; }
+        guard goose_core::is_tchar(b) || b == ':' || b == '/' else { return false; }
     }
     return true;
 }
@@ -83,7 +84,7 @@ inline fn is_valid_sf_binary(val: const u8[:]) -> bool {
             pad_count += 1;
             guard pad_count <= 2 else { return false; }
         } else {
-            guard !seen_pad && (core::is_ascii_alphanumeric(b) || b == '+' || b == '/') else {
+            guard !seen_pad && (goose_core::is_ascii_alphanumeric(b) || b == '+' || b == '/') else {
                 return false;
             }
         }
@@ -99,12 +100,12 @@ inline fn is_valid_sf_number(val: const u8[:]) -> bool {
     let int_part, frac, has_dot = s.split_once_byte('.');
     guard int_part.len > 0 && int_part.len <= 15 else { return false; }
     for b in int_part {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
     }
     if !has_dot { return true; }
     guard int_part.len <= 12 && frac.len > 0 && frac.len <= 3 else { return false; }
     for b in frac {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
     }
     return true;
 }
@@ -120,7 +121,7 @@ inline fn is_valid_sf_param_val(val: const u8[:]) -> bool {
     if val[0] == ':' {
         return is_valid_sf_binary(val);
     }
-    if val[0] == '-' || core::is_ascii_digit(val[0]) {
+    if val[0] == '-' || goose_core::is_ascii_digit(val[0]) {
         return is_valid_sf_number(val);
     }
     return is_valid_sf_token(val);
@@ -186,18 +187,18 @@ inline fn is_valid_origin_port(port_str: const u8[:]) -> bool {
 inline fn is_valid_ipv6_bracket_body(body: const u8[:]) -> bool {
     guard body.len >= 2 && body.contains_byte(':') else { return false; }
     for b in body {
-        guard core::is_ascii_hexdigit(b) || b == ':' || b == '.' else { return false; }
+        guard goose_core::is_ascii_hexdigit(b) || b == ':' || b == '.' else { return false; }
     }
     return true;
 }
 
 inline fn is_valid_reg_hostname(host: const u8[:]) -> bool {
-    guard host.len > 0 && !core::starts_with(host, ".") &&
-        !core::ends_with(host, ".") && !core::contains(host, "..") else {
+    guard host.len > 0 && !goose_core::starts_with(host, ".") &&
+        !goose_core::ends_with(host, ".") && !goose_core::contains(host, "..") else {
         return false;
     }
     for b in host {
-        guard core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_' else { return false; }
+        guard goose_core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_' else { return false; }
     }
     return true;
 }
@@ -259,10 +260,10 @@ fn is_path_exempt(guard_cfg: const security::CrossOriginGuard&, path_str: const 
     guard path_str.len > 0 else { return false; }
     for &p in guard_cfg.exempt_paths {
         let prefix = p[..];
-        guard prefix.len > 0 && core::starts_with(path_str, prefix) else { continue; }
+        guard prefix.len > 0 && goose_core::starts_with(path_str, prefix) else { continue; }
         let plen = prefix.len;
         guard plen > 0 && plen <= path_str.len else { continue; }
-        if path_str.len == plen || core::ends_with(prefix, "/") {
+        if path_str.len == plen || goose_core::ends_with(prefix, "/") {
             return true;
         }
         if plen < path_str.len && path_str[plen] == '/' {
@@ -515,8 +516,8 @@ fn append_known_isolation_header(
     hname:          u32,
     contains_comma: bool,
 ) -> bool {
-    let needed = core::add_sat_i64(name.len, val.len);
-    guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+    let needed = goose_core::add_sat_i64(name.len, val.len);
+    guard map.entries.len < 128 && goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
         return false;
     }
     let n_begin = map.raw_buf.len as u16;

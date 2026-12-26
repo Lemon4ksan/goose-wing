@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -1056,29 +1058,29 @@ fn test_scheme_downgrade_with_trusted_hosts(t: lit::T&) {
 fn test_file_url_windows_drive_compliance(t: lit::T&) {
     t.run("WHATWG URL Section 4.4: Windows Drive Letter Pipe Normalization (| to :)") { sub =>
         // 1. file:///C|/... must normalize to file:///C:/...
-        let u_pipe, err_pipe = core::parse_url("file:///C|/Users/admin/report.pdf");
+        let u_pipe, err_pipe = url::parse("file:///C|/Users/admin/report.pdf");
         sub.assert_true(u_pipe.valid, "file:///C|/... is valid file url");
-        sub.assert_bytes_eq(core::pathname(u_pipe), "/C:/Users/admin/report.pdf", "pathname normalized pipe to colon /C:/");
-        sub.assert_bytes_eq(core::href(u_pipe), "file:///C:/Users/admin/report.pdf", "href normalized pipe to colon");
+        sub.assert_bytes_eq(url::pathname(u_pipe), "/C:/Users/admin/report.pdf", "pathname normalized pipe to colon /C:/");
+        sub.assert_bytes_eq(url::href(u_pipe), "file:///C:/Users/admin/report.pdf", "href normalized pipe to colon");
     };
 
     t.run("WHATWG URL Section 4.4: Root-Relative Path Preserves Base Windows Drive Letter") { sub =>
-        let base_file = core::new_url("file:///C:/Users/admin/app/index.html");
+        let base_file, _ = url::parse("file:///C:/Users/admin/app/index.html");
         sub.assert_true(base_file.valid, "base file URL is valid");
 
         // 1. Root-relative forward slash /assets/logo.png resolves to file:///C:/assets/logo.png
-        let rel_slash = core::new_url("/assets/logo.png", base_file);
+        let rel_slash, _ = url::parse_with_base("/assets/logo.png", base_file);
         sub.assert_true(rel_slash.valid, "resolved root-relative URL is valid");
-        sub.assert_bytes_eq(core::href(rel_slash), "file:///C:/assets/logo.png", "drive letter C: preserved on root-relative /assets/logo.png");
+        sub.assert_bytes_eq(url::href(rel_slash), "file:///C:/assets/logo.png", "drive letter C: preserved on root-relative /assets/logo.png");
 
         // 2. Root-relative backslash \styles\app.css resolves to file:///C:/styles/app.css
-        let rel_bs = core::new_url("\\styles\\app.css", base_file);
+        let rel_bs, _ = url::parse_with_base("\\styles\\app.css", base_file);
         sub.assert_true(rel_bs.valid, "resolved root-relative backslash URL is valid");
-        sub.assert_bytes_eq(core::href(rel_bs), "file:///C:/styles/app.css", "drive letter C: preserved on root-relative \\styles\\app.css");
+        sub.assert_bytes_eq(url::href(rel_bs), "file:///C:/styles/app.css", "drive letter C: preserved on root-relative \\styles\\app.css");
 
         // 3. Explicit alternative drive letter in reference overrides base drive letter
-        let rel_other = core::new_url("/E:/data/store.db", base_file);
-        sub.assert_bytes_eq(core::href(rel_other), "file:///E:/data/store.db", "explicit drive E: overrides base drive C:");
+        let rel_other, _ = url::parse_with_base("/E:/data/store.db", base_file);
+        sub.assert_bytes_eq(url::href(rel_other), "file:///E:/data/store.db", "explicit drive E: overrides base drive C:");
     };
 }
 
@@ -2210,7 +2212,7 @@ fn test_wave6_hpke_random_and_jar(sub: lit::T&) {
     var store = security::KeyStore { .. };
     let zero_slot = security::KeySlot { key_id: 1, master_key: [0; 32], created_at_sec: 1, .. };
     sub.assert_false(security::add_key(store, zero_slot), "CryptoJar KeyStore rejects all-zero master_key");
-    let def_ssrf = security::SsrfGuardPolicy { .. };
+    let def_ssrf = url::SsrfPolicy { .. };
     sub.assert_true(def_ssrf.enabled, "SsrfGuardPolicy defaults to enabled=true (EDGE-13)");
 }
 

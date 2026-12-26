@@ -7,9 +7,9 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import os;
 import core.crypto.ct;
-import core.math.bits;
 import core.time.sim;
 
 // Fills `dst` with cryptographically secure random bytes from the host OS CSPRNG,
@@ -34,7 +34,7 @@ fn csprng_u64() -> u64, bool {
     guard csprng_fill(buf[..]) else {
         return 0, false;
     }
-    let val = read_le_u64(buf[..], 0);
+    let val = goose_core::read_le_u64(buf[..], 0);
     secure_zeroize_slice(buf[..]);
     return val, true;
 }

@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import http.cache.internal;
@@ -248,7 +249,7 @@ fn parse_cache_control_str(raw: const u8[:], cc: CacheControl&, ignore_cargo_cul
 
 // Checks if a Pragma header contains the no-cache directive.
 fn contains_pragma_no_cache(pragma_val: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(pragma_val, ',');
+    var tok = goose_core::make_byte_tokenizer(pragma_val, ',');
     loop {
         let item, ok = tok.token_next();
         guard ok else { break; }

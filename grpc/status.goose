@@ -17,6 +17,7 @@
 namespace wing_grpc;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.grpc;
 import http.headers;
@@ -63,7 +64,7 @@ fn encode_message<B>(raw: const u8[:], out: B&, max_out_len: i64 = -1) {
         }
         if max_out_len >= 0 && max_out_len - out.len < 3 { break; }
         var esc: u8[..4] = ['%'];
-        core::format_u8_hex(b, esc, true);
+        goose_core::format_u8_hex(b, esc, true);
         guard out.try_append(esc[..]) else { break; }
     }
 }
@@ -83,8 +84,8 @@ fn decode_message<B>(encoded: const u8[:], out: B&) {
         guard out.len < 256 else { break; }
         let b = rem[0];
         if b == '%' && rem.len >= 3 {
-            let h = core::hex_digit_to_val(rem[1]);
-            let l = core::hex_digit_to_val(rem[2]);
+            let h = goose_core::hex_digit_to_val(rem[1]);
+            let l = goose_core::hex_digit_to_val(rem[2]);
             if h >= 0 && l >= 0 {
                 guard out.try_push((((h as u8) << 4) | (l as u8))) else { break; }
                 rem = rem[3..];
@@ -107,12 +108,12 @@ fn encode_timeout<B>(timeout_ms: u64, out: B&) {
         return;
     }
     let max_val: u64 = 99999999;
-    let qh, rh = core::div_rem_u64(timeout_ms, 3600000);
-    let qm, rm = core::div_rem_u64(timeout_ms, 60000);
-    let qs, rs = core::div_rem_u64(timeout_ms, 1000);
-    let cs, _ = core::div_rem_u64(core::add_sat_u64(timeout_ms, 999), 1000);
-    let cm, _ = core::div_rem_u64(core::add_sat_u64(timeout_ms, 59999), 60000);
-    let ch, _ = core::div_rem_u64(core::add_sat_u64(timeout_ms, 3599999), 3600000);
+    let qh, rh = goose_core::div_rem_u64(timeout_ms, 3600000);
+    let qm, rm = goose_core::div_rem_u64(timeout_ms, 60000);
+    let qs, rs = goose_core::div_rem_u64(timeout_ms, 1000);
+    let cs, _ = goose_core::div_rem_u64(goose_core::add_sat_u64(timeout_ms, 999), 1000);
+    let cm, _ = goose_core::div_rem_u64(goose_core::add_sat_u64(timeout_ms, 59999), 60000);
+    let ch, _ = goose_core::div_rem_u64(goose_core::add_sat_u64(timeout_ms, 3599999), 3600000);
     var val = 0 as u64;
     var unit: u8 = 'H';
     if rh == 0 && qh <= max_val {
@@ -151,7 +152,7 @@ fn parse_timeout(val: const u8[:]) -> u64, bool {
     let trimmed = val.trim_lws();
     guard trimmed.len >= 2 else { return 0, false; }
 
-    let last_idx = (core::sub_sat_u64(trimmed.len as u64, 1)) as i64;
+    let last_idx = (goose_core::sub_sat_u64(trimmed.len as u64, 1)) as i64;
     let unit = trimmed[last_idx];
     let num_slice = trimmed[..^1];
 
@@ -236,20 +237,20 @@ fn build_status_details(code: i32, msg: const u8[:], dst: u8[:]) -> i32, bool {
     guard code >= 0 else { return 0, false; }
     let code_u64 = code as u64;
     let code_len = if code != 0 {
-        core::add_sat_u64(1, grpc_internal::protowire_varint_len(code_u64))
+        goose_core::add_sat_u64(1, grpc_internal::protowire_varint_len(code_u64))
     } else {
         2
     };
     let msg_len_u64 = msg.len as u64;
     let msg_total = if msg.len > 0 {
-        core::add_sat_u64(
-            core::add_sat_u64(1, grpc_internal::protowire_varint_len(msg_len_u64)),
+        goose_core::add_sat_u64(
+            goose_core::add_sat_u64(1, grpc_internal::protowire_varint_len(msg_len_u64)),
             msg_len_u64,
         )
     } else {
         0
     };
-    let required = core::add_sat_u64(code_len, msg_total);
+    let required = goose_core::add_sat_u64(code_len, msg_total);
 
     guard (dst.len as u64) >= required && dst.len >= 1 else { return 0, false; }
 

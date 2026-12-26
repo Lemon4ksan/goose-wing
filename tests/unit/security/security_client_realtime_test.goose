@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -55,7 +57,7 @@ fn recv_ws_frames_until_close(
     var rx_buf: u8[..16384] = [];
     var chunk:  u8[..4096]  = [];
     var reply:  u8[..512]   = [];
-    let deadline = core::add_sat_i64(clock_ns(), core::mul_sat_i64(max_wait_ms, 1000000));
+    let deadline = goose_core::add_sat_i64(clock_ns(), goose_core::mul_sat_i64(max_wait_ms, 1000000));
     saw_ping = false;
     close_code = 0;
     reason_out.clear();
@@ -167,7 +169,7 @@ fn test_alert_378_ws_session_timers(t: lit::T&) {
         var tx_frame: u8[..64] = [];
         let mask: u8[4] = [0x12, 0x34, 0x56, 0x78];
         realtime::encode_ws_frame(tx_frame, rfc::WS_OPCODE_TEXT, "keep-busy", true, mask, true);
-        let send_end = core::add_sat_i64(clock_ns(), 1300000000);
+        let send_end = goose_core::add_sat_i64(clock_ns(), 1300000000);
         while clock_ns() < send_end {
             if net::tcp_send(cli, tx_frame[..]) <= 0 { break; }
             sleep_ms(120);
@@ -511,12 +513,12 @@ thread_fn h1_chunked_echo_worker(lis_fd: i64) {
         chunk.clear();
         let nr = net::tcp_recv(fd, chunk, 4096, 50);
         if nr == -2 {
-            if core::contains(req_buf[..], "0\r\n\r\n") { break; }
+            if goose_core::contains(req_buf[..], "0\r\n\r\n") { break; }
             continue;
         }
         if nr <= 0 { break; }
         let _ = req_buf.try_append(chunk[..nr]);
-        if core::contains(req_buf[..], "0\r\n\r\n") { break; }
+        if goose_core::contains(req_buf[..], "0\r\n\r\n") { break; }
     }
 
     var resp: u8[>..] = [];
@@ -539,7 +541,7 @@ fn run_h1_chunked_stream_roundtrip(
 
     var url_buf: u8[..128] = [];
     format(url_buf, "http://127.0.0.1:", port, "/upload");
-    let url_val, _ = core::parse_url(url_buf[..]);
+    let url_val, _ = url::parse(url_buf[..]);
 
     let cli = net::tcp_connect("127.0.0.1", port, 2000);
     guard cli > 0 else { let _ = thread_wait(th); return http::make_error(500, "test", "connect failed"); }
@@ -577,16 +579,16 @@ fn test_alert_430_h1_response_stream_chunked(t: lit::T&) {
         var wire1: u8[>..] = [];
         let err1 = run_h1_chunked_stream_roundtrip(req1, wire1);
         sub.assert_true(http::ok(err1), "unchunked body with TE: chunked succeeds");
-        sub.assert_true(core::contains(wire1[..], "Transfer-Encoding: chunked\r\n"), "TE header preserved");
-        sub.assert_false(core::contains(wire1[..], "Content-Length:"), "Content-Length suppressed");
-        sub.assert_true(core::ends_with(wire1[..], "\r\n\r\n5\r\nhello\r\n0\r\n\r\n"), "body chunked on wire");
+        sub.assert_true(goose_core::contains(wire1[..], "Transfer-Encoding: chunked\r\n"), "TE header preserved");
+        sub.assert_false(goose_core::contains(wire1[..], "Content-Length:"), "Content-Length suppressed");
+        sub.assert_true(goose_core::ends_with(wire1[..], "\r\n\r\n5\r\nhello\r\n0\r\n\r\n"), "body chunked on wire");
 
         var req2 = http::Request { method: "POST", .. };
         sub.assert_true(http::append_header(req2.headers, "Transfer-Encoding", "chunked"), "add TE empty");
         var wire2: u8[>..] = [];
         let err2 = run_h1_chunked_stream_roundtrip(req2, wire2);
         sub.assert_true(http::ok(err2), "empty body with TE: chunked succeeds");
-        sub.assert_true(core::ends_with(wire2[..], "\r\n\r\n0\r\n\r\n"), "empty body sends 0\\r\\n\\r\\n terminator");
+        sub.assert_true(goose_core::ends_with(wire2[..], "\r\n\r\n0\r\n\r\n"), "empty body sends 0\\r\\n\\r\\n terminator");
 
         var req3 = http::Request { method: "POST", body_prechunked: true, .. };
         sub.assert_true(http::append_header(req3.headers, "Transfer-Encoding", "chunked"), "add TE prechunked");
@@ -594,11 +596,11 @@ fn test_alert_430_h1_response_stream_chunked(t: lit::T&) {
         var wire3: u8[>..] = [];
         let err3 = run_h1_chunked_stream_roundtrip(req3, wire3);
         sub.assert_true(http::ok(err3), "prechunked body succeeds");
-        sub.assert_true(core::ends_with(wire3[..], "\r\n\r\n3\r\nabc\r\n0\r\n\r\n"), "prechunked sent verbatim");
+        sub.assert_true(goose_core::ends_with(wire3[..], "\r\n\r\n3\r\nabc\r\n0\r\n\r\n"), "prechunked sent verbatim");
     };
 
     t.run("Rejects invalid, duplicate, CL+TE, and empty prechunked Transfer-Encoding requests") { sub =>
-        let dummy_url, _ = core::parse_url("http://127.0.0.1:8080/upload");
+        let dummy_url, _ = url::parse("http://127.0.0.1:8080/upload");
         let sig = client::AbortSignal { .. };
         var conn = net::PooledConnection { .. };
         var out_s = client::ResponseStream { .. };

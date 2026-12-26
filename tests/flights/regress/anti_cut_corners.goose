@@ -11,6 +11,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace cookie = wing_cookie;
@@ -23,7 +25,6 @@ namespace net_internal = wing_net_internal;
 namespace proxy = wing_proxy;
 namespace proxy_internal = wing_proxy_internal;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace tls = wing_tls;
 namespace tls_internal = wing_tls_internal;
 namespace wire = wing_wire;
@@ -37,7 +38,7 @@ fn wing_wire::exchange(
     _req:  const http::Request&,
     _res:  http::Response&,
 ) -> wire::StageVerdict {
-    inner.calls = core::add_sat_u32(inner.calls, 1);
+    inner.calls = goose_core::add_sat_u32(inner.calls, 1);
     return wire::StageVerdict.Abort { err_code: -503 };
 }
 
@@ -94,7 +95,7 @@ fn test_circuit_breaker_live_monotonic(t: lit::T&) {
         sub.assert_true(match v2 { Abort _ => true, _ => false }, "2nd failure trips breaker");
         sub.assert_eq(cb.state, wire::BreakerState.Open, "trips to Open on threshold");
         sub.assert_true(cb.now_ms >= before_ms && cb.now_ms <= after_ms, "cb.now_ms reflects live monotonic_now()");
-        sub.assert_eq(cb.open_until_ms, core::add_sat_u64(cb.now_ms, 2000), "open_until_ms = live now_ms + cooldown");
+        sub.assert_eq(cb.open_until_ms, goose_core::add_sat_u64(cb.now_ms, 2000), "open_until_ms = live now_ms + cooldown");
         sub.assert_true(cb.is_breaker_open(), "breaker actively open inside cooldown window");
 
         let v3 = cb.exchange(req, res);
@@ -206,16 +207,16 @@ fn test_mozilla_psl_boundaries(t: lit::T&) {
         sub.assert_true(rfc::is_public_suffix("github.io"), "github.io is a public suffix");
 
         var out: u8[..128] = [];
-        core::extract_etld_plus_one("app.co.uk", out);
+        url::extract_etld_plus_one("app.co.uk", out);
         sub.assert_bytes_eq(out[..], "app.co.uk", "core eTLD+1 for app.co.uk");
 
-        core::extract_etld_plus_one("user.github.io", out);
+        url::extract_etld_plus_one("user.github.io", out);
         sub.assert_bytes_eq(out[..], "user.github.io", "core eTLD+1 for user.github.io");
 
-        core::extract_etld_plus_one("co.uk", out);
+        url::extract_etld_plus_one("co.uk", out);
         sub.assert_eq(out.len, 0, "bare co.uk yields empty eTLD+1 in core");
 
-        core::extract_etld_plus_one("github.io", out);
+        url::extract_etld_plus_one("github.io", out);
         sub.assert_eq(out.len, 0, "bare github.io yields empty eTLD+1 in core");
 
         cookie::extract_etld_plus_one("co.uk", out);
@@ -231,23 +232,23 @@ fn test_mozilla_psl_boundaries(t: lit::T&) {
 
 fn test_ssrf_ipv6_metadata_and_ports(t: lit::T&) {
     t.run("ACC-06: SSRF distinguishes 00fc::1 vs fc00::1 and blocks metadata endpoints and internal ports") { sub =>
-        sub.assert_false(security::is_private_or_reserved_ip("00fc::1"), "00fc::1 is not RFC 4193 ULA");
-        sub.assert_true(security::is_private_or_reserved_ip("fc00::1"), "fc00::1 is RFC 4193 ULA and blocked");
+        sub.assert_false(url::is_private_or_reserved_ip("00fc::1"), "00fc::1 is not RFC 4193 ULA");
+        sub.assert_true(url::is_private_or_reserved_ip("fc00::1"), "fc00::1 is RFC 4193 ULA and blocked");
         sub.assert_true(
-            security::is_cloud_metadata_or_reserved_ip("100.100.100.200"),
+            url::is_cloud_metadata_or_reserved_ip("100.100.100.200"),
             "100.100.100.200 (Alibaba metadata) blocked",
         );
-        sub.assert_true(security::is_cloud_metadata_domain("metadata.goog"), "metadata.goog blocked");
+        sub.assert_true(url::is_cloud_metadata_domain("metadata.goog"), "metadata.goog blocked");
         sub.assert_true(
-            security::is_cloud_metadata_domain("metadata.azure.internal"),
+            url::is_cloud_metadata_domain("metadata.azure.internal"),
             "metadata.azure.internal blocked",
         );
 
         let blocked_ports: i32[11] = [53, 111, 445, 1433, 1521, 3306, 5432, 6379, 6443, 9200, 10250];
         for p in blocked_ports {
-            sub.assert_true(security::is_dangerous_service_port(p), "internal service port blocked");
+            sub.assert_true(url::is_dangerous_service_port(p), "internal service port blocked");
         }
-        sub.assert_false(security::is_dangerous_service_port(443), "HTTPS port 443 allowed");
+        sub.assert_false(url::is_dangerous_service_port(443), "HTTPS port 443 allowed");
     };
 }
 
@@ -280,7 +281,7 @@ fn test_forged_x5c_signature_rejected(t: lit::T&) {
         sub.assert_true(auth::parse_jwks_json(jwks_json[..], valid_jwks), "valid x5c cert accepted");
 
         // Flip 1 bit in the trailing Ed25519 signature bytes without altering ASN.1 DER structure or SPKI.
-        let last_idx = core::sub_sat_i64(cert_der.len, 1);
+        let last_idx = goose_core::sub_sat_i64(cert_der.len, 1);
         cert_der[last_idx] = cert_der[last_idx] ^ 0x01;
         build_ed25519_jwks_json(pub32, cert_der[..], jwks_json);
         var forged_jwks = auth::Jwks { .. };

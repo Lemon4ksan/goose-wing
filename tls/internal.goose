@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -75,11 +76,11 @@ fn civil_to_epoch_seconds(
 ) -> i64, bool {
     guard validate_time_fields(year, month, day, hour, min, sec) else { return 0, false; }
     let days = core::civil_to_days(year, month, day);
-    let day_secs = core::mul_sat_i64(days, 86400);
-    let hour_secs = core::mul_sat_i64(hour, 3600);
-    let min_secs = core::mul_sat_i64(min, 60);
-    let hms = core::add_sat_i64(core::add_sat_i64(hour_secs, min_secs), sec);
-    return core::add_sat_i64(day_secs, hms), true;
+    let day_secs = goose_core::mul_sat_i64(days, 86400);
+    let hour_secs = goose_core::mul_sat_i64(hour, 3600);
+    let min_secs = goose_core::mul_sat_i64(min, 60);
+    let hms = goose_core::add_sat_i64(goose_core::add_sat_i64(hour_secs, min_secs), sec);
+    return goose_core::add_sat_i64(day_secs, hms), true;
 }
 
 // ---- SCT Internal Helpers (RFC 6962 §3.2) ----------------------------------
@@ -109,14 +110,14 @@ inline fn is_aes_gcm_cipher_suite(cipher_suite: u16) -> bool {
 
 inline fn calc_ticket_lifetime_ms(lifetime: u32) -> i64 {
     let clamped = min(lifetime, rfc::MAX_TICKET_LIFETIME_SECS) as i64;
-    return core::mul_sat_i64(clamped, 1000);
+    return goose_core::mul_sat_i64(clamped, 1000);
 }
 
 inline fn is_stateless_ticket_within_lifetime(issued_ms: i64, now_ms: i64, lifetime: u32) -> bool {
     guard issued_ms >= 0 && now_ms >= issued_ms && lifetime > 0 && lifetime <= rfc::MAX_TICKET_LIFETIME_SECS else {
         return false;
     }
-    let elapsed_ms = core::sub_sat_i64(now_ms, issued_ms);
+    let elapsed_ms = goose_core::sub_sat_i64(now_ms, issued_ms);
     let max_age_ms = calc_ticket_lifetime_ms(lifetime);
     return elapsed_ms <= max_age_ms;
 }
@@ -173,8 +174,8 @@ fn pem_skip_to_next_line(raw: const u8[:], pos: i64) -> i64, bool {
     guard pos >= 0 && pos <= raw.len else { return pos, false; }
     let after_ows = raw[pos..].trim_start_bytes(" \t");
     let after_eol = after_ows.trim_start_bytes("\r\n");
-    guard after_eol.len < after_ows.len else { return core::sub_sat_i64(raw.len, after_ows.len), false; }
-    return core::sub_sat_i64(raw.len, after_eol.len), true;
+    guard after_eol.len < after_ows.len else { return goose_core::sub_sat_i64(raw.len, after_ows.len), false; }
+    return goose_core::sub_sat_i64(raw.len, after_eol.len), true;
 }
 
 fn pem_skip_end_line(raw: const u8[:], pos: i64) -> i64, bool {
@@ -182,8 +183,8 @@ fn pem_skip_end_line(raw: const u8[:], pos: i64) -> i64, bool {
     let after_ows = raw[pos..].trim_start_bytes(" \t");
     if after_ows.len == 0 { return raw.len, true; }
     let after_eol = after_ows.trim_start_bytes("\r\n");
-    guard after_eol.len < after_ows.len else { return core::sub_sat_i64(raw.len, after_ows.len), false; }
-    return core::sub_sat_i64(raw.len, after_eol.len), true;
+    guard after_eol.len < after_ows.len else { return goose_core::sub_sat_i64(raw.len, after_ows.len), false; }
+    return goose_core::sub_sat_i64(raw.len, after_eol.len), true;
 }
 
 inline fn pem_is_label_char(b: u8) -> bool {
@@ -296,12 +297,12 @@ inline fn is_valid_p256_scalar(scalar: const u8[:]) -> bool {
         let s: u32 = scalar[i];
         let n: u32 = P256_ORDER_BYTES[i];
         non_zero |= s;
-        let lt = core::ct_barrier_u32(core::ct_lt_u32(s, n));
-        let ne = core::ct_barrier_u32(core::ct_eq_u32(s, n) ^ 1);
+        let lt = core::ct_barrier_u32(goose_core::ct_lt_u32(s, n));
+        let ne = core::ct_barrier_u32(goose_core::ct_eq_u32(s, n) ^ 1);
         is_less |= (decided ^ 1) & lt;
         decided |= ne;
     }
-    let nz_bit = core::ct_barrier_u32(core::ct_is_zero_u32(non_zero) ^ 1);
+    let nz_bit = core::ct_barrier_u32(goose_core::ct_is_zero_u32(non_zero) ^ 1);
     return (core::ct_barrier_u32(nz_bit & is_less) & 1) == 1;
 }
 

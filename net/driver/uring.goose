@@ -16,6 +16,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -519,7 +520,7 @@ fn uring_submit_batch(state: RingQueueState&, sqes: const UringSqe[:], cqes: Uri
         guard state.allow_virtual else { return -38; }
         return uring_submit_virtual_batch(state, sqes, cqes);
     }
-    let room = max(0, core::sub_sat_i64(state.ring_size, state.active_pending));
+    let room = max(0, goose_core::sub_sat_i64(state.ring_size, state.active_pending));
     let cap_sqes = min(sqes.len, room);
     guard cap_sqes > 0 else {
         uring_reap_kernel_cqes(state, cqes, true);
@@ -528,8 +529,8 @@ fn uring_submit_batch(state: RingQueueState&, sqes: const UringSqe[:], cqes: Uri
     let rc = native_uring_submit_sqes(state.ring_fd, sqes[..cap_sqes]);
     let accepted = if rc > 0 { min(rc as i64, cap_sqes) as i32 } else { 0 };
     if accepted > 0 {
-        state.submissions_total = core::add_sat_u64(state.submissions_total, accepted as u64);
-        state.active_pending = core::add_sat_u64(state.active_pending, accepted as u64) as u32;
+        state.submissions_total = goose_core::add_sat_u64(state.submissions_total, accepted as u64);
+        state.active_pending = goose_core::add_sat_u64(state.active_pending, accepted as u64) as u32;
     }
     uring_reap_kernel_cqes(state, cqes, true);
     return accepted;

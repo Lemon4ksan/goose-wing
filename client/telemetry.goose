@@ -17,6 +17,7 @@
 namespace wing_client;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .internal;
@@ -41,7 +42,7 @@ struct RequestTimings {
 fn compute_total_timing_us(t: const RequestTimings&) -> i64 {
     var total: i64 = 0;
     const for <N, A> in fields<RequestTimings> {
-        total = core::add_sat_i64(total, max(t.A, 0));
+        total = goose_core::add_sat_i64(total, max(t.A, 0));
     }
     return total;
 }
@@ -64,17 +65,17 @@ struct HarEntry {
 fn try_serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) -> bool {
     var tmp: u8[..16384] = [];
     tmp.append("{\"startedDateTime\":");
-    core::format_json_string(tmp, entry.started_iso8601[..]);
+    goose_core::format_json_string(tmp, entry.started_iso8601[..]);
     tmp.append(",\"time\":");
     let total_us = compute_total_timing_us(entry.timings);
     client_internal::format_us_as_ms(total_us, tmp);
 
     tmp.append(",\"request\":{\"method\":");
-    core::format_json_string(tmp, entry.method[..]);
+    goose_core::format_json_string(tmp, entry.method[..]);
     tmp.append(",\"url\":");
-    core::format_json_string(tmp, entry.url[..]);
+    goose_core::format_json_string(tmp, entry.url[..]);
     tmp.append(",\"httpVersion\":");
-    core::format_json_string(tmp, entry.http_version[..]);
+    goose_core::format_json_string(tmp, entry.http_version[..]);
     tmp.append(",\"bodySize\":");
     entry.request_bytes.format_i64_dec(tmp);
     tmp.append("}");
@@ -82,9 +83,9 @@ fn try_serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) -> bool {
     tmp.append(",\"response\":{\"status\":");
     entry.status.format_i64_dec(tmp);
     tmp.append(",\"statusText\":");
-    core::format_json_string(tmp, entry.status_text[..]);
+    goose_core::format_json_string(tmp, entry.status_text[..]);
     tmp.append(",\"httpVersion\":");
-    core::format_json_string(tmp, entry.http_version[..]);
+    goose_core::format_json_string(tmp, entry.http_version[..]);
     tmp.append(",\"bodySize\":");
     entry.response_bytes.format_i64_dec(tmp);
     tmp.append("}");
@@ -95,7 +96,7 @@ fn try_serialize_har_entry_json<B>(entry: const HarEntry&, out: B&) -> bool {
         if !first { tmp.push(','); }
         first = false;
         let key, _ = N.strip_suffix("_us");
-        core::format_json_key(tmp, key);
+        goose_core::format_json_key(tmp, key);
         client_internal::format_us_as_ms(entry.timings.A, tmp);
     }
     tmp.append("}}");

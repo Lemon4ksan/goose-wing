@@ -18,6 +18,7 @@
 namespace wing_fingerprint_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .types;
 
@@ -245,9 +246,9 @@ fn parse_p0f_options_field(f5: const u8[:], sig: fingerprint::P0fSignature&) -> 
     var committed = false;
     defer if !committed { sig.options.resize(saved_len); };
 
-    var tok = core::make_byte_tokenizer(f5, ',');
+    var tok = goose_core::make_byte_tokenizer(f5, ',');
     loop {
-        let token, has_more = core::token_next(tok);
+        let token, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         guard push_parsed_option(sig, token) else { return false; }
     }
@@ -266,9 +267,9 @@ fn parse_p0f_quirks_field(f6: const u8[:], sig: fingerprint::P0fSignature&) -> b
     var committed = false;
     defer if !committed { sig.quirks = saved_quirks; };
 
-    var tok = core::make_byte_tokenizer(f6, ',');
+    var tok = goose_core::make_byte_tokenizer(f6, ',');
     loop {
-        let token, has_more = core::token_next(tok);
+        let token, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         guard apply_quirk(sig.quirks, token, true) else { return false; }
     }
@@ -347,7 +348,7 @@ fn parse_p0f_header_fields(
 
 fn match_p0f_ttl(actual: const fingerprint::P0fSignature&, target: const fingerprint::P0fSignature&) -> bool {
     guard target.has_ttl_minus else { return actual.ttl == target.ttl; }
-    let min_ttl = max(core::sub_sat_u64(target.ttl, 35), 1) as u8;
+    let min_ttl = max(goose_core::sub_sat_u64(target.ttl, 35), 1) as u8;
     return actual.ttl <= target.ttl && actual.ttl >= min_ttl;
 }
 
@@ -366,8 +367,8 @@ fn match_p0f_scaled_window(
     }
     let is_mtu = target.window_type == fingerprint::P0fWindowType.Mtu;
     let hdr_len: u64 = if !is_mtu { 0 } else if actual.ip_version == 6 { 60 } else { 40 };
-    let unit = core::add_sat_u64(actual.mss as u64, hdr_len);
-    let prod = core::mul_sat_u64(unit, max(target.window_size, 0) as u64);
+    let unit = goose_core::add_sat_u64(actual.mss as u64, hdr_len);
+    let prod = goose_core::mul_sat_u64(unit, max(target.window_size, 0) as u64);
     return (actual.window_size as u64) == prod;
 }
 
@@ -378,7 +379,7 @@ fn match_p0f_window(actual: const fingerprint::P0fSignature&, target: const fing
         Mtu => { return match_p0f_scaled_window(actual, target); },
         Mod => {
             guard actual.window_size >= 0 && target.window_size > 0 else { return false; }
-            let _, rem = core::div_rem_u64(actual.window_size as u64, target.window_size as u64);
+            let _, rem = goose_core::div_rem_u64(actual.window_size as u64, target.window_size as u64);
             return rem == 0;
         },
         Normal => {

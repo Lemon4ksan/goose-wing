@@ -16,6 +16,8 @@
 namespace wing_client;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.request;
@@ -45,11 +47,11 @@ fn zeroize_secret_request_bufs(req: http::Request&, is_secret: bool) {
 fn advance_retry_clock(session: Client&, sleep_ms: i64) {
     guard sleep_ms > 0 else { return; }
     if session.virtual_clock_us > 0 {
-        let delta_us = core::mul_sat_i64(sleep_ms, 1000);
-        session.virtual_clock_us = core::add_sat_i64(session.virtual_clock_us, delta_us);
+        let delta_us = goose_core::mul_sat_i64(sleep_ms, 1000);
+        session.virtual_clock_us = goose_core::add_sat_i64(session.virtual_clock_us, delta_us);
         return;
     }
-    core::sleep(core::Duration { nanos: core::mul_sat_i64(sleep_ms, 1000000) });
+    core::sleep(core::Duration { nanos: goose_core::mul_sat_i64(sleep_ms, 1000000) });
 }
 
 fn compute_effective_retry_delay_ms(
@@ -90,7 +92,7 @@ fn run_request_attempt(
         session.base_url[..],
     );
     let resp, err = client_internal::execute_request_inner_with_arena(session, final_req, out_arena);
-    let post_ns = core::mul_sat_i64(effective_clock_us(session), 1000);
+    let post_ns = goose_core::mul_sat_i64(effective_clock_us(session), 1000);
     client_internal::evaluate_response_retry_after(session, target_host, resp, post_ns);
     return resp, err;
 }
@@ -102,7 +104,7 @@ fn apply_attempt_deadline_budget(
     final_err:   http::Error&,
 ) -> bool {
     guard deadline_ns > 0 else { return true; }
-    let rem_ms = div_euclid(core::sub_sat_i64(deadline_ns, now_ns), 1000000);
+    let rem_ms = div_euclid(goose_core::sub_sat_i64(deadline_ns, now_ns), 1000000);
     guard rem_ms > 0 else {
         if http::ok(final_err) {
             final_err = http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "timeout", "request deadline exceeded");
@@ -126,18 +128,18 @@ fn run_retry_attempt_loop(
     session:    Client&,
     req:        const http::Request&,
     loop_ctx:   const RetryLoopCtx&,
-    rng:        core::WyRand&,
+    rng:        goose_core::WyRand&,
     out_arena:  http::OverflowArena&,
     final_req:  http::Request&,
     final_resp: http::Response&,
     final_err:  http::Error&,
 ) {
     var prev_sleep_ms: i64 = 0;
-    let max_us_to_ns = core::I64_MAX / 1000;
-    let max_ms_to_ns = core::I64_MAX / 1000000;
+    let max_us_to_ns = goose_core::I64_MAX / 1000;
+    let max_ms_to_ns = goose_core::I64_MAX / 1000000;
     for attempt_idx in loop_ctx.max_attempts {
         let clk_us = effective_clock_us(session);
-        var now_ns = if clk_us >= max_us_to_ns { core::I64_MAX } else if clk_us <= 0 { 0 } else { clk_us * 1000 };
+        var now_ns = if clk_us >= max_us_to_ns { goose_core::I64_MAX } else if clk_us <= 0 { 0 } else { clk_us * 1000 };
         if attempt_idx > 0 {
             zeroize_secret_request_bufs(final_req, req.is_secret_body);
             var reset_req = copy(req);
@@ -151,7 +153,7 @@ fn run_retry_attempt_loop(
         final_resp = copy(resp);
         final_err = err;
         let clk_us2 = effective_clock_us(session);
-        now_ns = if clk_us2 >= max_us_to_ns { core::I64_MAX } else if clk_us2 <= 0 { 0 } else { clk_us2 * 1000 };
+        now_ns = if clk_us2 >= max_us_to_ns { goose_core::I64_MAX } else if clk_us2 <= 0 { 0 } else { clk_us2 * 1000 };
         guard loop_ctx.target_host.len == 0 ||
             !net::is_host_circuit_broken(session.circuit_breaker, loop_ctx.target_host, now_ns) else {
             break;
@@ -165,7 +167,7 @@ fn run_retry_attempt_loop(
             session, final_resp, attempts, prev_sleep_ms, rng.state, now_ns,
         );
         let sleep_ns = if sleep_ms >= max_ms_to_ns {
-            core::I64_MAX
+            goose_core::I64_MAX
         } else if sleep_ms <= 0 {
             0
         } else {
@@ -188,10 +190,10 @@ fn execute_request_with_arena(
     out_arena: http::OverflowArena&,
 ) -> http::Response, http::Error {
     let start_us = effective_clock_us(session);
-    let now_ns = core::mul_sat_i64(start_us, 1000);
+    let now_ns = goose_core::mul_sat_i64(start_us, 1000);
     let eff_timeout_ms = if req.timeout > 0 { req.timeout } else { session.timeout_ms };
     let deadline_ns: i64 = if eff_timeout_ms > 0 {
-        core::add_sat_i64(now_ns, core::mul_sat_i64(eff_timeout_ms, 1000000))
+        goose_core::add_sat_i64(now_ns, goose_core::mul_sat_i64(eff_timeout_ms, 1000000))
     } else {
         0
     };
@@ -200,8 +202,8 @@ fn execute_request_with_arena(
     client_internal::build_effective_url(
         session.base_url[..], req.url[..], req.query_params[..], eff_url_buf,
     );
-    let parsed_url, url_err = core::parse_url(eff_url_buf[..]);
-    let target_host = if url_err == core::UrlParseError.None { parsed_url.host() } else { "" };
+    let parsed_url, url_err = url::parse(eff_url_buf[..]);
+    let target_host = if url_err == url::ParseError.None { parsed_url.host() } else { "" };
     if target_host.len > 0 && net::is_host_circuit_broken(session.circuit_breaker, target_host, now_ns) {
         let err_cb = http::make_error(
             rfc::STATUS_SERVICE_UNAVAILABLE, "circuit_breaker", "host circuit broken by Retry-After",
@@ -213,7 +215,7 @@ fn execute_request_with_arena(
     let retry_pol, has_retry = find_retry_policy(session.pipeline);
     let max_retries_clamped = clamp(if has_retry { retry_pol.max_retries as i64 } else { 0 }, 0, 1000000);
     let max_attempts = max(max_retries_clamped, 3) + 1;
-    var rng = core::WyRand { state: (start_us as u64) ^ 0x9E3779B97F4A7C15 };
+    var rng = goose_core::WyRand { state: (start_us as u64) ^ 0x9E3779B97F4A7C15 };
     var final_req = copy(req);
     defer zeroize_secret_request_bufs(final_req, req.is_secret_body);
     var final_resp = http::Response { .. };
@@ -230,7 +232,7 @@ fn execute_request_with_arena(
         session, req, loop_ctx, rng, out_arena, final_req, final_resp, final_err,
     );
 
-    let total_dur_us = core::sub_sat_i64(effective_clock_us(session), start_us);
+    let total_dur_us = goose_core::sub_sat_i64(effective_clock_us(session), start_us);
     session.last_total_us = total_dur_us;
     client_internal::apply_app_interceptors_response(session.pipeline, final_req, final_resp, final_err, total_dur_us);
     client_internal::record_client_har_telemetry(session, final_req, final_resp, total_dur_us, start_us);

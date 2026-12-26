@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -52,29 +53,29 @@ checkfree inline fn header_id_to_bit(id: KnownHeaderId) -> u32 {
 
 checkfree inline fn eq_hdr6(s: const u8[:], e0: u32, e1: u16) -> bool {
     guard s.len >= 6 else { return false; }
-    let d0 = (core::read_le_u32(s, 0) | 0x20202020) ^ e0;
-    let d1 = ((core::read_le_u16(s, 4) | 0x2020) ^ e1) as u32;
+    let d0 = (goose_core::read_le_u32(s, 0) | 0x20202020) ^ e0;
+    let d1 = ((goose_core::read_le_u16(s, 4) | 0x2020) ^ e1) as u32;
     return (d0 | d1) == 0;
 }
 
 checkfree inline fn eq_hdr7(s: const u8[:], e0: u32, e1: u32) -> bool {
     guard s.len >= 7 else { return false; }
-    let d0 = (core::read_le_u32(s, 0) | 0x20202020) ^ e0;
-    let d1 = (core::read_le_u32(s, 3) | 0x20202020) ^ e1;
+    let d0 = (goose_core::read_le_u32(s, 0) | 0x20202020) ^ e0;
+    let d1 = (goose_core::read_le_u32(s, 3) | 0x20202020) ^ e1;
     return (d0 | d1) == 0;
 }
 
 checkfree inline fn eq_hdr10(s: const u8[:], m0: u64, e0: u64, e1: u16) -> bool {
     guard s.len >= 10 else { return false; }
-    let d0 = (core::read_le_u64(s, 0) | m0) ^ e0;
-    let d1 = ((core::read_le_u16(s, 8) | 0x2020) ^ e1) as u64;
+    let d0 = (goose_core::read_le_u64(s, 0) | m0) ^ e0;
+    let d1 = ((goose_core::read_le_u16(s, 8) | 0x2020) ^ e1) as u64;
     return (d0 | d1) == 0;
 }
 
 checkfree inline fn eq_hdr_2w(s: const u8[:], off2: i64, m0: u64, e0: u64, m1: u64, e1: u64) -> bool {
     guard off2 >= 0 && s.len >= 8 && off2 <= s.len - 8 else { return false; }
-    let d0 = (core::read_le_u64(s, 0) | m0) ^ e0;
-    let d1 = (core::read_le_u64(s, off2) | m1) ^ e1;
+    let d0 = (goose_core::read_le_u64(s, 0) | m0) ^ e0;
+    let d1 = (goose_core::read_le_u64(s, off2) | m1) ^ e1;
     return (d0 | d1) == 0;
 }
 
@@ -88,9 +89,9 @@ checkfree inline fn eq_hdr17(
     e1:       u64,
 ) -> bool {
     guard s.len >= 17 else { return false; }
-    let d0 = (core::read_le_u64(s, 0) | m0) ^ e0;
+    let d0 = (goose_core::read_le_u64(s, 0) | m0) ^ e0;
     let dm = ((s[8] | mid_mask) ^ mid_exp) as u64;
-    let d1 = (core::read_le_u64(s, 9) | m1) ^ e1;
+    let d1 = (goose_core::read_le_u64(s, 9) | m1) ^ e1;
     return (d0 | dm | d1) == 0;
 }
 
@@ -105,12 +106,12 @@ checkfree fn identify_known_header(name: const u8[:]) -> KnownHeaderId {
     guard n >= 4 && n <= 17 else { return KnownHeaderId.Unknown; }
     let key = ((n as u16) << 8) | (name[0] | 0x20);
     return match key {
-        0x0468 => if (core::read_le_u32(name, 0) | 0x20202020) == 0x74736F68 {
+        0x0468 => if (goose_core::read_le_u32(name, 0) | 0x20202020) == 0x74736F68 {
             KnownHeaderId.Host
         } else {
             KnownHeaderId.Unknown
         },
-        0x0464 => if (core::read_le_u32(name, 0) | 0x20202020) == 0x65746164 {
+        0x0464 => if (goose_core::read_le_u32(name, 0) | 0x20202020) == 0x65746164 {
             KnownHeaderId.Date
         } else {
             KnownHeaderId.Unknown

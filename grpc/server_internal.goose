@@ -16,6 +16,7 @@
 namespace wing_grpc_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -125,9 +126,9 @@ inline fn append_connect_trailer_headers(
 
 inline fn accept_encoding_includes(acc: const u8[:], token: const u8[:]) -> bool {
     guard acc.len > 0 && token.len > 0 else { return false; }
-    var tok = core::make_byte_tokenizer(acc, ',');
+    var tok = goose_core::make_byte_tokenizer(acc, ',');
     loop {
-        let item, more = core::token_next(tok);
+        let item, more = goose_core::token_next(tok);
         guard more else { break; }
         let coding, _, has_q = item.split_once_byte(';');
         let clean = if has_q { coding.trim_lws() } else { item.trim_lws() };
@@ -375,10 +376,10 @@ fn finalize_unary_response_status(
 inline fn compute_safe_deadline(base_ns: u64, ms: u64) -> u64 {
     guard base_ns > 0 else { return 0; }
     if ms == 0 {
-        return if base_ns > 1 { core::sub_sat_u64(base_ns, 1) } else { 1 };
+        return if base_ns > 1 { goose_core::sub_sat_u64(base_ns, 1) } else { 1 };
     }
-    let nanos = core::mul_sat_u64(ms, core::NANOS_PER_MILLI as u64);
-    return core::add_sat_u64(base_ns, nanos);
+    let nanos = goose_core::mul_sat_u64(ms, core::NANOS_PER_MILLI as u64);
+    return goose_core::add_sat_u64(base_ns, nanos);
 }
 
 inline fn is_reserved_header(n: const u8[:]) -> bool {
@@ -421,7 +422,7 @@ fn is_valid_bin_header_value(raw: const u8[:]) -> bool {
 inline fn is_valid_request_header_pair(n: const u8[:], v: const u8[:]) -> bool {
     guard n.len > 0 else { return false; }
     for b in n {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     for vb in v {
         guard vb == '\t' || (vb >= 0x20 && vb <= 0x7E) || vb >= 0x80 else { return false; }
@@ -613,7 +614,7 @@ inline fn is_supported_encoding(enc: const u8[:]) -> bool {
 }
 
 inline fn calc_grpc_gzip_limit(comp_len: i64, max_msg: u32) -> i64 {
-    let ratio_limit = max(65536, core::mul_sat_i64(comp_len, 100));
+    let ratio_limit = max(65536, goose_core::mul_sat_i64(comp_len, 100));
     let msg_cap = max_msg as i64;
     return if msg_cap > 0 { min(msg_cap, ratio_limit) } else { ratio_limit };
 }

@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -1023,7 +1024,7 @@ fn pure_server_emit_encrypted_flight(slot: PureTlsSlot&, hs: const PureTlsHsScra
     }
     var ee_msg: u8[..1040] = [];
     guard ee_msg.try_push(rfc::TLS_HS_ENCRYPTED_EXTENSIONS) else { return false; }
-    ee_msg.append_u24_be(core::add_sat_i64(2, ee_ext.len) as u32);
+    ee_msg.append_u24_be(goose_core::add_sat_i64(2, ee_ext.len) as u32);
     ee_msg.append_u16_be(ee_ext.len as u16);
     guard ee_msg.try_append(ee_ext[..]) && pure_seal_hs_to_wire(slot, ee_msg[..]) else { return false; }
     transcript_update_for_hash(slot.transcript, hid, ee_msg[..]);
@@ -1559,7 +1560,7 @@ fn pure_decrypt_eoed_one_record(slot: PureTlsSlot&, ext: PureTlsHsExt&, io: Pure
     let dec_end = 5 + dec_len;
     if inner_t == rfc::TLS_CONTENT_APPLICATION_DATA {
         let dec_u = dec_len as u64;
-        let next_total = core::add_sat_u64(ext.early_rx_total_bytes, dec_u);
+        let next_total = goose_core::add_sat_u64(ext.early_rx_total_bytes, dec_u);
         guard dec_len >= 0 && io.wire_in.len >= 5 && dec_len <= io.wire_in.len - 5 &&
             dec_end >= 5 && dec_end <= io.wire_in.len &&
             next_total <= slot.max_early_data_size &&

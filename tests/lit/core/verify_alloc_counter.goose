@@ -14,6 +14,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import slice_pool;
 
 namespace cookie = wing_cookie;
@@ -70,7 +72,7 @@ fn test_growth_watermark() {
 
     // Pure slice scans leave the watermark untouched.
     let req: const u8[:] = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
-    let off = core::fast_find_crlfcrlf(req);
+    let off = goose_core::fast_find_crlfcrlf(req);
     assert(off > 0 && lit::alloc_growth(probe, mark) == 0);
 
     // Surviving growable-array growth on the probe's data stack is visible.
@@ -97,7 +99,7 @@ fn test_zero_alloc_hot_paths() {
     let mark = lit::alloc_mark(probe);
 
     for _ in 1000 {
-        let off = core::fast_find_crlfcrlf(req);
+        let off = goose_core::fast_find_crlfcrlf(req);
         assert(off > 0);
 
         let hdr, err = http2::parse_frame_header(raw[..]);

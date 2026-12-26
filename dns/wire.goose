@@ -16,6 +16,7 @@
 namespace wing_dns;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.dns;
 import .svcb;
@@ -351,7 +352,7 @@ checkfree inline fn push_fast_addr_rr(
     if rtype == rfc::DNS_QTYPE_A {
         guard rdlength == 4 else { return false; }
         if resp.a_records.len < resp.a_records.cap {
-            resp.a_records.push(core::read_be_u32(rdata, 0));
+            resp.a_records.push(goose_core::read_be_u32(rdata, 0));
         } else {
             // Bounded to 8 A records per response; extra records validated and skipped.
         }
@@ -393,7 +394,7 @@ checkfree fn try_parse_fast_addr_answers(raw: const u8[:], off: i64&, resp: Resp
         }
         let rtype = dns_internal::read_dns_u16(rr_tail, 2);
         let rclass = dns_internal::read_dns_u16(rr_tail, 4);
-        let raw_ttl = core::read_be_u32(rr_tail, 6);
+        let raw_ttl = goose_core::read_be_u32(rr_tail, 6);
         let rdlength = dns_internal::read_dns_u16(rr_tail, 10) as i64;
         cur += 12;
         guard rdlength >= 0 && cur <= raw.len && rdlength <= raw.len - cur else {

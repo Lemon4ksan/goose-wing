@@ -18,6 +18,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import .session_net;
 import .session_net_internal;
 import core;
@@ -62,7 +63,7 @@ fn tls_stream_flush_staged_tx(s: TlsStream&) -> i64, TlsBackendStatus {
         return 0, TlsBackendStatus.WantWrite;
     }
     guard sent > 0 else { return 0, TlsBackendStatus.Error; }
-    let next_pos = core::add_sat_i64(pos, sent);
+    let next_pos = goose_core::add_sat_i64(pos, sent);
     if next_pos >= total {
         s.tx_wire.clear();
         s.tx_wire_pos = 0;
@@ -103,7 +104,7 @@ fn tls_stream_flush_wire(s: TlsStream&) -> i64, TlsBackendStatus {
 
     if s.tx_wire_pos < s.tx_wire.len {
         let n0, st0 = tls_stream_flush_staged_tx(s);
-        total_sent = core::add_sat_i64(total_sent, n0);
+        total_sent = goose_core::add_sat_i64(total_sent, n0);
         guard st0 == TlsBackendStatus.Ok else { return total_sent, st0; }
     }
 
@@ -128,7 +129,7 @@ fn tls_stream_feed_staged_rx(s: TlsStream&) -> i64, TlsBackendStatus {
     }
     let fed, fst = tls_endpoint_feed_wire(s.ep, s.rx_wire[pos..total]);
     if fed > 0 {
-        let next_pos = core::add_sat_i64(pos, fed);
+        let next_pos = goose_core::add_sat_i64(pos, fed);
         if next_pos >= total {
             s.rx_wire.clear();
             s.rx_wire_pos = 0;

@@ -16,6 +16,8 @@
 namespace wing_realtime_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -50,21 +52,21 @@ root struct WsPmdSessionState {
 
 inline fn pmd_window_bits_to_bytes(bits: u8) -> i64 {
     let clamped = max(8, min(bits as i64, 15)) as u32;
-    return core::shl_sat_u64(1, clamped) as i64;
+    return goose_core::shl_sat_u64(1, clamped) as i64;
 }
 
 fn update_pmd_window_history(hist: u8[..32768]&, raw: const u8[:], win_bytes: i64) {
     let cap_win = max(256, min(win_bytes, 32768));
     guard raw.len > 0 else { return; }
     if raw.len >= cap_win {
-        let tail_start = core::sub_sat_i64(raw.len, cap_win);
+        let tail_start = goose_core::sub_sat_i64(raw.len, cap_win);
         guard tail_start >= 0 && tail_start <= raw.len else { return; }
         let _ = hist.try_set(raw[tail_start..]);
         return;
     }
-    let keep = core::sub_sat_i64(cap_win, raw.len);
+    let keep = goose_core::sub_sat_i64(cap_win, raw.len);
     if hist.len > keep {
-        let drop_n = core::sub_sat_i64(hist.len, keep);
+        let drop_n = goose_core::sub_sat_i64(hist.len, keep);
         hist.compact_wire_buffer(drop_n);
     }
     let _ = hist.try_append(raw);
@@ -223,7 +225,7 @@ fn dispatch_ws_data_turn<Stage, OutBuf, ReplyBuf>(
     } else {
         16777216
     };
-    let ratio_cap = max(1048576, core::mul_sat_i64(view.payload.len, 200));
+    let ratio_cap = max(1048576, goose_core::mul_sat_i64(view.payload.len, 200));
     let max_pay = min(raw_max, ratio_cap);
     let inf_err = inflate_ws_pmd_frame(ws, view.payload, pmd, max_pay);
     if inf_err == core::CompressError.OutputBufferOverflow {
@@ -317,8 +319,8 @@ const PMD_SEEN_CLIENT_MAX_WIN_VAL: u8 = 16;
 inline fn strip_pmd_sync_flush_tail(buf: const u8[:]) -> i64 {
     let eff_len = buf.len;
     guard eff_len >= 4 else { return eff_len; }
-    let base_idx = core::sub_sat_i64(eff_len, 4);
-    if core::read_be_u32(buf, base_idx) == 0x0000FFFF {
+    let base_idx = goose_core::sub_sat_i64(eff_len, 4);
+    if goose_core::read_be_u32(buf, base_idx) == 0x0000FFFF {
         return base_idx;
     }
     return eff_len;
@@ -326,21 +328,21 @@ inline fn strip_pmd_sync_flush_tail(buf: const u8[:]) -> i64 {
 
 // Updates the sliding dictionary window with new uncompressed bytes up to `window_kb * 1024` (max 32 KB).
 fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: const u8[:]) {
-    let win_bytes = if dedicated.window_kb > 0 { core::mul_sat_i64(dedicated.window_kb, 1024) } else { 32768 };
+    let win_bytes = if dedicated.window_kb > 0 { goose_core::mul_sat_i64(dedicated.window_kb, 1024) } else { 32768 };
     let max_win = min(win_bytes, min(32768, dedicated.history.cap));
     guard max_win > 0 && raw.len > 0 else { return; }
 
     if raw.len >= max_win {
-        let tail_start = core::sub_sat_i64(raw.len, max_win);
+        let tail_start = goose_core::sub_sat_i64(raw.len, max_win);
         guard tail_start >= 0 && tail_start <= raw.len else { return; }
         let _ = dedicated.history.try_set(raw[tail_start..]);
         return;
     }
 
-    let total = core::add_sat_i64(dedicated.history.len, raw.len);
+    let total = goose_core::add_sat_i64(dedicated.history.len, raw.len);
     if total > max_win {
-        let drop_len = core::sub_sat_i64(total, max_win);
-        let keep_len = core::sub_sat_i64(dedicated.history.len, drop_len);
+        let drop_len = goose_core::sub_sat_i64(total, max_win);
+        let keep_len = goose_core::sub_sat_i64(dedicated.history.len, drop_len);
         let src_end = drop_len + keep_len;
         guard drop_len >= 0 && keep_len >= 0 && keep_len <= dedicated.history.len &&
               src_end >= drop_len && src_end <= dedicated.history.len else {
@@ -361,7 +363,7 @@ fn update_dedicated_history(dedicated: realtime::DedicatedWsCompressor&, raw: co
 //   returns: true, out = "12"
 fn unescape_pmd_quoted_val(quoted: const u8[:], out: u8[..8]&) -> bool {
     guard quoted.len >= 2 else { return false; }
-    let last_idx = core::sub_sat_i64(quoted.len, 1);
+    let last_idx = goose_core::sub_sat_i64(quoted.len, 1);
     guard last_idx >= 1 && last_idx < quoted.len else { return false; }
     guard quoted[0] == '"' && quoted[last_idx] == '"' else { return false; }
     let inner = quoted[1..last_idx];
@@ -373,11 +375,11 @@ fn unescape_pmd_quoted_val(quoted: const u8[:], out: u8[..8]&) -> bool {
             let esc_idx = i + 1;
             guard esc_idx < inner_len else { return false; }
             let esc = inner[esc_idx];
-            guard core::is_tchar(esc) && out.try_push(esc) else { return false; }
+            guard goose_core::is_tchar(esc) && out.try_push(esc) else { return false; }
             i += 2;
             continue;
         }
-        guard b != '"' && core::is_tchar(b) && out.try_push(b) else { return false; }
+        guard b != '"' && goose_core::is_tchar(b) && out.try_push(b) else { return false; }
         i += 1;
     }
     return true;
@@ -407,7 +409,7 @@ fn parse_pmd_window_bits(raw: const u8[:]) -> u8, bool {
     let b0 = unescaped[0];
     let b1 = unescaped[1];
     guard b0 == '1' && b1 >= '0' && b1 <= '5' else { return 0, false; }
-    return (core::add_sat_i64(10, core::sub_sat_i64(b1, '0'))) as u8, true;
+    return (goose_core::add_sat_i64(10, goose_core::sub_sat_i64(b1, '0'))) as u8, true;
 }
 
 inline fn apply_pmd_window_param(
@@ -612,7 +614,7 @@ let WS_SHA1_BLOCK2_TEMPLATE: const u8[64] = [
 
 fn has_header_token_fold(list: const u8[:], target: const u8[:]) -> bool {
     guard list.len > 0 && target.len > 0 else { return false; }
-    var tok = core::make_byte_tokenizer(list, ',');
+    var tok = goose_core::make_byte_tokenizer(list, ',');
     loop {
         let part, ok = tok.token_next();
         guard ok else { break; }
@@ -735,7 +737,7 @@ fn map_extract_single_header(
 inline fn is_valid_ws_token_slice(s: const u8[:]) -> bool {
     guard s.len > 0 else { return false; }
     for b in s {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }
@@ -809,13 +811,13 @@ inline fn req_has_ws_host_authority(req: const http::Request&) -> bool {
         return req.headers.find_header("Host").trim_lws().len > 0;
     }
     guard req.url.len > 0 else { return false; }
-    let u = core::new_url(req.url[..]);
+    let u, _ = url::parse(req.url[..]);
     return u.valid && u.host().len > 0;
 }
 
 fn append_unique_ws_subprotocols(raw_val: const u8[:], seen: (const u8[:])[..32]&) -> bool {
     guard raw_val.len > 0 else { return false; }
-    var tok = core::make_byte_tokenizer(raw_val, ',');
+    var tok = goose_core::make_byte_tokenizer(raw_val, ',');
     loop {
         let part, ok = tok.token_next();
         guard ok else { break; }

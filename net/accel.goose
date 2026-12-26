@@ -19,6 +19,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import net.driver;
 import .tcp;
@@ -237,7 +238,7 @@ fn alloc_rio_tx_buf(accel: ReactorAccelRuntime&) -> i16, u32 {
     accel.tx_small_free_len = top as i32;
     let bid = accel.tx_small_free[top];
     guard bid >= 0 && bid < REACTOR_RIO_TX_POOL_COUNT else { return -1, 0; }
-    let off = core::add_sat_u64(REACTOR_RIO_TX_BASE as u64, core::shl_sat_u64(bid as u64, 12)) as u32;
+    let off = goose_core::add_sat_u64(REACTOR_RIO_TX_BASE as u64, goose_core::shl_sat_u64(bid as u64, 12)) as u32;
     return bid, off;
 }
 
@@ -278,7 +279,7 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
         guard top >= 0 && top < accel.tx_small_free.len else { return -1, 0; }
         accel.tx_small_free_len = top as i32;
         let bid = accel.tx_small_free[top];
-        return bid, core::shl_sat_u64(bid as u64, 12) as i64;
+        return bid, goose_core::shl_sat_u64(bid as u64, 12) as i64;
     }
     if need_len <= REACTOR_URING_LARGE_TX_SIZE &&
         accel.tx_large_free_len > 0 &&
@@ -288,10 +289,10 @@ fn alloc_uring_tx_buf(accel: ReactorAccelRuntime&, need_len: i64) -> i16, i64 {
         guard top >= 0 && top < accel.tx_large_free.len else { return -1, 0; }
         accel.tx_large_free_len = top as i32;
         let bid = accel.tx_large_free[top];
-        let lidx = core::sub_sat_i64(bid, REACTOR_URING_SMALL_TX_COUNT);
-        return bid, core::add_sat_i64(
+        let lidx = goose_core::sub_sat_i64(bid, REACTOR_URING_SMALL_TX_COUNT);
+        return bid, goose_core::add_sat_i64(
             REACTOR_URING_LARGE_TX_BASE,
-            core::shl_sat_u64(lidx as u64, 15) as i64,
+            goose_core::shl_sat_u64(lidx as u64, 15) as i64,
         );
     }
     return -1, 0;
@@ -323,7 +324,7 @@ fn release_uring_tx_buf(accel: ReactorAccelRuntime&, slot: i64) {
 }
 
 inline fn reactor_accel_slot_token(accel: const ReactorAccelRuntime&, slot: i64) -> u64 {
-    return core::shl_sat_u64(accel.slot_gen[slot], REACTOR_ACCEL_GEN_SHIFT) | (slot as u64);
+    return goose_core::shl_sat_u64(accel.slot_gen[slot], REACTOR_ACCEL_GEN_SHIFT) | (slot as u64);
 }
 
 fn reactor_accel_match_any_token(
@@ -522,7 +523,7 @@ fn reactor_post_rio_slot_rx(accel: ReactorAccelRuntime&, slot: i64) -> bool {
         return false;
     }
     let rx_shift: u32 = if accel.rio_tx_cq == 0 { 12 } else { 13 };
-    let rx_off = core::shl_sat_u64(slot as u64, rx_shift) as u32;
+    let rx_off = goose_core::shl_sat_u64(slot as u64, rx_shift) as u32;
     let rc = net_internal::native_rio_post_recv(
         accel.slot_rio_rq[slot],
         accel.rio_buf_id,
@@ -543,7 +544,7 @@ inline fn reactor_slot_inflight_any(accel: const ReactorAccelRuntime&, slot: i64
 inline fn reactor_clear_accel_slot_fields(accel: ReactorAccelRuntime&, slot: i64) {
     release_uring_tx_buf(accel, slot);
     if accel.slot_accel[slot] {
-        accel.active_accel_slots = max(core::sub_sat_i64(accel.active_accel_slots, 1), 0);
+        accel.active_accel_slots = max(goose_core::sub_sat_i64(accel.active_accel_slots, 1), 0);
     }
     accel.slot_accel[slot] = false;
     accel.slot_ktls_rx[slot] = false;
@@ -575,7 +576,7 @@ fn reactor_quarantine_or_reset_slot(accel: ReactorAccelRuntime&, slot: i64) -> b
     if has_async_backend && reactor_slot_inflight_any(accel, slot) {
         if !accel.slot_quarantined[slot] {
             accel.slot_quarantined[slot] = true;
-            accel.quarantined_slots = core::add_sat_i64(accel.quarantined_slots, 1) as i32;
+            accel.quarantined_slots = goose_core::add_sat_i64(accel.quarantined_slots, 1) as i32;
         }
         if accel.mode == ReactorAccelMode.IoUring {
             net_internal::reactor_cancel_uring_slot(accel, slot);
@@ -584,7 +585,7 @@ fn reactor_quarantine_or_reset_slot(accel: ReactorAccelRuntime&, slot: i64) -> b
             }
         }
         if accel.slot_accel[slot] {
-            accel.active_accel_slots = max(core::sub_sat_i64(accel.active_accel_slots, 1), 0);
+            accel.active_accel_slots = max(goose_core::sub_sat_i64(accel.active_accel_slots, 1), 0);
             accel.slot_accel[slot] = false;
         }
         accel.slot_close_after_tx[slot] = false;
@@ -717,7 +718,7 @@ fn reactor_init_accel(accel: ReactorAccelRuntime&, requested: ReactorAccelMode, 
         tcp_set_nonblocking(listener_fd, true);
         let _ = tcp_set_nodelay(listener_fd, true);
         if epoll_add(accel.epfd, listener_fd, EPOLL_READ, EPOLL_LISTENER_TAG) {
-            accel.epfd_registered_count = core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
+            accel.epfd_registered_count = goose_core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
         }
     }
     return true;
@@ -732,7 +733,7 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
             accel.slot_rio_rq[slot] = rq;
             accel.slot_accel[slot] = true;
             if reactor_post_rio_slot_rx(accel, slot) {
-                accel.active_accel_slots = core::add_sat_i64(accel.active_accel_slots, 1);
+                accel.active_accel_slots = goose_core::add_sat_i64(accel.active_accel_slots, 1);
                 return true;
             }
             accel.slot_accel[slot] = false;
@@ -743,7 +744,7 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
     } else if accel.mode == ReactorAccelMode.IoUring && slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
         if reactor_arm_uring_slot_rx(accel, slot, client_fd) {
             accel.slot_accel[slot] = true;
-            accel.active_accel_slots = core::add_sat_i64(accel.active_accel_slots, 1);
+            accel.active_accel_slots = goose_core::add_sat_i64(accel.active_accel_slots, 1);
             return true;
         }
     } else if accel.mode == ReactorAccelMode.Kqueue && accel.kq_fd >= 0 {
@@ -756,7 +757,7 @@ fn reactor_bind_slot_backend(accel: ReactorAccelRuntime&, slot: i64, client_fd: 
     guard accel.epfd >= 0 else { return false; }
     let ep_udata = reactor_readiness_udata(accel, slot);
     guard ep_udata != 0 && epoll_add(accel.epfd, client_fd, EPOLL_READ, ep_udata) else { return false; }
-    accel.epfd_registered_count = core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
+    accel.epfd_registered_count = goose_core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
     reactor_arm_uring_epoll_poll(accel);
     return true;
 }
@@ -843,11 +844,12 @@ fn reactor_drain_rio_tx_cq_slots(accel: ReactorAccelRuntime&, out_done_slots: i6
 fn uring_tx_buf_span(bid: i16) -> i64, i64 {
     let bid_i = bid as i64;
     if bid_i >= 0 && bid_i < REACTOR_URING_SMALL_TX_COUNT {
-        return core::shl_sat_u64(bid_i as u64, 12) as i64, REACTOR_URING_SMALL_TX_SIZE;
+        return goose_core::shl_sat_u64(bid_i as u64, 12) as i64, REACTOR_URING_SMALL_TX_SIZE;
     }
-    let lidx = core::sub_sat_i64(bid_i, REACTOR_URING_SMALL_TX_COUNT);
+    let lidx = goose_core::sub_sat_i64(bid_i, REACTOR_URING_SMALL_TX_COUNT);
     if lidx >= 0 && lidx < REACTOR_URING_LARGE_TX_COUNT {
-        let base = core::add_sat_i64(REACTOR_URING_LARGE_TX_BASE, core::shl_sat_u64(lidx as u64, 15) as i64);
+        let off = goose_core::shl_sat_u64(lidx as u64, 15) as i64;
+        let base = goose_core::add_sat_i64(REACTOR_URING_LARGE_TX_BASE, off);
         return base, REACTOR_URING_LARGE_TX_SIZE;
     }
     return 0, 0;
@@ -865,9 +867,9 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
         accel.uring_sqe_batch[match_idx].user_data == want_udata else { return false; }
     let cur_len: i64 = accel.uring_sqe_batch[match_idx].len;
     guard cur_len == accel.slot_uring_tx_rem_len[slot] else { return false; }
-    let new_len = core::add_sat_i64(cur_len, wire.len);
-    let dst_off = core::add_sat_i64(base_off, cur_len);
-    let dst_end = core::add_sat_i64(base_off, new_len);
+    let new_len = goose_core::add_sat_i64(cur_len, wire.len);
+    let dst_off = goose_core::add_sat_i64(base_off, cur_len);
+    let dst_end = goose_core::add_sat_i64(base_off, new_len);
     guard new_len <= buf_cap && dst_off >= 0 && dst_off <= dst_end && dst_end <= accel.slab.len else {
         return false;
     }
@@ -888,7 +890,7 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
     }
     let tx_bid, tx_off = alloc_uring_tx_buf(accel, wire.len);
     guard tx_bid >= 0 else { return false; }
-    let tx_end = core::add_sat_i64(tx_off, wire.len);
+    let tx_end = goose_core::add_sat_i64(tx_off, wire.len);
     if tx_off >= 0 && tx_off <= tx_end && tx_end <= accel.slab.len {
         copy_bytes_to_slab(accel.slab[tx_off..tx_end], wire);
         var sqe = net_internal::UringSqe { .. };
@@ -1061,7 +1063,7 @@ fn reactor_detach_listener(accel: ReactorAccelRuntime&, listener_fd: i64) {
     }
     if accel.epfd >= 0 {
         if epoll_del(accel.epfd, listener_fd) {
-            accel.epfd_registered_count = max(0, core::sub_sat_i64(accel.epfd_registered_count, 1)) as i32;
+            accel.epfd_registered_count = max(0, goose_core::sub_sat_i64(accel.epfd_registered_count, 1)) as i32;
         }
     }
 }

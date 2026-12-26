@@ -15,6 +15,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -102,32 +103,32 @@ fn serialize_and_init_ws_upgrade<B>(
     out_wire.append(WS_UPGRADE_PREFIX);
     out_wire.append(accept_key[..]);
     out_wire.append(WS_HDR_CRLF);
-    var expected_add = core::add_sat_i64(
+    var expected_add = goose_core::add_sat_i64(
         WS_UPGRADE_PREFIX.len,
-        core::add_sat_i64(accept_key.len, WS_HDR_CRLF.len),
+        goose_core::add_sat_i64(accept_key.len, WS_HDR_CRLF.len),
     );
 
     if subproto.len > 0 {
         out_wire.append(WS_SUBPROTO_PREFIX);
         out_wire.append(subproto);
         out_wire.append(WS_HDR_CRLF);
-        let sub_add = core::add_sat_i64(
+        let sub_add = goose_core::add_sat_i64(
             WS_SUBPROTO_PREFIX.len,
-            core::add_sat_i64(subproto.len, WS_HDR_CRLF.len),
+            goose_core::add_sat_i64(subproto.len, WS_HDR_CRLF.len),
         );
-        expected_add = core::add_sat_i64(expected_add, sub_add);
+        expected_add = goose_core::add_sat_i64(expected_add, sub_add);
     }
 
     let compress_active = route_behavior.compression != realtime::WS_COMPRESS_DISABLED
         && pending.extensions[..].contains_fold("permessage-deflate");
     if compress_active {
         out_wire.append(WS_PERMESSAGE_DEFLATE_HDR);
-        expected_add = core::add_sat_i64(expected_add, WS_PERMESSAGE_DEFLATE_HDR.len);
+        expected_add = goose_core::add_sat_i64(expected_add, WS_PERMESSAGE_DEFLATE_HDR.len);
     }
 
     out_wire.append(WS_HDR_CRLF);
-    expected_add = core::add_sat_i64(expected_add, WS_HDR_CRLF.len);
-    guard out_wire.len == core::add_sat_i64(prev_out_len, expected_add) else {
+    expected_add = goose_core::add_sat_i64(expected_add, WS_HDR_CRLF.len);
+    guard out_wire.len == goose_core::add_sat_i64(prev_out_len, expected_add) else {
         return realtime::WebSocketSession { .. }, false;
     }
 
@@ -254,13 +255,13 @@ fn handle_h2_pipe_ingress<Stage, B>(
         h2_sess, server.pipeline, server.timer, client_ip, stream[pref_len..],
         div_euclid(now_ns, 1000000), wire_out, stage,
     );
-    let consumed_h2 = core::add_sat_i64(pref_len, consumed_body);
+    let consumed_h2 = goose_core::add_sat_i64(pref_len, consumed_body);
     if ok_h2 {
         // Defense(h2-partial-no-spin): Returns handled=0 when no bytes were consumed or emitted so loops wait in recv.
         let prev_out = wire_out.len;
         if consumed_h2 > 0 {
             pipe.advance_to(consumed_h2, consumed_h2);
-            server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+            server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
             return 1, true;
         }
         return if prev_out > 0 { 1 } else { 0 }, true;
@@ -292,14 +293,14 @@ inline fn step_h2_server_session_buf_sess<Stage, InBuf, OutBuf>(
         out_wire,
         stage,
     );
-    let consumed = core::add_sat_i64(pref_len, consumed_body);
+    let consumed = goose_core::add_sat_i64(pref_len, consumed_body);
     if out_wire.len > 0 {
         flush_http1_cork_buf(conn_fd, out_wire);
         guard out_wire.len == 0 else { return false; }
     }
     guard ok else { return false; }
     if consumed > 0 {
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
         h2_in.compact_wire_buffer(consumed);
     }
     return true;
@@ -445,9 +446,9 @@ fn step_ws_owned_fd_timers<OutBuf>(
     close_reply: OutBuf&,
 ) -> bool {
     let now_ns = core::monotonic_now().as_nanos();
-    let prior_life_ns = core::mul_sat_u64(ws.elapsed_lifetime_s, 1000000000);
-    let life_elapsed = core::add_sat_u64(prior_life_ns, core::sub_sat_u64(now_ns, timers.start_ns));
-    let max_life_ns = core::mul_sat_u64(ws.max_lifetime_s, 1000000000);
+    let prior_life_ns = goose_core::mul_sat_u64(ws.elapsed_lifetime_s, 1000000000);
+    let life_elapsed = goose_core::add_sat_u64(prior_life_ns, goose_core::sub_sat_u64(now_ns, timers.start_ns));
+    let max_life_ns = goose_core::mul_sat_u64(ws.max_lifetime_s, 1000000000);
     if max_life_ns > 0 && life_elapsed >= max_life_ns {
         close_ws_owned_fd_timeout(conn_fd, ws, "Max lifetime reached", close_reply);
         return false;
@@ -458,16 +459,16 @@ fn step_ws_owned_fd_timers<OutBuf>(
         ws_shutdown_drain_without_close(conn_fd);
         return false;
     }
-    let idle_ns = core::mul_sat_u64(ws.idle_timeout_s, 1000000000);
+    let idle_ns = goose_core::mul_sat_u64(ws.idle_timeout_s, 1000000000);
     guard idle_ns > 0 else { return true; }
-    let idle_elapsed = core::sub_sat_u64(now_ns, timers.last_activity_ns);
+    let idle_elapsed = goose_core::sub_sat_u64(now_ns, timers.last_activity_ns);
     if idle_elapsed >= idle_ns {
         close_ws_owned_fd_timeout(conn_fd, ws, "Idle timeout", close_reply);
         return false;
     }
     let ping_interval_ns = max(idle_ns / 2, 100000000);
     if ws.send_pings_automatically && !ws.close_sent && !ws.close_received &&
-        idle_elapsed >= ping_interval_ns && core::sub_sat_u64(now_ns, timers.last_ping_ns) >= ping_interval_ns {
+        idle_elapsed >= ping_interval_ns && goose_core::sub_sat_u64(now_ns, timers.last_ping_ns) >= ping_interval_ns {
         close_reply.clear();
         realtime::send_ping(ws, "", close_reply);
         if close_reply.len > 0 {
@@ -488,7 +489,7 @@ inline fn append_ws_owned_fd_rx_chunk<InBuf, OutBuf>(
     close_reply:  OutBuf&,
 ) -> bool {
     guard recvd > 0 && recvd <= chunk.len else { return false; }
-    guard in_buf.len <= max_wire_cap && recvd <= core::sub_sat_i64(max_wire_cap, in_buf.len) else {
+    guard in_buf.len <= max_wire_cap && recvd <= goose_core::sub_sat_i64(max_wire_cap, in_buf.len) else {
         close_reply.clear();
         realtime::close(
             ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply,
@@ -517,7 +518,11 @@ fn drive_ws_session_owned_fd<Stage, InBuf, FragBuf, OutBuf>(
     var pmd = realtime_internal::WsPmdSessionState { .. };
     let buf_cap = realtime_internal::ws_buf_cap(in_buf);
     let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
-    let max_wire_cap = if max_pay_i64 > 0 { min(buf_cap, core::add_sat_i64(max_pay_i64, 65536)) } else { buf_cap };
+    let max_wire_cap = if max_pay_i64 > 0 {
+        min(buf_cap, goose_core::add_sat_i64(max_pay_i64, 65536))
+    } else {
+        buf_cap
+    };
     let t0 = core::monotonic_now().as_nanos();
     var timers = realtime::WsSessionTimerState { start_ns: t0, last_activity_ns: t0, last_ping_ns: t0 };
     defer out_wire.clear();
@@ -586,7 +591,7 @@ fn serve_http1_upgraded_ws<Stage, InBuf, FragBuf, OutBuf>(
         ws_res, server.server_name[..], out_wire, 0, resolve_server_header_policy(server),
     );
     flush_http1_cork_buf(conn_fd, out_wire);
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     in_buf.compact_wire_buffer(consumed);
     drive_ws_session_owned_fd(conn_fd, ws, stage, in_buf, ws_frag_buf, out_wire);
     return true;
@@ -665,7 +670,7 @@ fn try_prebody_100_continue_buf<OutBuf>(
     sent_100:        bool&,
 ) -> bool {
     guard !sent_100 && hdr_scan_cursor == 0 else { return true; }
-    let hdr_end_100 = core::fast_find_crlfcrlf(raw);
+    let hdr_end_100 = goose_core::fast_find_crlfcrlf(raw);
     guard hdr_end_100 >= 0 else { return true; }
     let exp_st = server_internal::inspect_h1_expect_100_prebody(raw, hdr_end_100, server.max_header_bytes);
     if exp_st == 1 {
@@ -705,7 +710,7 @@ fn dispatch_http1_connection_turn<Stage, OutBuf>(
     if !server.allow_trace && req.method[..] == "TRACE" {
         res.status_code = rfc::STATUS_METHOD_NOT_ALLOWED;
         http::set_header(res, "Connection", "close");
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     } else {
         if server.trust_proxy_headers {
             server.pipeline.trust_proxy_headers = true;
@@ -714,7 +719,7 @@ fn dispatch_http1_connection_turn<Stage, OutBuf>(
         let _ = server::execute_server_pipeline_async(
             server.pipeline, server.timer, peer_ip, req, now_ns, res, future, sctx, stage,
         );
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     }
     if server.allow_shutdown_route && req.url[..] == "/shutdown" && res.status_code == 200 {
         server.is_running = false;
@@ -887,7 +892,7 @@ fn process_ready_http1_connection_buf<Stage, InBuf, FragBuf, OutBuf>(
         flush_http1_cork_buf(conn_fd, out_wire);
         guard out_wire.len == 0 else { return false; }
         in_buf.compact_wire_buffer(consumed);
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
         let _ = run_h2_session_loop(server, conn_fd, h2_sess, peer_ip, in_buf, stage, 500);
         return false;
     }
@@ -900,7 +905,7 @@ fn process_ready_http1_connection_buf<Stage, InBuf, FragBuf, OutBuf>(
 
 // RFC 9113 Section 3.4: HTTP/2 Connection Preface - An invalid connection preface MUST be treated as a PROTOCOL_ERROR connection error; connection termination without GOAWAY is permitted.
 inline fn is_invalid_connection_preface(in_buf: const u8[:]) -> bool {
-    return core::starts_with(in_buf, "PRI ") || core::starts_with(in_buf, "INVALID CONNECTION");
+    return goose_core::starts_with(in_buf, "PRI ") || goose_core::starts_with(in_buf, "INVALID CONNECTION");
 }
 
 // RFC 9113 Section 3.4: HTTP/2 Connection Preface - Emits GOAWAY(PROTOCOL_ERROR) before closing.
@@ -968,13 +973,13 @@ inline fn is_listener_conn_deadline_exceeded(
     let now_ns = core::monotonic_now().as_nanos();
     if in_buf.len == 0 {
         guard server.idle_timeout_ms > 0 else { return false; }
-        let idle_ms = div_euclid(core::sub_sat_u64(now_ns, idle_start_ns), 1000000);
+        let idle_ms = div_euclid(goose_core::sub_sat_u64(now_ns, idle_start_ns), 1000000);
         return idle_ms >= server.idle_timeout_ms;
     }
-    let has_hdr_end = core::fast_find_crlfcrlf(in_buf) >= 0;
+    let has_hdr_end = goose_core::fast_find_crlfcrlf(in_buf) >= 0;
     let limit_ms = if !has_hdr_end { server.read_header_timeout_ms } else { server.read_body_timeout_ms };
     guard limit_ms > 0 else { return false; }
-    let elapsed_ms = div_euclid(core::sub_sat_u64(now_ns, phase_start_ns), 1000000);
+    let elapsed_ms = div_euclid(goose_core::sub_sat_u64(now_ns, phase_start_ns), 1000000);
     return elapsed_ms >= limit_ms;
 }
 
@@ -1076,9 +1081,9 @@ fn configure_accepted_tcp_conn(conn: i64, server: const server::HttpServer&) {
 }
 
 inline fn upgrade_header_has_websocket(h_val: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(h_val, ',');
+    var tok = goose_core::make_byte_tokenizer(h_val, ',');
     loop {
-        let item, has = core::token_next(tok);
+        let item, has = goose_core::token_next(tok);
         guard has else { break; }
         if item.trim_lws().eq_ascii_fold("websocket") {
             return true;
@@ -1090,17 +1095,17 @@ inline fn upgrade_header_has_websocket(h_val: const u8[:]) -> bool {
 // Checks whether an HTTP/1.1 response header block is a `101 Switching Protocols` WebSocket upgrade,
 // inspecting only the status line and headers before `\r\n\r\n` (never the response body).
 fn is_ws_101_response_head(wire: const u8[:]) -> bool, const u8[:] {
-    let hdr_end = core::fast_find_crlfcrlf(wire);
+    let hdr_end = goose_core::fast_find_crlfcrlf(wire);
     guard hdr_end > 13 && hdr_end <= wire.len else { return false, ""; }
     let head = wire[..hdr_end];
-    guard core::starts_with(head, "HTTP/1.1 101 ") else { return false, ""; }
-    let first_nl = core::find_crlf(head);
+    guard goose_core::starts_with(head, "HTTP/1.1 101 ") else { return false, ""; }
+    let first_nl = goose_core::find_crlf(head);
     guard first_nl >= 0 else { return false, ""; }
     let head_n = head.len;
     var pos = first_nl + 2;
     while pos >= 0 && pos < head_n {
         let rem = head[pos..];
-        let line_end = core::find_crlf(rem);
+        let line_end = goose_core::find_crlf(rem);
         let line = if line_end >= 0 && line_end <= rem.len { rem[..line_end] } else { rem };
         let h_name, h_val, has_col = line.split_once_byte(':');
         if has_col && h_name.trim_lws().eq_ascii_fold("upgrade") && upgrade_header_has_websocket(h_val) {
@@ -1384,7 +1389,7 @@ fn serve_page_ring_loop<Stage>(
             continue;
         }
         drive_page_ring_conn(server, conn, ring, cork, big_out, peek_chunk, reactor_state, peer_ip, stage);
-        if total_served < core::I64_MAX {
+        if total_served < goose_core::I64_MAX {
             total_served += 1;
         }
     }
@@ -1683,13 +1688,13 @@ fn handle_page_ring_h2_preface<Stage, B>(
         wire_out,
         stage,
     );
-    let consumed_h2 = core::add_sat_i64(pref_len, consumed_body);
+    let consumed_h2 = goose_core::add_sat_i64(pref_len, consumed_body);
     out_done = true;
     out_ok = ok_h2;
     if ok_h2 {
         if consumed_h2 > 0 {
             ring.page_ring_discard(consumed_h2);
-            server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+            server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
             return 1;
         }
         return if wire_out.len > 0 { 1 } else { 0 };
@@ -1705,7 +1710,8 @@ inline fn verify_mmap_transfer_complete(
     hdr_len:   i64,
     cur_len:   i64,
 ) -> bool {
-    return offset == file_size && cur_len == core::add_sat_i64(core::add_sat_i64(prev_len, hdr_len), file_size as i64);
+    let exp_len = goose_core::add_sat_i64(goose_core::add_sat_i64(prev_len, hdr_len), file_size as i64);
+    return offset == file_size && cur_len == exp_len;
 }
 
 fn init_listener_peer_and_proxy<OutBuf>(
@@ -1747,7 +1753,7 @@ inline fn drive_listener_proxy_preface<InBuf, OutBuf>(
         flush_http1_cork_buf(conn_fd, out_wire);
         return false;
     }
-    let pp_len = core::sub_sat_i64(in_buf.len, stripped.len);
+    let pp_len = goose_core::sub_sat_i64(in_buf.len, stripped.len);
     if pp_len > 0 {
         in_buf.compact_wire_buffer(pp_len);
     }

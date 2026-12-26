@@ -21,6 +21,8 @@
 namespace wing_client;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.request;
 import http.headers;
@@ -215,7 +217,7 @@ fn add_bearer_auth(pipeline: InterceptorPipeline&, token: const u8[:]) -> bool {
 
 // Configures Bearer token injection restricted strictly to requests matching `session.base_url`'s origin.
 fn add_scoped_bearer_auth(pipeline: InterceptorPipeline&, token: const u8[:]) -> bool {
-    guard token.len > 0 && token.len <= core::sub_sat_i64(pipeline.bearer_token.cap, 7) else {
+    guard token.len > 0 && token.len <= goose_core::sub_sat_i64(pipeline.bearer_token.cap, 7) else {
         return false;
     }
     pipeline.active_mask |= INTERCEPTOR_APP_AUTH_BEARER | INTERCEPTOR_APP_AUTH_BEARER_SCOPED;
@@ -235,15 +237,15 @@ fn should_inject_bearer(
     }
     let target_url = if resolved_url.len > 0 { resolved_url } else { raw_url };
     guard base_url.len > 0 && target_url.len > 0 else { return false; }
-    let parsed_target, t_err = core::parse_url(target_url);
-    let parsed_base, b_err = core::parse_url(base_url);
-    guard t_err == core::UrlParseError.None
-        && b_err == core::UrlParseError.None
+    let parsed_target, t_err = url::parse(target_url);
+    let parsed_base, b_err = url::parse(base_url);
+    guard t_err == url::ParseError.None
+        && b_err == url::ParseError.None
         && parsed_target.valid
         && parsed_base.valid else {
         return false;
     }
-    return parsed_target.is_same_origin_url(parsed_base);
+    return parsed_target.is_same_origin(parsed_base);
 }
 
 fn add_header(pipeline: InterceptorPipeline&, scope: InterceptorScope, name: const u8[:], val: const u8[:]) -> bool {
@@ -275,8 +277,8 @@ fn add_request_id(pipeline: InterceptorPipeline&, prefix: const u8[:] = "req-") 
 
 fn add_traceparent(pipeline: InterceptorPipeline&, sample_flag: const u8[:] = "01") -> bool {
     guard sample_flag.len == 2
-        && core::is_ascii_hexdigit(sample_flag[0])
-        && core::is_ascii_hexdigit(sample_flag[1])
+        && goose_core::is_ascii_hexdigit(sample_flag[0])
+        && goose_core::is_ascii_hexdigit(sample_flag[1])
         && pipeline.traceparent_flag.try_set(sample_flag) else {
         return false;
     }

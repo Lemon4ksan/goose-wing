@@ -17,6 +17,7 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import json;
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 namespace dto = wing_dto;
@@ -635,7 +636,7 @@ fn test_task6_http_mime_multipart_sfv_bind_misc(t: lit::T&) {
         var unred: u8[>..] = [];
         http::encode_json_struct_unredacted(outer, unred);
         sub.assert_true(
-            core::contains(unred[..], "nested-sec") && core::contains(unred[..], "top-secret"),
+            goose_core::contains(unred[..], "nested-sec") && goose_core::contains(unred[..], "top-secret"),
             "Nested struct + NonEmpty secrets unredacted",
         );
         http::zeroize_struct_secrets(outer);
@@ -653,7 +654,7 @@ fn test_task6_http_mime_multipart_sfv_bind_misc(t: lit::T&) {
             http::end_obj(jw);
         }
         sub.assert_true(
-            jw.depth == 0 && core::contains(jbuf[..], "\"a\":1,\"b\":2"),
+            jw.depth == 0 && goose_core::contains(jbuf[..], "\"a\":1,\"b\":2"),
             "JsonWriter supports depth 30 > 16 with comma tracking",
         );
 
@@ -717,7 +718,7 @@ fn test_task6_http_mime_multipart_sfv_bind_misc(t: lit::T&) {
         let _ = http::on_response(hsts, hreq, hres);
         var clreq = http::new_get("http://hsts.test/home");
         let _ = http::on_request(hsts, clreq, hres);
-        sub.assert_true(core::starts_with(clreq.url[..], "https://"), "HstsUpgradeLayer upgraded using live clock");
+        sub.assert_true(goose_core::starts_with(clreq.url[..], "https://"), "HstsUpgradeLayer upgraded using live clock");
 
         var tiny_prob: u8[..12] = [];
         let prob = http::ProblemDetails { status: 400, title: "Too long for 12 bytes", .. };
@@ -729,7 +730,7 @@ fn test_task6_http_mime_multipart_sfv_bind_misc(t: lit::T&) {
         sub.assert_eq(c_n, 1, "Parsed Cache-Status with ttl=0 and escaped detail");
         sub.assert_bytes_eq(c_entries[0].detail[..], "hit\"esc", "Unescaped detail string");
         var cs_fmt: u8[..128] = [];
-        sub.assert_true(http::format_cache_status(c_entries[0], cs_fmt) && core::contains(cs_fmt[..], "ttl=0"), "ttl=0 emitted");
+        sub.assert_true(http::format_cache_status(c_entries[0], cs_fmt) && goose_core::contains(cs_fmt[..], "ttl=0"), "ttl=0 emitted");
 
         let media_cands: (const u8[:])[2] = ["text/html;level=2", "text/html;level=1"];
         sub.assert_bytes_eq(

@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .types;
 import .x509;
@@ -367,7 +368,7 @@ fn normalize_native_server_name(raw_name: const u8[:]) -> const u8[:], bool, boo
         name = name[1..^1];
         guard name.len > 0 else { return raw_name, false, false; }
     }
-    return name, core::is_ip_address_literal(name), true;
+    return name, url::is_ip_address_literal(name), true;
 }
 
 inline fn pack_flag_bits(conds: const bool[:], masks: const i32[:]) -> i32 {

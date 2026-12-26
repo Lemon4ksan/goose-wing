@@ -15,6 +15,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -136,9 +137,9 @@ fn append_vary_accept_encoding(res: http::Response&) {
     }
     // Defense(vary-token-exact): Matches Vary tokens on comma boundaries and preserves header
     // overflow safety (RFC 9111 Section 4.1).
-    var tok_it = core::make_byte_tokenizer(cur, ',');
+    var tok_it = goose_core::make_byte_tokenizer(cur, ',');
     loop {
-        let tok, ok_t = core::token_next(tok_it);
+        let tok, ok_t = goose_core::token_next(tok_it);
         guard ok_t else { break; }
         if tok.trim_lws().eq_ascii_fold(rfc::HEADER_ACCEPT_ENCODING) {
             return;
@@ -164,7 +165,7 @@ fn finalize_compressed_response(res: http::Response&, encoding: const u8[:], suf
     }
     let etag = http::get_inline(res.headers, http::WellKnownHeader.ETag);
     let body_etag, has_quote = etag.strip_suffix("\"");
-    if etag.len >= 2 && has_quote && core::add_sat_i64(etag.len, suffix.len) <= 64 {
+    if etag.len >= 2 && has_quote && goose_core::add_sat_i64(etag.len, suffix.len) <= 64 {
         var new_etag: u8[..64] = [];
         new_etag.append(body_etag);
         new_etag.append(suffix);
@@ -487,9 +488,9 @@ inline fn select_dynamic_gzip_level(body_len: i64, configured_level: i32 = 1) ->
 fn has_cache_no_transform(headers: const http::HeaderMap&) -> bool {
     let cc = http::get_inline(headers, http::WellKnownHeader.CacheControl);
     guard cc.len > 0 else { return false; }
-    var tok = core::make_byte_tokenizer(cc, ',');
+    var tok = goose_core::make_byte_tokenizer(cc, ',');
     loop {
-        let dir, ok = core::token_next(tok);
+        let dir, ok = goose_core::token_next(tok);
         if !ok { break; }
         let name, _, _ = dir.trim_lws().split_once_byte('=');
         if name.trim_lws().eq_ascii_fold("no-transform") {
@@ -593,7 +594,7 @@ fn stage_server_security_headers(res: http::Response&) -> wire::StageVerdict {
     defer server_prof::lit_prof_leave(_prof);
     let existing_vary = http::get_inline(res.headers, http::WellKnownHeader.Vary);
     let existing_hsts = http::get_inline(res.headers, http::WellKnownHeader.StrictTransportSecurity);
-    if existing_hsts.len > 0 && core::starts_with(existing_vary, rfc::FETCH_METADATA_VARY_VALUE) {
+    if existing_hsts.len > 0 && goose_core::starts_with(existing_vary, rfc::FETCH_METADATA_VARY_VALUE) {
         return wire::StageVerdict.Continue;
     }
     if existing_vary.len == 0 && existing_hsts.len == 0 {
@@ -629,7 +630,7 @@ fn stage_server_metrics_log(
     );
     if want_metrics && !has_timing {
         let dur_ns = if now_ns >= ext.start_time_ns && ext.start_time_ns > 0 {
-            core::sub_sat_u64(now_ns, ext.start_time_ns)
+            goose_core::sub_sat_u64(now_ns, ext.start_time_ns)
         } else {
             0
         };

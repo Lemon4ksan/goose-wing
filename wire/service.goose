@@ -17,6 +17,7 @@
 namespace wing_wire;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .pipeline;
 import rfc.http;
@@ -102,7 +103,7 @@ inline fn can_afford_retry(cfg: const RetryConfig&) -> bool {
 
 // Replenishes the retry token budget upon a `Continue` verdict, clamped to `budget_max`.
 inline fn replenish_retry_budget(cfg: RetryConfig&) {
-    let replenished = core::add_sat_i64(cfg.budget_tokens, cfg.reward_tokens);
+    let replenished = goose_core::add_sat_i64(cfg.budget_tokens, cfg.reward_tokens);
     let ceiling = max(cfg.budget_max, 0) as i64;
     cfg.budget_tokens = min(max(replenished, 0), ceiling) as i32;
 }
@@ -110,12 +111,12 @@ inline fn replenish_retry_budget(cfg: RetryConfig&) {
 // Deducts `token_cost` from the retry budget when capacity permits, or increments `budget_exhausted_count`.
 inline fn consume_retry_budget<Inner>(svc: RetryService<Inner>&) -> bool {
     guard svc.config.can_afford_retry() else {
-        svc.budget_exhausted_count = core::add_sat_u64(svc.budget_exhausted_count, 1);
+        svc.budget_exhausted_count = goose_core::add_sat_u64(svc.budget_exhausted_count, 1);
         return false;
     }
-    let remaining = core::sub_sat_i64(svc.config.budget_tokens, svc.config.token_cost);
+    let remaining = goose_core::sub_sat_i64(svc.config.budget_tokens, svc.config.token_cost);
     svc.config.budget_tokens = max(remaining, 0) as i32;
-    svc.retries_executed = core::add_sat_u64(svc.retries_executed, 1);
+    svc.retries_executed = goose_core::add_sat_u64(svc.retries_executed, 1);
     return true;
 }
 
@@ -130,17 +131,17 @@ fn reset_retry_service<Inner>(svc: RetryService<Inner>&) {
 inline fn calc_retry_backoff_ms(cfg: const RetryConfig&, attempt: i64) -> u64 {
     guard cfg.base_backoff_ms > 0 else { return 0; }
     let shift = min(max(attempt, 0), 20) as u32;
-    let raw = core::mul_sat_u64(cfg.base_backoff_ms, core::shl_sat_u64(1, shift));
+    let raw = goose_core::mul_sat_u64(cfg.base_backoff_ms, goose_core::shl_sat_u64(1, shift));
     let ceil = max(cfg.base_backoff_ms, cfg.max_backoff_ms);
     let capped = min(raw, ceil);
     let span = max(1, capped >> 2);
     let entropy = if cfg.jitter_seed != 0 {
-        core::add_sat_u64(cfg.jitter_seed, (attempt + 1) as u64)
+        goose_core::add_sat_u64(cfg.jitter_seed, (attempt + 1) as u64)
     } else {
         core::as_nanos(core::monotonic_now())
     };
     let jitter = entropy % span;
-    return min(core::add_sat_u64(capped, jitter), ceil);
+    return min(goose_core::add_sat_u64(capped, jitter), ceil);
 }
 
 // Executes `svc.inner.exchange(req, res)` in a bounded loop up to `svc.config.max_attempts`.
@@ -204,7 +205,7 @@ fn exchange<Inner, Limiter, Req, Res>(
     let key = req.service_key();
     let eff_now = if svc.now_ns > 0 { svc.now_ns } else { core::sim_now_ns() as u64 };
     if !svc.limiter.allow_service_key(key, eff_now) {
-        svc.rejected_count = core::add_sat_u64(svc.rejected_count, 1);
+        svc.rejected_count = goose_core::add_sat_u64(svc.rejected_count, 1);
         return StageVerdict.ShortCircuit { status_code: rfc::STATUS_TOO_MANY_REQUESTS as u16 };
     }
     return svc.inner.exchange(req, res);
@@ -281,11 +282,11 @@ inline fn record_breaker_outcome<Inner>(svc: CircuitBreakerService<Inner>&, verd
     svc.now_ms = cur_ms;
     match verdict {
         Abort _ => {
-            let fails = core::add_sat_u32(svc.consecutive_failures, 1);
+            let fails = goose_core::add_sat_u32(svc.consecutive_failures, 1);
             svc.consecutive_failures = fails;
             if fails >= svc.failure_threshold || svc.state == BreakerState.HalfOpen {
                 svc.state = BreakerState.Open;
-                svc.open_until_ms = core::add_sat_u64(cur_ms, svc.cooldown_ms);
+                svc.open_until_ms = goose_core::add_sat_u64(cur_ms, svc.cooldown_ms);
             }
         },
         Continue => {

@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -54,7 +55,7 @@ fn read_ech_cipher_suites(contents: core::ByteCursor&, out: tls::EchConfig&) -> 
 }
 
 inline fn is_valid_dns_char(b: u8) -> bool {
-    return core::is_ascii_alphanumeric(b) || b == '-' || b == '.';
+    return goose_core::is_ascii_alphanumeric(b) || b == '-' || b == '.';
 }
 
 // RFC 9849 Section 4: Encrypted ClientHello Configuration - Rejects IPv4 decimal or hex final DNS labels while permitting digit-leading labels like "3m".
@@ -62,12 +63,12 @@ inline fn is_ipv4_numeric_label(label: const u8[:]) -> bool {
     guard label.len > 0 else { return false; }
     if label.len >= 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X') {
         for i in 2..label.len {
-            if !core::is_ascii_hexdigit(label[i]) { return false; }
+            if !goose_core::is_ascii_hexdigit(label[i]) { return false; }
         }
         return true;
     }
     for b in label {
-        if !core::is_ascii_digit(b) { return false; }
+        if !goose_core::is_ascii_digit(b) { return false; }
     }
     return true;
 }
@@ -170,7 +171,7 @@ fn parse_ech_config_entry(raw: const u8[:], out: tls::EchConfig&) -> EchEntrySta
     guard c.get_u16(out.version) && c.get_u16(out.length) && out.length <= c.cursor_len() else {
         return EchEntryStatus.Invalid;
     }
-    let total_len = core::add_sat_i64(4, out.length);
+    let total_len = goose_core::add_sat_i64(4, out.length);
     guard total_len == raw.len else { return EchEntryStatus.Invalid; }
     guard out.version == rfc::ECH_VERSION_RFC9849 else { return EchEntryStatus.SkippedUnsupported; }
     guard out.raw_bytes.try_set(raw) else { return EchEntryStatus.Invalid; }
@@ -261,17 +262,17 @@ inline fn ech_config_allows_cipher(config: const tls::EchConfig&, cs: const tls:
 
 inline fn calc_ech_padding_len(max_name_len: u8, real_sni_len: i64) -> i64 {
     if real_sni_len == 0 {
-        return core::add_sat_i64(max_name_len, 9);
+        return goose_core::add_sat_i64(max_name_len, 9);
     }
-    return max(0, core::sub_sat_i64(max_name_len, real_sni_len));
+    return max(0, goose_core::sub_sat_i64(max_name_len, real_sni_len));
 }
 
 fn append_ech_inner_sni_and_alpn<B>(ext_buf: B&, inner_sni: const u8[:], inner_alpn: const u8[:]) -> bool {
     if inner_sni.len > 0 {
         guard inner_sni.len <= 255 else { return false; }
-        let sni_entry_len = core::add_sat_i64(inner_sni.len, 3) as u16;
+        let sni_entry_len = goose_core::add_sat_i64(inner_sni.len, 3) as u16;
         ext_buf.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
-        ext_buf.append_u16_be(core::add_sat_i64(inner_sni.len, 5) as u16);
+        ext_buf.append_u16_be(goose_core::add_sat_i64(inner_sni.len, 5) as u16);
         ext_buf.append_u16_be(sni_entry_len);
         ext_buf.push(0);
         ext_buf.append_u16_be(inner_sni.len as u16);
@@ -280,9 +281,9 @@ fn append_ech_inner_sni_and_alpn<B>(ext_buf: B&, inner_sni: const u8[:], inner_a
     if inner_alpn.len > 0 {
         var wire_list: u8[..256] = [];
         defer core::secure_zeroize_slice(wire_list[..]);
-        var tok = core::make_byte_tokenizer(inner_alpn, ',');
+        var tok = goose_core::make_byte_tokenizer(inner_alpn, ',');
         loop {
-            let raw_proto, has_tok = core::token_next(tok);
+            let raw_proto, has_tok = goose_core::token_next(tok);
             guard has_tok else { break; }
             let proto = raw_proto.trim_lws();
             guard proto.len > 0 && proto.len <= 255 else { return false; }
@@ -292,7 +293,7 @@ fn append_ech_inner_sni_and_alpn<B>(ext_buf: B&, inner_sni: const u8[:], inner_a
         }
         guard wire_list.len > 0 && wire_list.len <= 255 else { return false; }
         ext_buf.append_u16_be(rfc::TLS_EXT_ALPN);
-        ext_buf.append_u16_be(core::add_sat_i64(wire_list.len, 2) as u16);
+        ext_buf.append_u16_be(goose_core::add_sat_i64(wire_list.len, 2) as u16);
         ext_buf.append_u16_be(wire_list.len as u16);
         guard ext_buf.try_append(wire_list[..]) else { return false; }
     }
@@ -341,9 +342,9 @@ fn ech_fsm_on_hrr(
 fn alpn_offer_contains(offer_list: const u8[:], selected: const u8[:]) -> bool {
     guard offer_list.len > 0 && selected.len > 0 else { return false; }
     var matched = false;
-    var tok = core::make_byte_tokenizer(offer_list, ',');
+    var tok = goose_core::make_byte_tokenizer(offer_list, ',');
     loop {
-        let item, has_next = core::token_next(tok);
+        let item, has_next = goose_core::token_next(tok);
         if !has_next { break; }
         let trimmed = item.trim_lws();
         guard trimmed.len >= 1 && trimmed.len <= 255 else { return false; }
@@ -367,12 +368,12 @@ fn pad_ech_inner<B>(inner_bytes: const u8[:], max_name_len: u8, real_sni_len: i6
     let pad_len = calc_ech_padding_len(max_name_len, real_sni_len);
 
     // Standard 32-byte alignment padding
-    let current_total = core::add_sat_i64(inner_bytes.len, pad_len);
+    let current_total = goose_core::add_sat_i64(inner_bytes.len, pad_len);
     let rem = current_total & 31;
-    let align_pad = if rem != 0 { core::sub_sat_i64(32, rem) } else { 0 };
-    let total_padding = core::add_sat_i64(pad_len, align_pad);
-    let needed = core::add_sat_i64(inner_bytes.len, total_padding);
-    guard core::add_sat_i64(out_padded.len, needed) <= out_padded.cap else { return false; }
+    let align_pad = if rem != 0 { goose_core::sub_sat_i64(32, rem) } else { 0 };
+    let total_padding = goose_core::add_sat_i64(pad_len, align_pad);
+    let needed = goose_core::add_sat_i64(inner_bytes.len, total_padding);
+    guard goose_core::add_sat_i64(out_padded.len, needed) <= out_padded.cap else { return false; }
 
     out_padded.append(inner_bytes);
     for i in total_padding {
@@ -394,8 +395,8 @@ fn build_ech_outer_extension<B>(
     let ct_len = ciphertext.len;
     guard ct_len >= 1 && ct_len <= 65535 else { return false; }
     let enc_len: i64 = if include_enc { 32 } else { 0 };
-    let needed = core::add_sat_i64(core::add_sat_i64(10, enc_len), ct_len);
-    guard core::add_sat_i64(out.len, needed) <= out.cap else { return false; }
+    let needed = goose_core::add_sat_i64(goose_core::add_sat_i64(10, enc_len), ct_len);
+    guard goose_core::add_sat_i64(out.len, needed) <= out.cap else { return false; }
 
     out.push(rfc::ECH_CLIENT_OUTER);
     out.append_u16_be(cs.kdf_id);
@@ -431,12 +432,12 @@ fn encode_ech_outer_extensions<B>(out: B&, ext_types: const u16[:]) -> bool {
             guard ext_types[j] != t else { return false; }
         }
     }
-    let vec_bytes = core::add_sat_i64(ext_types.len, ext_types.len);
-    let total_needed = core::add_sat_i64(5, vec_bytes);
-    guard core::add_sat_i64(out.len, total_needed) <= out.cap else { return false; }
+    let vec_bytes = goose_core::add_sat_i64(ext_types.len, ext_types.len);
+    let total_needed = goose_core::add_sat_i64(5, vec_bytes);
+    guard goose_core::add_sat_i64(out.len, total_needed) <= out.cap else { return false; }
 
     out.append_u16_be(rfc::TLS_EXT_ECH_OUTER_EXTENSIONS);
-    out.append_u16_be(core::add_sat_i64(1, vec_bytes) as u16);
+    out.append_u16_be(goose_core::add_sat_i64(1, vec_bytes) as u16);
     out.push(vec_bytes as u8);
     for t in ext_types {
         out.append_u16_be(t);

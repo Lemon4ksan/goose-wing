@@ -18,6 +18,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .frames_internal;
@@ -180,8 +181,8 @@ struct QuicFrame {
 // Encodes one or more PADDING frames (0x00) into output buffer.
 fn encode_padding_frame<B>(out: B&, count: u64 = 1) -> bool {
     guard count > 0 else { return true; }
-    guard count <= (core::sub_sat_i64(out.cap, out.len) as u64) else { return false; }
-    let new_len = core::add_sat_i64(out.len, count as i64);
+    guard count <= (goose_core::sub_sat_i64(out.cap, out.len) as u64) else { return false; }
+    let new_len = goose_core::add_sat_i64(out.len, count as i64);
     out.resize(new_len, 0);
     return true;
 }
@@ -558,7 +559,7 @@ fn decode_datagram_frame(
         return src[o1..lim], limit, true;
     }
     let dlen, off2, ok2 = rfc::decode_varint(src, off1);
-    let eff_end = core::add_sat_u64(off2, dlen);
+    let eff_end = goose_core::add_sat_u64(off2, dlen);
     let o2 = off2 as i64;
     let e2 = eff_end as i64;
     guard ok2 && eff_end <= limit && o2 >= 0 && o2 <= e2 && e2 <= src.len else { return "", offset, false; }
@@ -624,7 +625,7 @@ checkfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool
         idx = initial_idx;
         return frame, false;
     }
-    frame.wire_len = core::sub_sat_i64(idx, initial_idx) as u64;
+    frame.wire_len = goose_core::sub_sat_i64(idx, initial_idx) as u64;
     return frame, true;
 }
 
@@ -704,7 +705,7 @@ fn decode_transport_params(
         return QuicTransportParams { .. }, false;
     }
     if (tp.seen_mask & quic_internal::QUIC_TP_BIT_MIN_ACK_DELAY) != 0 {
-        let max_delay_us = core::mul_sat_u64(tp.max_ack_delay, 1000);
+        let max_delay_us = goose_core::mul_sat_u64(tp.max_ack_delay, 1000);
         guard tp.min_ack_delay_us <= max_delay_us else { return QuicTransportParams { .. }, false; }
     }
     return tp, true;

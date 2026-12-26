@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -468,7 +470,7 @@ fn test_alert_373_protocol_error_emits_close(t: lit::T&) {
         let bad_frame: u8[2] = [0xFF, 0x00];
         assert(plain.try_append(bad_frame[..]));
         var bad_pkt: u8[..1500] = [];
-        let now_us, _ = core::div_rem_u64(now_ns, 1000);
+        let now_us, _ = goose_core::div_rem_u64(now_ns, 1000);
         sub.assert_true(
             quic_internal::ep_seal_and_track_packet(
                 cslot.conn, quic::PnSpaceId.ApplicationData, hdr, plain, true, now_us, bad_pkt,
@@ -1641,7 +1643,7 @@ fn test_alert_377_srv_close_pre_confirm_downgrade(t: lit::T&) {
         var plain: u8[..16384] = [];
         var htype = quic::QuicHeaderType.Initial;
         var rx_pid: u64 = 0;
-        let now_us, _ = core::div_rem_u64(now_ns, 1000);
+        let now_us, _ = goose_core::div_rem_u64(now_ns, 1000);
         let consumed, res = quic_internal::process_single_coalesced_packet_with_plain(
             cslot.conn, close_pkt[..], close_pkt.len, now_us, ack, plain, htype, false, rx_pid,
         );

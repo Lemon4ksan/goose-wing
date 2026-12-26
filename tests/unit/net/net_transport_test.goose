@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace dns = wing_dns;
@@ -2046,7 +2048,7 @@ fn test_doh_query_generation(t: lit::T&) {
         var get_url: u8[..512] = [];
         let ok_get = dns::build_doh_get_url("https://1.1.1.1/dns-query", "cloudflare.com", rfc::DNS_QTYPE_HTTPS, get_url);
         sub.assert_true(ok_get, "build_doh_get_url succeeds");
-        sub.assert_true(core::starts_with(get_url[..], "https://1.1.1.1/dns-query?dns="), "URL starts with endpoint and ?dns=");
+        sub.assert_true(goose_core::starts_with(get_url[..], "https://1.1.1.1/dns-query?dns="), "URL starts with endpoint and ?dns=");
     };
 }
 
@@ -2408,7 +2410,7 @@ fn test_live_os_loopback_reactor_e2e(t: lit::T&) {
         let r1, e1 = core::stream_try_recv(cli_tr, rx[..]);
         sub.assert_eq(r1, 12, "Client read 12 bytes after POLL_READ");
         sub.assert_eq(e1, core::IoError.None, "Client read IoError.None");
-        sub.assert_true(core::equal_short(rx[..r1], "WING_REACTOR"), "Payload matches WING_REACTOR");
+        sub.assert_true(goose_core::equal_short(rx[..r1], "WING_REACTOR"), "Payload matches WING_REACTOR");
 
         core::stream_close(acc_tr);
         let n_eof = core::reactor_poll(el, 500, 3000, evs);
@@ -2462,7 +2464,7 @@ fn verify_live_windows_rio_guards(sub: lit::T&) {
     for _ in 3 {
         let t0 = core::monotonic_now().nanos;
         let w = net_internal::rio_wait_cq(cq, 12);
-        let elapsed = core::sub_sat_u64(core::monotonic_now().nanos, t0);
+        let elapsed = goose_core::sub_sat_u64(core::monotonic_now().nanos, t0);
         sub.assert_true(w == 0 && elapsed >= 4000000, "Repeated RIONotify timeouts sleep cleanly without WSAEINVAL spin");
     }
 
@@ -2721,7 +2723,7 @@ fn test_v04_net_hardening_and_send2(t: lit::T&) {
             };
         };
         sub.assert_true(sent_ok, "HostLoop.send2 returned Sent");
-        sub.assert_true(core::equal_short(rx_acc[..], "HTTP/1.1 200 OK"), "HostLoop.send2 delivered coalesced payload");
+        sub.assert_true(goose_core::equal_short(rx_acc[..], "HTTP/1.1 200 OK"), "HostLoop.send2 delivered coalesced payload");
     };
 
     t.run("StreamPool non-recursive lock helpers & try_coalesce_staged_uring_tx rem_len guard") { sub =>

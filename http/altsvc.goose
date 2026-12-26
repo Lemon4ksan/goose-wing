@@ -20,6 +20,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .headers.lexical;
 import .mime;
@@ -62,7 +63,7 @@ fn parse_altsvc_authority(authority: const u8[:], ep: AltSvcEndpoint&) -> bool {
     let host_part, port_part, has_colon = authority.rsplit_once_byte(':');
     guard has_colon && http_internal::is_valid_altsvc_host(host_part) && port_part.len > 0 else { return false; }
     for b in port_part {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
     }
 
     let port_num, port_ok = port_part.parse_u32_dec();
@@ -192,7 +193,7 @@ fn record_failure(cache: AltSvcCache&, origin: const u8[:], now_sec: i64) {
     let shift = min(max(entry.failed_attempts as i64, 1), 6);
     // Backoff: 5s, 10s, 20s, 40s, 80s, 160s, max 320s
     let backoff_sec: i64 = 5 * (1 << (shift - 1));
-    entry.broken_until_sec = core::add_sat_i64(now_sec, backoff_sec);
+    entry.broken_until_sec = goose_core::add_sat_i64(now_sec, backoff_sec);
 }
 
 // Records an alternative service connection success, resetting consecutive failures and clearing broken status.
@@ -232,7 +233,7 @@ fn format_altsvc_header<B>(
 ) -> bool {
     guard proto.len > 0 && http_internal::is_valid_altsvc_host(host) else { return false; }
     for b in proto {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     let saved_len = out.len;
     var committed = false;

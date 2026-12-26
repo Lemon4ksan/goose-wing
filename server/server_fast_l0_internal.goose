@@ -15,6 +15,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -255,7 +256,7 @@ inline fn try_append_fast_l0_static_response<B>(
         server.cached_date.fast_prefix[..]
     };
     let body_slice = if wants_close { sp.payload_close[..] } else { sp.payload_keep[..] };
-    let need = core::add_sat_i64(prefix.len, body_slice.len);
+    let need = goose_core::add_sat_i64(prefix.len, body_slice.len);
     guard wire_buf_avail(wire_out) >= need else { return false; }
     let saved_len = wire_out.len;
     if wire_buf_try_append(wire_out, prefix)
@@ -280,12 +281,12 @@ inline fn is_valid_fast_static_path(path: const u8[:]) -> bool {
 //   header_bytes = "GET /plaintext HTTP/1.1\r\nHost: a\r\n\r\n"
 //   returns: "/plaintext", rest_offset = 25, ok = true
 fn parse_fast_l0_get_request_line(header_bytes: const u8[:]) -> const u8[:], i64, bool {
-    guard header_bytes.len >= 16 && core::read_le_u32(header_bytes, 0) == rfc::METHOD_GET_U32 else {
+    guard header_bytes.len >= 16 && goose_core::read_le_u32(header_bytes, 0) == rfc::METHOD_GET_U32 else {
         return "", 0, false;
     }
     let sp2 = swar_find_space(header_bytes, 4);
     guard sp2 >= 5 && sp2 <= 20 && sp2 + 11 <= header_bytes.len else { return "", 0, false; }
-    guard core::read_le_u64(header_bytes, sp2 + 1) == rfc::HTTP_VERSION_1_1_U64 else { return "", 0, false; }
+    guard goose_core::read_le_u64(header_bytes, sp2 + 1) == rfc::HTTP_VERSION_1_1_U64 else { return "", 0, false; }
     guard header_bytes[sp2 + 9] == '\r' && header_bytes[sp2 + 10] == '\n' else { return "", 0, false; }
     let path = header_bytes[4..sp2];
     guard is_valid_fast_static_path(path) else { return "", 0, false; }
@@ -351,7 +352,7 @@ fn try_fast_l0_static_turn<B>(
     if server.allow_shutdown_route && path == "/shutdown" {
         server.is_running = false;
     }
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     out_consumed = header_end_idx;
     out_sp_idx = sp_idx;
     return true;
@@ -383,7 +384,7 @@ fn drain_identical_l0_pipelined_batch<B>(
     guard sp_i64 >= 0 && sp_i64 < payloads.len else { return stream; }
     let sp = &payloads[sp_i64];
     let payload_keep = sp.payload_keep[..];
-    let frame_need = core::add_sat_i64(
+    let frame_need = goose_core::add_sat_i64(
         server.cached_date.fast_prefix.len,
         payload_keep.len,
     );
@@ -402,9 +403,9 @@ fn drain_identical_l0_pipelined_batch<B>(
         stream = stream[step..];
     }
     if batch > 0 {
-        server.requests_processed = core::add_sat_u64(server.requests_processed, batch as u64);
-        total_handled = core::add_sat_i64(total_handled, batch);
-        total_consumed = core::add_sat_i64(total_consumed, batch * step);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, batch as u64);
+        total_handled = goose_core::add_sat_i64(total_handled, batch);
+        total_consumed = goose_core::add_sat_i64(total_consumed, batch * step);
     }
     return stream;
 }
@@ -427,7 +428,7 @@ inline fn is_incomplete_l0_prefix(server: const server::HttpServer&, stream: con
 //   returns: false
 inline fn has_fast_l0_get_prefix(stream: const u8[:]) -> bool {
     guard stream.len >= 21 else { return true; }
-    guard core::read_le_u32(stream, 0) == rfc::METHOD_GET_U32 && stream[4] == '/' else { return false; }
+    guard goose_core::read_le_u32(stream, 0) == rfc::METHOD_GET_U32 && stream[4] == '/' else { return false; }
     let sp2 = swar_find_space(stream, 4);
     return sp2 >= 5 && sp2 <= 20;
 }
@@ -491,7 +492,7 @@ fn parse_fast_req_line_view(line: const u8[:]) -> const u8[:], const u8[:], bool
     let target = line[p_lo..sp2];
     guard target.len > 0 && target.len <= 2048 && target[0] == '/' &&
         validate_request_target_chars(target) else { return "", "", false, false; }
-    let ver = core::read_le_u64(line, sp2 + 1);
+    let ver = goose_core::read_le_u64(line, sp2 + 1);
     guard ver == rfc::HTTP_VERSION_1_1_U64 || ver == rfc::HTTP_VERSION_1_0_U64 else {
         return "", "", false, false;
     }
@@ -582,7 +583,7 @@ inline fn try_append_fast_reply_wire<B>(
     // Defense(FastReplyPrevalidate): Validate fallible reply fields before emitting any bytes,
     // because wire_buf_rollback is a no-op for grow-only `u8[>..]` output buffers.
     if reply.content_type.len > 0 {
-        guard core::swar_find_ctl(reply.content_type) == reply.content_type.len &&
+        guard goose_core::swar_find_ctl(reply.content_type) == reply.content_type.len &&
             !reply.content_type.contains_byte(0x7F) else {
             return false;
         }
@@ -670,7 +671,7 @@ fn try_fast_server_req_turn<Stage, B>(
     }
     let head_end = hdr_end + 4;
     let header_bytes = stream[..head_end];
-    let line_end = core::find_crlf(header_bytes);
+    let line_end = goose_core::find_crlf(header_bytes);
     let hdr_off = line_end + 2;
     guard line_end > 0 && line_end <= header_bytes.len &&
         hdr_off >= 2 && hdr_off <= header_bytes.len else {
@@ -685,7 +686,7 @@ fn try_fast_server_req_turn<Stage, B>(
         return FastTurnStatus.Fallback;
     }
     let body_cap = if server.max_body_bytes >= 0 { server.max_body_bytes } else { server::MAX_SERVER_BODY_LIMIT };
-    let total_end = core::add_sat_i64(head_end, cl_len);
+    let total_end = goose_core::add_sat_i64(head_end, cl_len);
     guard cl_len >= 0 && cl_len <= body_cap && total_end >= head_end && total_end <= stream.len else {
         return FastTurnStatus.Fallback;
     }
@@ -719,7 +720,7 @@ fn try_fast_server_req_turn<Stage, B>(
     let stop_now = !server.is_running || (server.honor_shutdown_flag && net::shutdown_requested());
     if stop_now { server.is_running = false; }
     let wants_close = hdr_close || reply.close || stop_now;
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     out_consumed = total_end;
     guard try_append_fast_reply_wire(server, reply, method, wants_close, now_sec, wire_out) else {
         let ok_err = try_serialize_empty_close_response(
@@ -761,7 +762,7 @@ fn drain_fast_server_req_stream<Stage, B>(
         total_consumed += crlf_skip;
         if crlf_skip > 0 { hint_hdr = -1; }
         if stream.len == 0 { return stream, true, false; }
-        let hdr_end = if hint_hdr >= 0 { hint_hdr } else { core::fast_find_crlfcrlf(stream) };
+        let hdr_end = if hint_hdr >= 0 { hint_hdr } else { goose_core::fast_find_crlfcrlf(stream) };
         hint_hdr = -1;
         if hdr_end < 0 { return stream, is_incomplete_l0_prefix(server, stream), false; }
         var step: i64 = 0;
@@ -815,7 +816,7 @@ fn drain_fast_l0_static_stream<B>(
             hint_hdr
         } else {
             let _pf = server_prof::lit_prof_enter("http1.framing");
-            let found = core::fast_find_crlfcrlf(stream);
+            let found = goose_core::fast_find_crlfcrlf(stream);
             server_prof::lit_prof_leave(_pf);
             found
         };
@@ -878,14 +879,14 @@ inline fn finish_stream_ws_attempt<B>(
     wire_out:         B&,
 ) -> StreamTurnResult {
     conn_wants_close = true;
-    total_consumed = core::add_sat_i64(total_consumed, consumed);
+    total_consumed = goose_core::add_sat_i64(total_consumed, consumed);
     if ws_att == WsUpgradeAttempt.Overflow {
         if total_handled == 0 {
             serialize_overflow_error_if_empty(server, wire_out);
         }
         return StreamTurnResult.ParseFail;
     }
-    total_handled = core::add_sat_i64(total_handled, 1);
+    total_handled = goose_core::add_sat_i64(total_handled, 1);
     return StreamTurnResult.Stop;
 }
 
@@ -922,14 +923,14 @@ fn dispatch_parsed_stream_turn<Stage, B>(
     );
     if sni_mismatch {
         turn.conn_wants_close = true;
-        turn.total_consumed = core::add_sat_i64(turn.total_consumed, consumed);
+        turn.total_consumed = goose_core::add_sat_i64(turn.total_consumed, consumed);
         guard sni_ok else {
             if turn.total_handled == 0 {
                 serialize_overflow_error_if_empty(server, wire_out);
             }
             return StreamTurnResult.ParseFail, consumed, empty_ws;
         }
-        turn.total_handled = core::add_sat_i64(turn.total_handled, 1);
+        turn.total_handled = goose_core::add_sat_i64(turn.total_handled, 1);
         return StreamTurnResult.Stop, consumed, empty_ws;
     }
 
@@ -945,15 +946,15 @@ fn dispatch_parsed_stream_turn<Stage, B>(
         meta.tls_sni, meta.already_sent_100, meta.transport,
     );
     guard ok_ser else {
-        turn.total_consumed = core::add_sat_i64(turn.total_consumed, consumed);
+        turn.total_consumed = goose_core::add_sat_i64(turn.total_consumed, consumed);
         turn.conn_wants_close = true;
         if turn.total_handled == 0 {
             serialize_overflow_error_if_empty(server, wire_out);
         }
         return StreamTurnResult.ParseFail, consumed, empty_ws;
     }
-    turn.total_handled = core::add_sat_i64(turn.total_handled, 1);
-    turn.total_consumed = core::add_sat_i64(turn.total_consumed, consumed);
+    turn.total_handled = goose_core::add_sat_i64(turn.total_handled, 1);
+    turn.total_consumed = goose_core::add_sat_i64(turn.total_consumed, consumed);
 
     if wants_close || req.method[..] == "CONNECT" {
         turn.conn_wants_close = true;
@@ -1064,7 +1065,7 @@ fn try_prepare_single_pipeline_turn<B>(
     }
 
     guard try_prepare_fixed_turn_req(server, stream, req, true) else { return false; }
-    total_consumed = core::add_sat_i64(probe_consumed, stream.len);
+    total_consumed = goose_core::add_sat_i64(probe_consumed, stream.len);
     out_has_req = true;
     return true;
 }
@@ -1100,7 +1101,7 @@ fn finish_single_pipeline_turn<Stage, B>(
             return abort_single_turn_overflow(server, wire_out, turn.total_handled, turn.conn_wants_close);
         }
         turn.conn_wants_close = true;
-        turn.total_handled = core::add_sat_i64(turn.total_handled, 1);
+        turn.total_handled = goose_core::add_sat_i64(turn.total_handled, 1);
         return true;
     }
     let is_tr, ok_tr = try_reject_disallowed_trace(server, req.method[..], wire_out);
@@ -1109,7 +1110,7 @@ fn finish_single_pipeline_turn<Stage, B>(
             return abort_single_turn_overflow(server, wire_out, turn.total_handled, turn.conn_wants_close);
         }
         turn.conn_wants_close = true;
-        turn.total_handled = core::add_sat_i64(turn.total_handled, 1);
+        turn.total_handled = goose_core::add_sat_i64(turn.total_handled, 1);
         return true;
     }
     let ws_att, ws_h = try_handle_pipelined_websocket_with_stage(
@@ -1123,7 +1124,7 @@ fn finish_single_pipeline_turn<Stage, B>(
             turn.ws_handoff = ws_h;
         }
         turn.conn_wants_close = true;
-        turn.total_handled = core::add_sat_i64(turn.total_handled, 1);
+        turn.total_handled = goose_core::add_sat_i64(turn.total_handled, 1);
         return true;
     }
 
@@ -1154,8 +1155,8 @@ fn finish_single_pipeline_turn<Stage, B>(
     guard ok_ser else {
         return abort_single_turn_overflow(server, wire_out, turn.total_handled, turn.conn_wants_close);
     }
-    turn.total_handled = core::add_sat_i64(turn.total_handled, 1);
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    turn.total_handled = goose_core::add_sat_i64(turn.total_handled, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
 
     if wants_close || !server.is_running || req.method[..] == "CONNECT" {
         turn.conn_wants_close = true;

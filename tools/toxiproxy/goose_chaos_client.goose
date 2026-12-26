@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace cookie = wing_cookie;
@@ -22,7 +24,7 @@ var g_chaos_pool:  net::StreamPool     = net::StreamPool { .. };
 fn make_chaos_client(port: u16) -> client::Client {
     var base: u8[..128] = [];
     base.append("http://127.0.0.1:");
-    core::format_u64_dec(port, base);
+    goose_core::format_u64_dec(port, base);
 
     var s = client::new_client(client::Config {
         base_url:         base[..],
@@ -346,7 +348,7 @@ fn run_mode_sse_sliced_reconnect(port: u16) -> bool {
     var sub = realtime::new_sse_subscription();
     var host_hdr: u8[..64] = [];
     host_hdr.append("127.0.0.1:");
-    core::format_u64_dec(port, host_hdr);
+    goose_core::format_u64_dec(port, host_hdr);
 
     var wire1: u8[..512] = [];
     sub.sse_build_request_headers(host_hdr[..], "/sse-chaos", wire1);

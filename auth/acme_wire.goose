@@ -19,6 +19,8 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import json;
 import core;
 import .types;
@@ -135,7 +137,7 @@ fn acme_make_p256_jwk(priv_key: const u8[32]&) -> JwksKey, bool {
 inline fn is_valid_acme_replay_nonce(nonce: const u8[:]) -> bool {
     guard nonce.len > 0 && nonce.len <= 256 else { return false; }
     for b in nonce {
-        guard core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
+        guard goose_core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
     }
     return true;
 }
@@ -143,12 +145,12 @@ inline fn is_valid_acme_replay_nonce(nonce: const u8[:]) -> bool {
 // RFC 8555 Section 6.1: HTTPS URL enforcement for ACME endpoints (`allow_http` only for explicit local test opt-in).
 inline fn is_valid_acme_http_url(url: const u8[:], allow_http: bool = false) -> bool {
     guard url.len > 0 && url.len <= 256 else { return false; }
-    guard core::swar_find_ctl(url) == url.len && !url.contains_byte(0x7F) &&
+    guard goose_core::swar_find_ctl(url) == url.len && !url.contains_byte(0x7F) &&
         !url.contains_byte(' ') && !url.contains_byte('\\') else {
         return false;
     }
-    let parsed, err = core::parse_url(url);
-    guard err == core::UrlParseError.None && parsed.hostname().len > 0 && !parsed.has_credentials() else {
+    let parsed, err = url::parse(url);
+    guard err == url::ParseError.None && parsed.hostname().len > 0 && !parsed.has_credentials() else {
         return false;
     }
     return parsed.scheme().eq_ascii_fold("https") || (allow_http && parsed.scheme().eq_ascii_fold("http"));
@@ -207,7 +209,7 @@ inline fn read_acme_url_field<B>(
         had_err = true;
         return;
     }
-    if !core::read_json_string_into(reader, dst) || !is_valid_acme_http_url(dst[..], allow_http) {
+    if !goose_core::read_json_string_into(reader, dst) || !is_valid_acme_http_url(dst[..], allow_http) {
         had_err = true;
     }
 }
@@ -246,14 +248,14 @@ fn build_acme_protected_header_json(
         out.append(jwk_json[..]);
     } else {
         out.append("\"kid\":");
-        core::format_json_string(out, kid);
+        goose_core::format_json_string(out, kid);
     }
     if nonce_mode == AcmeNonceMode.Required {
         out.append(",\"nonce\":");
-        core::format_json_string(out, nonce);
+        goose_core::format_json_string(out, nonce);
     }
     out.append(",\"url\":");
-    core::format_json_string(out, url);
+    goose_core::format_json_string(out, url);
     out.push('}');
     return true;
 }
@@ -293,7 +295,7 @@ fn sign_acme_jws_es256_core(
     if payload_json.len > 0 {
         core::base64url_encode(payload_json, signing_input);
     }
-    let pay_b64_start = core::add_sat_i64(prot_b64_len, 1);
+    let pay_b64_start = goose_core::add_sat_i64(prot_b64_len, 1);
 
     // RFC 8555 Section 6.2: ES256 signs UTF-8 bytes of ASCII(protected_b64 || "." || payload_b64).
     var raw_sig = core::ecdsa_p256_sign(priv_key, signing_input[..]);
@@ -442,7 +444,7 @@ inline fn parse_acme_order_authz_array(
         if json::peek(reader) != '"' {
             json::skip(reader);
             had_err = true;
-        } else if !core::read_json_string_into(reader, url_buf) ||
+        } else if !goose_core::read_json_string_into(reader, url_buf) ||
             !is_valid_acme_http_url(url_buf[..], allow_http) || !ord.authz_urls.try_push(url_buf) {
             had_err = true;
         }
@@ -475,7 +477,7 @@ inline fn parse_acme_order_member(
             had_err = true;
             return;
         }
-        if !core::read_json_string_into(reader, st_buf) {
+        if !goose_core::read_json_string_into(reader, st_buf) {
             had_err = true;
             return;
         }
@@ -551,7 +553,7 @@ inline fn read_challenge_type_field(reader: json::Reader&, cand: AcmeChallengeCa
         cand.had_err = true;
         return;
     }
-    let ok_str = core::read_json_string_into(reader, cand.ch_type);
+    let ok_str = goose_core::read_json_string_into(reader, cand.ch_type);
     if ok_str && cand.ch_type.len == 0 {
         cand.had_err = true;
         return;
@@ -569,7 +571,8 @@ inline fn read_challenge_url_candidate(
         cand.url_ok = false;
         return;
     }
-    cand.url_ok = core::read_json_string_into(reader, cand.url) && is_valid_acme_http_url(cand.url[..], allow_http);
+    cand.url_ok = goose_core::read_json_string_into(reader, cand.url)
+        && is_valid_acme_http_url(cand.url[..], allow_http);
 }
 
 inline fn read_challenge_status_candidate(reader: json::Reader&, cand: AcmeChallengeCandidate&) {
@@ -579,7 +582,7 @@ inline fn read_challenge_status_candidate(reader: json::Reader&, cand: AcmeChall
         return;
     }
     var st_buf: u8[..32] = [];
-    if core::read_json_string_into(reader, st_buf) {
+    if goose_core::read_json_string_into(reader, st_buf) {
         cand.status = parse_acme_challenge_status(st_buf[..]);
         cand.status_ok = cand.status != AcmeOrderStatus.Unknown;
     } else {
@@ -593,7 +596,7 @@ inline fn read_challenge_token_candidate(reader: json::Reader&, cand: AcmeChalle
         cand.token_ok = false;
         return;
     }
-    cand.token_ok = core::read_json_string_into(reader, cand.token);
+    cand.token_ok = goose_core::read_json_string_into(reader, cand.token);
 }
 
 // Parses one member of an RFC 8555 Section 7.1.5 Challenge JSON object without failing
@@ -699,7 +702,7 @@ inline fn read_acme_authz_status_field(
         return;
     }
     var st_buf: u8[..32] = [];
-    if !core::read_json_string_into(reader, st_buf) {
+    if !goose_core::read_json_string_into(reader, st_buf) {
         state_mask |= ACME_AUTHZ_HAD_ERROR;
         return;
     }
@@ -809,7 +812,7 @@ fn build_acme_dns01_record_name<B>(domain: const u8[:], out: B&) -> bool {
             guard label_len > 0 && label_len <= 63 else { return false; }
             label_len = 0;
         } else {
-            guard core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
+            guard goose_core::is_ascii_alphanumeric(b) || b == '-' || b == '_' else { return false; }
             label_len += 1;
             guard label_len <= 63 else { return false; }
         }
@@ -992,7 +995,7 @@ fn acme_sign_key_change_jws(
     var inner_payload: u8[>..] = [];
     defer core::secure_zeroize_slice(inner_payload[..]);
     inner_payload.append("{\"account\":");
-    core::format_json_string(inner_payload, account_url);
+    goose_core::format_json_string(inner_payload, account_url);
     inner_payload.append(",\"oldKey\":");
     inner_payload.append(old_jwk_json[..]);
     inner_payload.push('}');

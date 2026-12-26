@@ -24,6 +24,8 @@ import wing from "../../..";
 import wing.cli.args;
 import wing.cli.rules;
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -46,7 +48,7 @@ fn read_until_double_crlf(fd: i64, out: u8[>..]&) -> bool {
     out.clear();
     var buf: u8[1024] = [0; 1024];
     for _ in 64 {
-        let sep = core::fast_find_crlfcrlf(out[..]);
+        let sep = goose_core::fast_find_crlfcrlf(out[..]);
         if sep >= 0 { return true; }
         let n = net::fd_recv(fd, buf[..], 3000);
         guard n > 0 && n <= buf.len else { return false; }
@@ -136,7 +138,7 @@ fn test_timers_429_budget_and_dot_fail_closed(t: lit::T&) {
         let req = http::new_get(url[..]);
         let res, err = client::do(sess, req);
         let t1_ns = core::as_nanos(core::monotonic_now()) as! i64;
-        let dt_ms = div_euclid(core::sub_sat_i64(t1_ns, t0_ns), 1000000);
+        let dt_ms = div_euclid(goose_core::sub_sat_i64(t1_ns, t0_ns), 1000000);
         sub.assert_true(http::ok(err) && res.status_code == 200, "429 retried to 200 OK");
         sub.assert_bytes_eq(res.body[..], "ok", "retried body");
         sub.assert_true(dt_ms >= 25, "real core::sleep elapsed >= 25ms during 429 backoff");
@@ -170,7 +172,7 @@ fn test_timers_429_budget_and_dot_fail_closed(t: lit::T&) {
         let t0_ns = core::as_nanos(core::monotonic_now()) as! i64;
         client::advance_retry_clock(sess, 2000);
         let t1_ns = core::as_nanos(core::monotonic_now()) as! i64;
-        let dt_ms = div_euclid(core::sub_sat_i64(t1_ns, t0_ns), 1000000);
+        let dt_ms = div_euclid(goose_core::sub_sat_i64(t1_ns, t0_ns), 1000000);
         sub.assert_eq(sess.virtual_clock_us, 3000000, "virtual clock stepped by 2000ms");
         sub.assert_true(dt_ms < 200, "virtual clock advance does not sleep wall clock");
     };
@@ -183,7 +185,7 @@ thread_fn srv_307_large_rewind_worker(lst_fd: i64) {
     guard c1 > 0 else { return; }
     var buf1: u8[>..] = [];
     if read_until_double_crlf(c1, buf1) {
-        let sep = core::fast_find_crlfcrlf(buf1[..]);
+        let sep = goose_core::fast_find_crlfcrlf(buf1[..]);
         let need = sep + 4 + 8192;
         let _ = read_exact_or_buf(c1, buf1, need);
         let redir = "HTTP/1.1 307 Temporary Redirect\r\nLocation: /landed\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n";
@@ -191,7 +193,7 @@ thread_fn srv_307_large_rewind_worker(lst_fd: i64) {
     }
     var buf2: u8[>..] = [];
     if read_until_double_crlf(c1, buf2) {
-        let sep2 = core::fast_find_crlfcrlf(buf2[..]);
+        let sep2 = goose_core::fast_find_crlfcrlf(buf2[..]);
         let need2 = sep2 + 4 + 8192;
         let got_full = read_exact_or_buf(c1, buf2, need2);
         let all_x = got_full && buf2.len >= need2 && buf2[sep2 + 4] == 'X' && buf2[need2 - 1] == 'Z';
@@ -238,7 +240,7 @@ fn test_rewind_dpop_har_redirect_taint_and_dns_lru(t: lit::T&) {
         sub.assert_bytes_eq(res.body[..], "8192_ok", "all 8192 bytes rewound intact across hop");
         sub.assert_true(sess.last_redirect_cache_taint.saw_no_store, "RedirectHopCacheTaint recorded no-store");
         sub.assert_true(sess.last_har_json.len > 0, "HAR entry recorded");
-        sub.assert_false(core::contains(sess.last_har_json[..], "\"startedDateTime\":\"1970-01-01"), "HAR timestamp real");
+        sub.assert_false(goose_core::contains(sess.last_har_json[..], "\"startedDateTime\":\"1970-01-01"), "HAR timestamp real");
         sub.assert_true(thread_wait(th), "307 worker joined");
         net::tcp_close(lst);
     };
@@ -441,7 +443,7 @@ thread_fn srv_streaming_file_and_download_worker(lst_fd: i64) {
     guard c1 > 0 else { return; }
     var buf1: u8[>..] = [];
     if read_until_double_crlf(c1, buf1) {
-        let sep = core::fast_find_crlfcrlf(buf1[..]);
+        let sep = goose_core::fast_find_crlfcrlf(buf1[..]);
         let need = sep + 4 + 70000;
         let ok = read_exact_or_buf(c1, buf1, need);
         let resp = if ok && buf1.len >= need && buf1[sep + 4] == 'F' && buf1[need - 1] == 'Z' {
@@ -603,7 +605,7 @@ thread_fn h3_pooled_server_worker(udp_fd: i64) {
     var stream_rx: u8[>..]  = [];
     var reqs_done: i32      = 0;
     var qev = quic::QuicServerEvent { .. };
-    let dl = core::add_sat_i64(core::sim_now_ns(), 5000000000);
+    let dl = goose_core::add_sat_i64(core::sim_now_ns(), 5000000000);
     while core::sim_now_ns() < dl {
         let now_u = core::sim_now_ns() as u64;
         var got_any = false;
@@ -735,10 +737,10 @@ thread_fn live_ws_and_sse_server_worker(lst_fd: i64) {
     guard c1 > 0 else { return; }
     var req1: u8[>..] = [];
     if read_until_double_crlf(c1, req1) {
-        let key_pos = core::find(req1[..], "Sec-WebSocket-Key: ");
+        let key_pos = goose_core::find(req1[..], "Sec-WebSocket-Key: ");
         if key_pos >= 0 {
             let line_rest = req1[(key_pos + 19)..];
-            let k_end = core::find_crlf(line_rest);
+            let k_end = goose_core::find_crlf(line_rest);
             if k_end > 0 {
                 var acc: u8[..64] = [];
                 realtime::compute_websocket_accept(line_rest[..k_end].trim_lws(), acc);
@@ -849,7 +851,7 @@ fn test_realtime_and_cli_uncut(t: lit::T&) {
         var pmd_offer: u8[..128] = [];
         let pmd_cfg = realtime::PerMessageDeflateConfig { .. };
         sub.assert_true(realtime::ws_format_pmd_offer(pmd_cfg, pmd_offer), "ws_format_pmd_offer formatted");
-        sub.assert_true(core::contains(pmd_offer[..], "permessage-deflate"), "PMD offer token present");
+        sub.assert_true(goose_core::contains(pmd_offer[..], "permessage-deflate"), "PMD offer token present");
 
         let end_a, end_b, ok_vp = net::open_virtual_pipe_pair();
         sub.assert_true(ok_vp, "virtual pipe pair opened for WS continuation");
@@ -922,7 +924,7 @@ fn test_realtime_and_cli_uncut(t: lit::T&) {
         let _ = eval_programmable_server_stage(
             stage, wire::ServerHookPhase.PreRoute, req_404, res_404, note, "127.0.0.1",
         );
-        sub.assert_true(core::contains(res_404.body[..], "\\u001b"), "JSON 404 escapes 0x1B via \\u00XX");
+        sub.assert_true(goose_core::contains(res_404.body[..], "\\u001b"), "JSON 404 escapes 0x1B via \\u00XX");
 
         var cfg = CliConfig { .. };
         let big_bearer: u8[1500] = ['B'; 1500];

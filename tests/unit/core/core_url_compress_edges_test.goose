@@ -7,120 +7,122 @@
 // RUN: %t.exe
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import core from "../../..";
+import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
 fn test_url_deep_edges(t: lit::T&) {
     t.run("URL parser userinfo, IPv6/zone, relative resolution, file://, IDNA, IP/CIDR, PSL, Query") { sub =>
         // Userinfo (@, :@, user:pass, empty), special schemes, outgoing host & origins
-        let u_info, e_info = core::parse_url("https://alice@foo:p@ss@Example.COM:443/a/b?k=v#frag");
-        sub.assert_true(e_info == core::UrlParseError.None);
-        let u_empty_ui, e_eui = core::parse_url("http://:@host.test/p");
-        sub.assert_true(e_eui == core::UrlParseError.None);
-        let u_v6z, e_v6z = core::parse_url("http://[fe80::1%25eth0]:8080/x");
-        sub.assert_true(e_v6z == core::UrlParseError.None);
+        let u_info, e_info = url::parse("https://alice@foo:p@ss@Example.COM:443/a/b?k=v#frag");
+        sub.assert_true(e_info == url::ParseError.None);
+        let u_empty_ui, e_eui = url::parse("http://:@host.test/p");
+        sub.assert_true(e_eui == url::ParseError.None);
+        let u_v6z, e_v6z = url::parse("http://[fe80::1%25eth0]:8080/x");
+        sub.assert_true(e_v6z == url::ParseError.None);
         var host_hdr: u8[..128] = [];
-        core::format_outgoing_host(u_v6z, host_hdr);
+        url::format_outgoing_host(u_v6z, host_hdr);
         sub.assert_bytes_eq(host_hdr[..], "[fe80::1]:8080");
-        let inv_u = core::new_url("");
-        core::format_outgoing_host(inv_u, host_hdr);
+        let inv_u, _ = url::parse("");
+        url::format_outgoing_host(inv_u, host_hdr);
         sub.assert_eq(host_hdr.len, 0);
 
-        let u_bad_v6z1 = core::new_url("http://[2001:db8::1%25eth0]/"); // global IPv6 with zone rejected
-        let u_bad_v6z2 = core::new_url("http://[fe80::1%25]/");
-        let u_bad_v6p = core::new_url("http://[::1]:99999/");
-        let u_bad_file_port = core::new_url("file://localhost:80/a");
-        let u_file_local = core::new_url("file://localhost/tmp/file%20name.txt");
-        let u_nohost = core::new_url("https:///onlypath");
+        let u_bad_v6z1, _ = url::parse("http://[2001:db8::1%25eth0]/"); // global IPv6 with zone rejected
+        let u_bad_v6z2, _ = url::parse("http://[fe80::1%25]/");
+        let u_bad_v6p, _ = url::parse("http://[::1]:99999/");
+        let u_bad_file_port, _ = url::parse("file://localhost:80/a");
+        let u_file_local, _ = url::parse("file://localhost/tmp/file%20name.txt");
+        let u_nohost, _ = url::parse("https:///onlypath");
         sub.assert_false(u_bad_v6z1.valid || u_bad_v6z2.valid || u_bad_v6p.valid || u_bad_file_port.valid || u_nohost.valid);
-        sub.assert_true(u_file_local.valid && core::hostname(u_file_local) == "");
+        sub.assert_true(u_file_local.valid && url::hostname(u_file_local) == "");
 
         // Origins: blob, file, data, ws/wss
-        let u_blob = core::new_url("blob:https://app.github.io/123");
-        let u_blob_bad = core::new_url("blob:not-a-url");
-        let u_blob_data = core::new_url("blob:data:text/plain,hi");
-        let u_data = core::new_url("data:text/plain,hello");
-        let u_ws = core::new_url("wss://ws.example/chat");
-        let o_blob = core::origin_from_url(u_blob);
-        let o_blob_bad = core::origin_from_url(u_blob_bad);
-        let o_blob_data = core::origin_from_url(u_blob_data);
-        let o_file = core::origin_from_url(u_file_local);
-        let o_data = core::origin_from_url(u_data);
-        let o_ws = core::origin_from_url(u_ws);
-        sub.assert_true(o_blob.kind == core::OriginKind.Tuple && o_ws.kind == core::OriginKind.Tuple);
-        sub.assert_true(o_blob_bad.kind == core::OriginKind.Opaque);
-        sub.assert_true(o_blob_data.kind == core::OriginKind.Opaque);
-        sub.assert_true(o_file.kind == core::OriginKind.Opaque);
-        sub.assert_true(o_data.kind == core::OriginKind.Opaque);
+        let u_blob, _ = url::parse("blob:https://app.github.io/123");
+        let u_blob_bad, _ = url::parse("blob:not-a-url");
+        let u_blob_data, _ = url::parse("blob:data:text/plain,hi");
+        let u_data, _ = url::parse("data:text/plain,hello");
+        let u_ws, _ = url::parse("wss://ws.example/chat");
+        let o_blob = url::origin(u_blob);
+        let o_blob_bad = url::origin(u_blob_bad);
+        let o_blob_data = url::origin(u_blob_data);
+        let o_file = url::origin(u_file_local);
+        let o_data = url::origin(u_data);
+        let o_ws = url::origin(u_ws);
+        sub.assert_true(o_blob.kind == url::OriginKind.Tuple && o_ws.kind == url::OriginKind.Tuple);
+        sub.assert_true(o_blob_bad.kind == url::OriginKind.Opaque);
+        sub.assert_true(o_blob_data.kind == url::OriginKind.Opaque);
+        sub.assert_true(o_file.kind == url::OriginKind.Opaque);
+        sub.assert_true(o_data.kind == url::OriginKind.Opaque);
 
         // Relative endpoint resolution & UrlView
-        let base_h = core::new_url("https://example.com/dir/sub/page.html?old=1#h");
-        let r_view, ok_rv = core::parse_url_view("wss://user@h.test:9443/p?x=1#z");
-        sub.assert_true(ok_rv == core::UrlParseError.None && r_view.scheme == "wss" && r_view.port == 9443);
+        let base_h, _ = url::parse("https://example.com/dir/sub/page.html?old=1#h");
+        let r_view, ok_rv = url::parse_view("wss://user@h.test:9443/p?x=1#z");
+        sub.assert_true(ok_rv == url::ParseError.None && r_view.scheme == "wss" && r_view.port == 9443);
 
         var tiny_dec: u8[..4] = [];
-        sub.assert_true(core::percent_decode("", tiny_dec));
-        let ep_abs, _ = core::parse_endpoint(base_h, "/v2/users");
-        let ep_hash, _ = core::parse_endpoint(base_h, "#sec");
-        sub.assert_bytes_eq(core::pathname(ep_abs), "/dir/sub/page.html/v2/users");
-        sub.assert_bytes_eq(core::hash(ep_hash), "#sec");
+        sub.assert_true(url::percent_decode("", tiny_dec));
+        let ep_abs, _ = url::parse_endpoint(base_h, "/v2/users");
+        let ep_hash, _ = url::parse_endpoint(base_h, "#sec");
+        sub.assert_bytes_eq(url::pathname(ep_abs), "/dir/sub/page.html/v2/users");
+        sub.assert_bytes_eq(url::hash(ep_hash), "#sec");
 
         // IDNA / Punycode: CJK, Cyrillic+hyphen ("тест-1.рф" -> "xn---1-..."), overlong, invalid ACE bodies
         var ace: u8[..256] = [];
-        sub.assert_true(core::punycode_encode_domain("example.中国", ace), "idna_cn");
+        sub.assert_true(url::punycode_encode_domain("example.中国", ace), "idna_cn");
         sub.assert_bytes_eq(ace[..], "example.xn--fiqs8s");
         ace.clear();
-        sub.assert_true(core::punycode_encode_domain("тест-1.рф", ace), "idna_ru_enc");
-        sub.assert_true(core::validate_idna_domain_bounds(ace[..]), "idna_ru_bounds");
-        sub.assert_true(core::validate_host_punycode_labels(ace[..]), "idna_ru_host");
+        sub.assert_true(url::punycode_encode_domain("тест-1.рф", ace), "idna_ru_enc");
+        sub.assert_true(url::validate_idna_domain_bounds(ace[..]), "idna_ru_bounds");
+        sub.assert_true(url::validate_host_punycode_labels(ace[..]), "idna_ru_host");
         var huge_dom: u8[260] = ['a'; 260];
-        sub.assert_false(core::punycode_encode_domain(huge_dom[..], ace));
-        sub.assert_false(core::validate_idna_domain_bounds("a..b.com"));
-        sub.assert_false(core::validate_idna_domain_bounds("-bad.com"));
-        sub.assert_false(core::validate_host_punycode_labels("xn--.com"));
-        sub.assert_false(core::validate_host_punycode_labels("xn--bad_score.com"));
-        sub.assert_false(core::validate_host_punycode_labels("xn--abc.com."));
-        sub.assert_false(core::is_valid_punycode_ace_body("-abc"));
-        sub.assert_false(core::is_valid_punycode_ace_body("abc-"));
+        sub.assert_false(url::punycode_encode_domain(huge_dom[..], ace));
+        sub.assert_false(url::validate_idna_domain_bounds("a..b.com"));
+        sub.assert_false(url::validate_idna_domain_bounds("-bad.com"));
+        sub.assert_false(url::validate_host_punycode_labels("xn--.com"));
+        sub.assert_false(url::validate_host_punycode_labels("xn--bad_score.com"));
+        sub.assert_false(url::validate_host_punycode_labels("xn--abc.com."));
+        sub.assert_false(url::is_valid_punycode_ace_body("-abc"));
+        sub.assert_false(url::is_valid_punycode_ace_body("abc-"));
 
         // IP/CIDR formatting & v6 parsing + PSL exceptions & wildcards
-        let ip4, ok4 = core::parse_ip_addr("10.20.30.40");
-        let ip6_z, ok6z = core::parse_ip_addr("0:0:0:0:0:0:0:1");
-        let ip6_m, ok6m = core::parse_ip_addr("::ffff:192.0.2.128");
+        let ip4, ok4 = url::parse_ip_addr("10.20.30.40");
+        let ip6_z, ok6z = url::parse_ip_addr("0:0:0:0:0:0:0:1");
+        let ip6_m, ok6m = url::parse_ip_addr("::ffff:192.0.2.128");
         var ip_str: u8[..64] = [];
         sub.assert_true(ok4 && ok6z && ok6m);
-        sub.assert_true(core::format_ip_addr(ip4, ip_str) && ip_str[..] == "10.20.30.40");
-        sub.assert_true(core::format_ip_addr(ip6_z, ip_str) && ip_str[..] == "::1");
-        sub.assert_true(core::format_ip_addr(ip6_m, ip_str));
+        sub.assert_true(url::format_ip_addr(ip4, ip_str) && ip_str[..] == "10.20.30.40");
+        sub.assert_true(url::format_ip_addr(ip6_z, ip_str) && ip_str[..] == "::1");
+        sub.assert_true(url::format_ip_addr(ip6_m, ip_str));
         var tiny_ip: u8[..2] = [];
-        sub.assert_false(core::format_ip_addr(ip4, tiny_ip));
-        sub.assert_false(core::format_ip_addr(ip6_z, tiny_ip));
-        let ip_unk = core::IpAddr {};
-        sub.assert_false(core::format_ip_addr(ip_unk, ip_str));
-        let c6, okc6 = core::parse_cidr("2001:db8:1:2::/64");
-        let ip6_in, _ = core::parse_ip_addr("2001:db8:1:2::99");
-        let ip6_out, _ = core::parse_ip_addr("2001:db8:1:3::1");
-        sub.assert_true(okc6 && core::cidr_contains_ip(c6, ip6_in) && !core::cidr_contains_ip(c6, ip6_out));
-        sub.assert_false(core::cidr_contains_ip(c6, ip4));
+        sub.assert_false(url::format_ip_addr(ip4, tiny_ip));
+        sub.assert_false(url::format_ip_addr(ip6_z, tiny_ip));
+        let ip_unk = url::IpAddr {};
+        sub.assert_false(url::format_ip_addr(ip_unk, ip_str));
+        let c6, okc6 = url::parse_cidr("2001:db8:1:2::/64");
+        let ip6_in, _ = url::parse_ip_addr("2001:db8:1:2::99");
+        let ip6_out, _ = url::parse_ip_addr("2001:db8:1:3::1");
+        sub.assert_true(okc6 && url::cidr_contains_ip(c6, ip6_in) && !url::cidr_contains_ip(c6, ip6_out));
+        sub.assert_false(url::cidr_contains_ip(c6, ip4));
 
         // Query encoders/decoders
         var qe: u8[..128] = [];
-        sub.assert_true(core::append_query_component("a&b=c +%", qe));
+        sub.assert_true(url::append_query_component("a&b=c +%", qe));
         sub.assert_bytes_eq(qe[..], "a%26b%3Dc%20%2B%25");
         var qe_tiny: u8[..2] = [];
-        sub.assert_false(core::append_query_component("a&b", qe_tiny));
+        sub.assert_false(url::append_query_component("a&b", qe_tiny));
         var fq: u8[..1024] = [];
-        sub.assert_true(core::append_form_urlencoded("hello world!", fq));
+        sub.assert_true(url::append_form_urlencoded("hello world!", fq));
         sub.assert_bytes_eq(fq[..], "hello+world%21");
         var fq_val: u8[..64] = [];
         let qs_dec = "k=hello%20world%21&flag&a%20b=ok";
-        sub.assert_true(core::get_query_param_fast(qs_dec, "k", fq_val) == core::QueryParamMatch.Value, "q_dec_k");
+        sub.assert_true(url::get_query_param(qs_dec, "k", fq_val) == url::QueryParamMatch.Value, "q_dec_k");
         sub.assert_bytes_eq(fq_val[..], "hello world!");
-        sub.assert_true(core::get_query_param_fast(qs_dec, "flag", fq_val) == core::QueryParamMatch.Valueless && fq_val.len == 0);
-        sub.assert_true(core::has_query_param_fast("&&a=1&b&c=x%20y&&", "b"));
-        sub.assert_true(core::get_query_param_fast("&&a=1&b&c=x%20y&&", "c", fq_val) == core::QueryParamMatch.Value && fq_val[..] == "x y");
+        sub.assert_true(url::get_query_param(qs_dec, "flag", fq_val) == url::QueryParamMatch.Valueless && fq_val.len == 0);
+        sub.assert_true(url::has_query_param("&&a=1&b&c=x%20y&&", "b"));
+        sub.assert_true(url::get_query_param("&&a=1&b&c=x%20y&&", "c", fq_val) == url::QueryParamMatch.Value && fq_val[..] == "x y");
     };
 }
 

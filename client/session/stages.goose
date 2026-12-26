@@ -15,6 +15,7 @@
 namespace wing_client;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.request;
@@ -36,7 +37,7 @@ namespace wire = wing_wire;
 
 // Context passed to user-injected client stages (`on_stage`).
 struct StageCtx {
-    current_url:    core::Url          = core::Url { .. },
+    current_url:    url::Url           = url::Url { .. },
     current_method: u8[..16]           = [],
     headers:        http::HeaderMap    = http::HeaderMap { .. },
     pipeline:       wire::WirePipeline = wire::default_client_pipeline(),

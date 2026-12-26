@@ -16,6 +16,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .tunnel_internal;
@@ -63,7 +64,7 @@ fn check_expect_continue_deadline(reader: HeaderReader&, now_mono_ns: i64) -> Sl
     guard reader.awaiting_expect_continue && reader.config.expect_continue_timeout_ns > 0 else {
         return SlowlorisViolation.None;
     }
-    let wait_ns = core::ct_max_i64(0, core::sub_sat_i64(now_mono_ns, reader.expect_continue_sent_ns));
+    let wait_ns = goose_core::ct_max_i64(0, goose_core::sub_sat_i64(now_mono_ns, reader.expect_continue_sent_ns));
     if wait_ns >= reader.config.expect_continue_timeout_ns {
         reader.poison_connection = true;
         return SlowlorisViolation.ExpectContinueTimeoutExpired;
@@ -88,7 +89,7 @@ fn feed_header_bytes(
     if reader.poison_connection { return SlowlorisViolation.MaxHeaderBytesExceeded; }
     if reader.headers_complete { return SlowlorisViolation.None; }
 
-    let elapsed_ns = core::ct_max_i64(0, core::sub_sat_i64(now_mono_ns, reader.header_read_start_ns));
+    let elapsed_ns = goose_core::ct_max_i64(0, goose_core::sub_sat_i64(now_mono_ns, reader.header_read_start_ns));
 
     let v_deadline = net_internal::check_slowloris_deadlines(reader, elapsed_ns);
     if v_deadline != SlowlorisViolation.None {
@@ -103,7 +104,7 @@ fn feed_header_bytes(
         reader.awaiting_expect_continue = false;
     }
 
-    reader.cumulative_header_bytes = core::add_sat_i64(reader.cumulative_header_bytes, chunk.len);
+    reader.cumulative_header_bytes = goose_core::add_sat_i64(reader.cumulative_header_bytes, chunk.len);
 
     // Barrier 3: Hard memory ceiling on header block
     if reader.cumulative_header_bytes > reader.config.max_response_header_bytes {
@@ -113,8 +114,8 @@ fn feed_header_bytes(
 
     // Barrier 4: Byte-Drip Gate (minimum ingress rate check on windows >= 1s)
     if elapsed_ns >= 1000000000 && reader.config.min_header_ingress_rate_bps > 0 {
-        let lhs = core::mul_sat_u64(core::ct_max_i64(0, reader.cumulative_header_bytes) as u64, 1000000000);
-        let rhs = core::mul_sat_u64(reader.config.min_header_ingress_rate_bps as u64, elapsed_ns as u64);
+        let lhs = goose_core::mul_sat_u64(goose_core::ct_max_i64(0, reader.cumulative_header_bytes) as u64, 1000000000);
+        let rhs = goose_core::mul_sat_u64(reader.config.min_header_ingress_rate_bps as u64, elapsed_ns as u64);
         if lhs < rhs {
             reader.poison_connection = true;
             return SlowlorisViolation.MinIngressRateViolated;
@@ -124,7 +125,7 @@ fn feed_header_bytes(
     // Count header lines and enforce ceiling
     let newlines = chunk.count_byte('\n');
     if newlines > 0 {
-        let next_lines = core::add_sat_i64(reader.header_lines_count, newlines);
+        let next_lines = goose_core::add_sat_i64(reader.header_lines_count, newlines);
         reader.header_lines_count = min(next_lines, 0x7FFFFFFF) as i32;
         if next_lines > reader.config.max_header_count {
             reader.poison_connection = true;

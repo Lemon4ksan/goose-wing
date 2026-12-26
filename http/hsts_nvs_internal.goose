@@ -14,6 +14,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.headers.lexical;
 import http.headers;
@@ -51,7 +53,7 @@ fn parse_hsts_digits(s: const u8[:]) -> i64, bool {
     guard s.len > 0 else { return 0, false; }
     var acc: i64 = 0;
     for b in s {
-        guard core::is_ascii_digit(b) else { return 0, false; }
+        guard goose_core::is_ascii_digit(b) else { return 0, false; }
         acc = accumulate_hsts_digit(acc, b - '0');
     }
     return acc, true;
@@ -82,7 +84,7 @@ fn parse_hsts_max_age(val: const u8[:]) -> i64, bool {
         } else {
             i += 1;
         }
-        guard core::is_ascii_digit(ch) else { return 0, false; }
+        guard goose_core::is_ascii_digit(ch) else { return 0, false; }
         acc = accumulate_hsts_digit(acc, ch - '0');
         digit_count += 1;
     }
@@ -124,7 +126,7 @@ fn apply_hsts_directive(d: http::HstsDirective&, seen_ext: u8[..64][..16]&, trim
     }
     guard key.len > 0 else { return false; }
     for b in key {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     // RFC 6797 Section 6.1: Strict-Transport-Security HTTP Response Header Field - Validate token or quoted-string extension value.
     if has_val {
@@ -167,13 +169,13 @@ fn is_static_preloaded_host(hostname: const u8[:]) -> bool, bool {
 // Checks if host is a subdomain of parent (e.g. "api.example.com" of "example.com")
 fn is_subdomain_of(sub: const u8[:], parent: const u8[:]) -> bool {
     let prefix, ok = sub.strip_suffix_fold(parent);
-    return ok && prefix.len > 1 && core::ends_with(prefix, ".");
+    return ok && prefix.len > 1 && goose_core::ends_with(prefix, ".");
 }
 
 inline fn hsts_hash_host_lower(hostname: const u8[:]) -> u32 {
     var h: u32 = core::FNV1A_32_OFFSET;
     for i in hostname.len {
-        h ^= core::to_lower_ascii_byte(hostname[i]);
+        h ^= goose_core::ascii_to_lower(hostname[i]);
         h *= core::FNV1A_32_PRIME;
     }
     return h;
@@ -304,14 +306,14 @@ fn store_hsts_entry(
 }
 
 inline fn is_valid_hsts_hostname(name: const u8[:]) -> bool {
-    guard name.len > 0 && name.len <= 256 && !core::is_ip_address_literal(name) else {
+    guard name.len > 0 && name.len <= 256 && !url::is_ip_address_literal(name) else {
         return false;
     }
     let last = name.len - 1;
     guard last >= 0 && last < name.len else { return false; }
     guard name[0] != '-' && name[0] != '.' && name[last] != '-' else { return false; }
     for b in name {
-        guard core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_' else {
+        guard goose_core::is_ascii_alphanumeric(b) || b == '.' || b == '-' || b == '_' else {
             return false;
         }
     }
@@ -351,7 +353,7 @@ fn parse_hsts_cache_line(
     let trimmed = line.trim_bytes(" \t\r\n");
     guard trimmed.len > 0 && trimmed[0] != '#' else { return entry, false; }
 
-    var tok = core::make_byte_tokenizer(trimmed, '\t');
+    var tok = goose_core::make_byte_tokenizer(trimmed, '\t');
     let host_part, ok_h = tok.token_next();
     let exp_part, ok_e = tok.token_next();
     let sub_part, ok_s = tok.token_next();
@@ -698,7 +700,7 @@ fn parse_and_filter_query_params(
     var committed = false;
     defer if !committed { params.clear(); };
     let trimmed, _ = raw_query.strip_prefix("?");
-    var tok = core::make_byte_tokenizer(trimmed, '&');
+    var tok = goose_core::make_byte_tokenizer(trimmed, '&');
 
     loop {
         let pair, ok = tok.token_next();

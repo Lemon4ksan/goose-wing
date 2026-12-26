@@ -6,6 +6,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 
@@ -91,7 +92,7 @@ fn get_u24(c: ByteCursor&, out: u32&) -> bool {
 //   returns: val = 0x000102, ok = true, c.buf = [0xFF]
 fn read_u24(c: ByteCursor&) -> u32, bool {
     guard c.buf.len >= 3 else { return 0, false; }
-    let val = read_be_u24(c.buf, 0);
+    let val = goose_core::read_be_u24(c.buf, 0);
     c.buf = c.buf[3..];
     return val, true;
 }

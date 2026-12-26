@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace h2_internal = wing_h2_internal;
@@ -1520,7 +1522,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
             let f_hdr, _ = http2::parse_frame_header(out_wire2[off..off + 9]);
             if f_hdr.frame_type == rfc::H2_FRAME_RST_STREAM && f_hdr.stream_id == 1 {
                 found_rst = true;
-                let err_code = core::read_be_u32(out_wire2, off + 9);
+                let err_code = goose_core::read_be_u32(out_wire2, off + 9);
                 sub.assert_eq(err_code, rfc::H2_ERR_STREAM_CLOSED, "RST_STREAM error code is STREAM_CLOSED");
                 break;
             }
@@ -1573,7 +1575,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         sub.assert_gt(out_wire.len, 33, "GOAWAY emitted");
         let g_hdr, _ = http2::parse_frame_header(out_wire[33..42]);
         sub.assert_eq(g_hdr.frame_type, rfc::H2_FRAME_GOAWAY, "Frame is GOAWAY");
-        let err_code = core::read_be_u32(out_wire, 46);
+        let err_code = goose_core::read_be_u32(out_wire, 46);
         sub.assert_eq(err_code, rfc::H2_ERR_PROTOCOL_ERROR, "GOAWAY code is PROTOCOL_ERROR");
     };
 
@@ -1603,7 +1605,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         sub.assert_gt(out_wire.len, 33, "GOAWAY emitted");
         let g_hdr, _ = http2::parse_frame_header(out_wire[33..42]);
         sub.assert_eq(g_hdr.frame_type, rfc::H2_FRAME_GOAWAY, "Frame is GOAWAY");
-        let err_code = core::read_be_u32(out_wire, 46);
+        let err_code = goose_core::read_be_u32(out_wire, 46);
         sub.assert_eq(err_code, rfc::H2_ERR_PROTOCOL_ERROR, "GOAWAY code is PROTOCOL_ERROR");
     };
 
@@ -1633,7 +1635,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         sub.assert_gt(out_wire.len, 33, "GOAWAY emitted");
         let g_hdr, _ = http2::parse_frame_header(out_wire[33..42]);
         sub.assert_eq(g_hdr.frame_type, rfc::H2_FRAME_GOAWAY, "Frame is GOAWAY");
-        let err_code = core::read_be_u32(out_wire, 46);
+        let err_code = goose_core::read_be_u32(out_wire, 46);
         sub.assert_eq(err_code, rfc::H2_ERR_PROTOCOL_ERROR, "GOAWAY code is PROTOCOL_ERROR");
     };
 
@@ -1670,7 +1672,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         sub.assert_gt(out_wire2.len, 0, "GOAWAY emitted");
         let g_hdr, _ = http2::parse_frame_header(out_wire2[0..9]);
         sub.assert_eq(g_hdr.frame_type, rfc::H2_FRAME_GOAWAY, "Frame is GOAWAY");
-        let err_code = core::read_be_u32(out_wire2, 13);
+        let err_code = goose_core::read_be_u32(out_wire2, 13);
         sub.assert_eq(err_code, rfc::H2_ERR_PROTOCOL_ERROR, "GOAWAY code is PROTOCOL_ERROR");
     };
 
@@ -1706,7 +1708,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         while off + 9 <= out_wire.len {
             let f_hdr, _ = http2::parse_frame_header(out_wire[off..off + 9]);
             if f_hdr.frame_type == rfc::H2_FRAME_GOAWAY {
-                let err_code = core::read_be_u32(out_wire, off + 13);
+                let err_code = goose_core::read_be_u32(out_wire, off + 13);
                 if err_code == rfc::H2_ERR_ENHANCE_YOUR_CALM {
                     found_calm = true;
                     break;
@@ -1742,7 +1744,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         sub.assert_gt(out_wire.len, 33, "GOAWAY emitted");
         let g_hdr, _ = http2::parse_frame_header(out_wire[33..42]);
         sub.assert_eq(g_hdr.frame_type, rfc::H2_FRAME_GOAWAY, "Frame is GOAWAY");
-        let err_code = core::read_be_u32(out_wire, 46);
+        let err_code = goose_core::read_be_u32(out_wire, 46);
         sub.assert_eq(err_code, rfc::H2_ERR_COMPRESSION_ERROR, "GOAWAY code is COMPRESSION_ERROR");
     };
 
@@ -1770,7 +1772,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         sub.assert_gt(out_wire.len, 33, "GOAWAY emitted");
         let g_hdr, _ = http2::parse_frame_header(out_wire[33..42]);
         sub.assert_eq(g_hdr.frame_type, rfc::H2_FRAME_GOAWAY, "Frame is GOAWAY");
-        let err_code = core::read_be_u32(out_wire, 46);
+        let err_code = goose_core::read_be_u32(out_wire, 46);
         sub.assert_eq(err_code, rfc::H2_ERR_COMPRESSION_ERROR, "GOAWAY code is COMPRESSION_ERROR");
     };
 
@@ -1795,7 +1797,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         var out_wireA: u8[>..] = [];
         let _, okA = server_internal::handle_h2_server_ingress(sess, pipeline, timer, "127.0.0.1", wireA[..], 1000, out_wireA);
         sub.assert_false(okA, "PRIORITY_UPDATE identifying stream 0 rejected");
-        let err_codeA = core::read_be_u32(out_wireA, 46);
+        let err_codeA = goose_core::read_be_u32(out_wireA, 46);
         sub.assert_eq(err_codeA, rfc::H2_ERR_PROTOCOL_ERROR, "GOAWAY code is PROTOCOL_ERROR");
 
         // Sub-test B: Prioritized Stream ID 2 (server-initiated / even) must be rejected with PROTOCOL_ERROR
@@ -1815,7 +1817,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         var out_wireB: u8[>..] = [];
         let _, okB = server_internal::handle_h2_server_ingress(sessB, pipeline, timer, "127.0.0.1", wireB[..], 1000, out_wireB);
         sub.assert_false(okB, "PRIORITY_UPDATE identifying server-initiated stream rejected");
-        let err_codeB = core::read_be_u32(out_wireB, 46);
+        let err_codeB = goose_core::read_be_u32(out_wireB, 46);
         sub.assert_eq(err_codeB, rfc::H2_ERR_PROTOCOL_ERROR, "GOAWAY code is PROTOCOL_ERROR");
 
         // Sub-test C: Valid PRIORITY_UPDATE for stream 1 applies priority update
@@ -1939,7 +1941,7 @@ fn test_h2_protocol_invariants(t: lit::T&) {
         sub.assert_gt(out_wire.len, 33, "GOAWAY emitted");
         let g_hdr, _ = http2::parse_frame_header(out_wire[33..42]);
         sub.assert_eq(g_hdr.frame_type, rfc::H2_FRAME_GOAWAY, "Frame is GOAWAY");
-        let err_code = core::read_be_u32(out_wire, 46);
+        let err_code = goose_core::read_be_u32(out_wire, 46);
         sub.assert_eq(err_code, rfc::H2_ERR_FLOW_CONTROL_ERROR, "GOAWAY code is FLOW_CONTROL_ERROR");
     };
 }
@@ -3131,7 +3133,7 @@ fn test_nghttp2_and_h2_vendor_conformance(t: lit::T&) {
         sub.assert_eq(r_err, rfc::H2_ERR_NO_ERROR, "RST_STREAM header parsed");
         sub.assert_eq(r_hdr.frame_type, rfc::H2_FRAME_RST_STREAM, "frame type is RST_STREAM");
         sub.assert_eq(r_hdr.stream_id, 1000000007, "stream_id 1000000007 preserved");
-        let code = core::read_be_u32(wire_rst[..], 9);
+        let code = goose_core::read_be_u32(wire_rst[..], 9);
         sub.assert_eq(code, 1000000009, "unknown 32-bit error code 1000000009 preserved verbatim");
 
         // HEADERS frame with both FLAG_PADDED (0x08) and FLAG_PRIORITY (0x20)
@@ -3388,7 +3390,7 @@ fn test_nghttp2_session_and_http_semantics(t: lit::T&) {
         sub.assert_gt(out_cl.len, 33, "RST_STREAM emitted after server settings");
         let rst_f, _ = http2::parse_frame_header(out_cl[33..42]);
         sub.assert_eq(rst_f.frame_type, rfc::H2_FRAME_RST_STREAM, "emitted RST_STREAM for content-length mismatch");
-        sub.assert_eq(core::read_be_u32(out_cl[..], 42), rfc::H2_ERR_PROTOCOL_ERROR, "RST_STREAM code is PROTOCOL_ERROR");
+        sub.assert_eq(goose_core::read_be_u32(out_cl[..], 42), rfc::H2_ERR_PROTOCOL_ERROR, "RST_STREAM code is PROTOCOL_ERROR");
     };
 }
 

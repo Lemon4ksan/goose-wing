@@ -18,6 +18,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import rfc.tls;
@@ -556,7 +557,7 @@ inline fn strike_reg_hash_bits(hash_key: const u8[32]&, data: const u8[:]) -> u3
     let mac = core::hmac_sha256(hash_key[..], data);
     var bits: u32[4] = [0; 4];
     for i in 4 {
-        let idx: u32 = core::read_be_u16(mac[..], i * 2);
+        let idx: u32 = goose_core::read_be_u16(mac[..], i * 2);
         bits[i] = idx & 65535;
     }
     return bits;

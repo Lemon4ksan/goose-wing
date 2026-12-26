@@ -16,6 +16,7 @@
 
 import std;
 import wing_spar from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 

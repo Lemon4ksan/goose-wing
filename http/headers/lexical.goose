@@ -14,6 +14,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers.wire_internal;
@@ -51,7 +52,7 @@ checkfree inline fn is_field_name_byte_fast_lowercased(b: u8&) -> bool {
         b |= 32;
         return true;
     }
-    return core::is_tchar(b);
+    return goose_core::is_tchar(b);
 }
 
 const HDR_PRESENCE_HOST:              u32 = 0x0002;
@@ -302,8 +303,8 @@ checkfree fn is_valid_header_value(val: const u8[:]) -> bool {
     let n = val.len;
     var i: i64 = 0;
     while i >= 0 && i <= n - 8 {
-        let w = core::read_le_u64(val, i);
-        if core::swar_has_ctl_or_del(w) { break; }
+        let w = goose_core::read_le_u64(val, i);
+        if goose_core::swar_has_ctl_or_del(w) { break; }
         i += 8;
     }
     while i >= 0 && i < n {
@@ -322,8 +323,8 @@ checkfree inline fn scan_hdr_val_and_comma(val: const u8[:], has_comma: bool&) -
     let n = val.len;
     var i: i64 = 0;
     while i >= 0 && i <= n - 8 {
-        let w = core::read_le_u64(val, i);
-        if core::swar_has_ctl_or_del(w) { break; }
+        let w = goose_core::read_le_u64(val, i);
+        if goose_core::swar_has_ctl_or_del(w) { break; }
         let xc = w ^ 0x2C2C2C2C2C2C2C2C;
         if ((xc - 0x0101010101010101) & (~xc) & 0x8080808080808080) != 0 {
             has_comma = true;
@@ -551,8 +552,8 @@ checkfree fn scan_header_field_value_swar(src: const u8[:]) -> i64, i64, bool {
     let n = src.len;
     var i: i64 = 0;
     while i >= 0 && i <= n && i + 8 <= n {
-        let w = core::read_le_u64(src, i);
-        if core::swar_has_ctl_or_del(w) {
+        let w = goose_core::read_le_u64(src, i);
+        if goose_core::swar_has_ctl_or_del(w) {
             break;
         }
         i += 8;

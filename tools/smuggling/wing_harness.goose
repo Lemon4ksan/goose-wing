@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -22,8 +24,8 @@ fn decode_hex_payload(hex_str: const u8[:], out: u8[>..]&) -> bool {
     guard (hex_str.len & 1) == 0 else { return false; }
     var i: i64 = 0;
     while i < hex_str.len {
-        let next_i = core::add_sat_i64(i, 2);
-        let b, ok = core::parse_u8_hex(hex_str[i..next_i]);
+        let next_i = goose_core::add_sat_i64(i, 2);
+        let b, ok = goose_core::parse_u8_hex(hex_str[i..next_i]);
         guard ok else {
             out.clear();
             return false;
@@ -43,7 +45,7 @@ fn format_body_preview_hex(data: const u8[:], out: u8[..260]&) {
     }
     let take = min(data.len, 128);
     for i in take {
-        core::format_u64_hex_fixed(data[i], 2, out, false);
+        goose_core::format_u64_hex_fixed(data[i], 2, out, false);
     }
 }
 
@@ -55,7 +57,7 @@ fn format_body_preview_hex(data: const u8[:], out: u8[..260]&) {
 //   returns: 400
 fn extract_http_status_code(wire: const u8[:]) -> u16 {
     guard wire.len >= 12 && wire[..7] == "HTTP/1." else { return 0; }
-    let code_u, ok = core::parse_u64_dec(wire[9..12]);
+    let code_u, ok = goose_core::parse_u64_dec(wire[9..12]);
     guard ok && code_u >= 100 && code_u <= 599 else { return 0; }
     return code_u as u16;
 }
@@ -93,9 +95,9 @@ fn process_vector_batch(srv: server::HttpServer&, batch_raw: const u8[:]) {
     var body_hex: u8[..260]  = [];
     var req = http::new_request("GET", "");
 
-    var tok = core::make_byte_tokenizer(batch_raw, '\n');
+    var tok = goose_core::make_byte_tokenizer(batch_raw, '\n');
     loop {
-        let raw_line, has_more = core::token_next(tok);
+        let raw_line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');
         guard line.len > 0 else { continue; }

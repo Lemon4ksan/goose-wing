@@ -17,6 +17,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import cookie.policy;
@@ -47,23 +49,23 @@ namespace security = wing_security;
 
 inline fn is_same_origin_session_hop(
     ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
 ) -> bool {
     guard !ctx.tainted_origin else { return false; }
     if ctx.url_chain.len <= 1 {
         return true;
     }
-    let initial_origin = core::origin_from_url(ctx.url_chain[0]);
+    let initial_origin = url::origin(ctx.url_chain[0]);
     for i in 1..ctx.url_chain.len {
         guard i >= 0 && i < ctx.url_chain.len else { break; }
-        guard core::is_same_origin(initial_origin, core::origin_from_url(ctx.url_chain[i])) else {
+        guard url::is_same_origin(initial_origin, url::origin(ctx.url_chain[i])) else {
             return false;
         }
     }
-    return core::is_same_origin(initial_origin, core::origin_from_url(current_url));
+    return url::is_same_origin(initial_origin, url::origin(current_url));
 }
 
-inline fn is_secure_dpop_hop_url(url_val: const core::Url&) -> bool {
+inline fn is_secure_dpop_hop_url(url_val: const url::Url&) -> bool {
     if url_val.is_secure_scheme() {
         return true;
     }
@@ -75,7 +77,7 @@ inline fn is_secure_dpop_hop_url(url_val: const core::Url&) -> bool {
 fn resolve_dpop_token_for_hop(
     session:       const client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     existing_auth: const u8[:],
     out_token:     u8[..4096]&,
 ) -> bool {
@@ -101,7 +103,7 @@ fn resolve_dpop_token_for_hop(
 inline fn apply_client_early_data_and_dpop_headers(
     session:     const client::Client&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     now_sec:     i64,
 ) {
     if session.enable_early_data && !ctx.auth_retried && !ctx.early_data_disabled &&
@@ -142,7 +144,7 @@ inline fn apply_client_early_data_and_dpop_headers(
 fn apply_client_request_signature(
     session:     const client::Client&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
 ) {
     guard !session.has_invalid_sig_config && session.sig_private_key.len == 32 else { return; }
     guard is_same_origin_session_hop(ctx, current_url) else {
@@ -186,7 +188,7 @@ inline fn generate_digest_cnonce_hex(out: u8[..32]&) -> bool {
     };
     guard got_cn else { return false; }
     for b in raw_cn {
-        core::format_u8_hex(b, out, false);
+        goose_core::format_u8_hex(b, out, false);
     }
     return true;
 }
@@ -206,7 +208,7 @@ inline fn is_allowed_digest_challenge(
 fn compute_401_digest_header<B>(
     session:     client::Client&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     www_auth:    const u8[:],
     out:         B&,
 ) -> bool {
@@ -253,7 +255,7 @@ fn compute_401_digest_header<B>(
         session.creds.nonce_counter, eff_cnonce, ctx.body[..], out,
     );
     guard ok_d else { return false; }
-    session.creds.nonce_counter = min(core::add_sat_u64(session.creds.nonce_counter, 1), 0xFFFFFFFF) as u32;
+    session.creds.nonce_counter = min(goose_core::add_sat_u64(session.creds.nonce_counter, 1), 0xFFFFFFFF) as u32;
     return true;
 }
 
@@ -276,19 +278,19 @@ fn compute_401_basic_header<B>(session: const client::Client&, out: B&) -> bool 
     return out.try_append("Basic ") && out.try_append(b64_user_pass[..]);
 }
 
-fn privacypass_origin_info_matches(current_url: const core::Url&, origin_info: const u8[:]) -> bool {
+fn privacypass_origin_info_matches(current_url: const url::Url&, origin_info: const u8[:]) -> bool {
     if origin_info.len == 0 { return true; }
     let req_host = current_url.hostname();
     let req_port = current_url.effective_port();
-    var tok = core::make_byte_tokenizer(origin_info, ',');
+    var tok = goose_core::make_byte_tokenizer(origin_info, ',');
     loop {
-        let raw_item, ok = core::token_next(tok);
+        let raw_item, ok = goose_core::token_next(tok);
         guard ok else { break; }
         let item = raw_item.trim_lws();
         guard item.len > 0 else { continue; }
         var probe: u8[..272] = "https://";
         guard probe.try_append(item) else { continue; }
-        let p, _ = core::parse_url(probe[..]);
+        let p, _ = url::parse(probe[..]);
         if p.valid && p.hostname().eq_ascii_fold(req_host) &&
             (p.port < 0 || p.effective_port() == req_port) {
             return true;
@@ -325,7 +327,7 @@ fn redeem_matching_private_token<B>(
 fn compute_401_auth_header<B>(
     session:     client::Client&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     www_auth:    const u8[:],
     out:         B&,
 ) -> bool {
@@ -365,7 +367,7 @@ fn compute_401_auth_header<B>(
 fn try_find_scheme_auth_header<B>(
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     resp:          const http::Response&,
     arena:         const http::OverflowArena&,
     scheme_prefix: const u8[:],
@@ -403,7 +405,7 @@ fn has_www_auth_scheme_spill(
 fn find_auth_header_from_response<B>(
     session:     client::Client&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     resp:        const http::Response&,
     arena:       const http::OverflowArena&,
     out:         B&,
@@ -435,7 +437,7 @@ fn find_auth_header_from_response<B>(
 fn prepare_auth_retry_hop(
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     safe_method:   bool,
     resp:          const http::Response&,
@@ -455,7 +457,7 @@ fn prepare_auth_retry_hop(
 fn try_handle_early_data_or_dpop_challenge(
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     samesite_eval: const cookie::SameSiteCookieContext&,
     safe_method:   bool,
     resp:          const http::Response&,
@@ -584,7 +586,7 @@ fn record_client_har_telemetry(
     let eff_start_us = if start_us > 0 {
         start_us
     } else {
-        core::sub_sat_i64(client::effective_clock_us(session), max(0, total_dur_us))
+        goose_core::sub_sat_i64(client::effective_clock_us(session), max(0, total_dur_us))
     };
     var entry = client::HarEntry {
         status:         status_u16,

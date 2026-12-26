@@ -22,6 +22,7 @@
 namespace wing_realtime;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.ws;
 import net.tcp;
@@ -324,7 +325,7 @@ fn flush_backpressure(tree: TopicTree&) -> i64 {
         if tree.backpressure_slots[i].in_use && tree.backpressure_slots[i].sock_fd > 0 {
             let flushed = flush_subscriber(tree, tree.backpressure_slots[i].sock_fd);
             if flushed > 0 {
-                total = if total <= core::I64_MAX - flushed { total + flushed } else { core::I64_MAX };
+                total = if total <= goose_core::I64_MAX - flushed { total + flushed } else { goose_core::I64_MAX };
             }
         }
     }

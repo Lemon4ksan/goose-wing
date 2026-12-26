@@ -20,6 +20,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import .internal;
@@ -49,7 +50,7 @@ fn new_pacer(initial_rate_bps: u64 = 10000000) -> Pacer {
 fn can_send(pacer: Pacer&, now_us: u64, packet_bytes: u64) -> u64, bool {
     let rate = max(pacer.pacing_rate_bps, 64000);
     pacer.pacing_rate_bps = rate;
-    let dur_u64 = min(core::mul_sat_u64(packet_bytes, 8000000) / rate, 1000000000);
+    let dur_u64 = min(goose_core::mul_sat_u64(packet_bytes, 8000000) / rate, 1000000000);
     let dur_us = dur_u64 as i64;
     if pacer.last_pacing_time_us == 0 {
         pacer.last_pacing_time_us = now_us;
@@ -62,10 +63,10 @@ fn can_send(pacer: Pacer&, now_us: u64, packet_bytes: u64) -> u64, bool {
         elapsed = min(now_us - pacer.last_pacing_time_us, 1000000000) as i64;
         pacer.last_pacing_time_us = now_us;
     }
-    pacer.bucket_balance_us = min(core::add_sat_i64(pacer.bucket_balance_us, elapsed), pacer.burst_allowance_us);
+    pacer.bucket_balance_us = min(goose_core::add_sat_i64(pacer.bucket_balance_us, elapsed), pacer.burst_allowance_us);
 
     if pacer.bucket_balance_us >= 0 {
-        pacer.bucket_balance_us = core::sub_sat_i64(pacer.bucket_balance_us, dur_us);
+        pacer.bucket_balance_us = goose_core::sub_sat_i64(pacer.bucket_balance_us, dur_us);
         return 0, true;
     }
 
@@ -122,7 +123,7 @@ struct BbrState {
 fn bbr_bdp(bw_bps: u64, min_rtt_us: u64) -> u64 {
     guard min_rtt_us > 0 && min_rtt_us != 0xFFFFFFFFFFFFFFFF else { return 10 * 1200; }
     let bytes_per_sec = bw_bps >> 3;
-    return core::mul_sat_u64(bytes_per_sec, min_rtt_us) / 1000000;
+    return goose_core::mul_sat_u64(bytes_per_sec, min_rtt_us) / 1000000;
 }
 
 // Updates min_rtt tracking and triggers 5-second ProbeRTT transition.
@@ -144,7 +145,7 @@ fn check_probe_rtt(bbr: BbrState&, now_us: u64, rtt_sample_us: u64) {
     // 5-second ProbeRTT filter expiration check
     if bbr.min_rtt_stamp_us != 0 && now_us >= bbr.min_rtt_stamp_us && (now_us - bbr.min_rtt_stamp_us) >= 5000000 {
         bbr.mode = BbrMode.ProbeRtt;
-        bbr.probe_rtt_done_stamp_us = core::add_sat_u64(now_us, 200000); // Hold ProbeRTT for 200 ms
+        bbr.probe_rtt_done_stamp_us = goose_core::add_sat_u64(now_us, 200000); // Hold ProbeRTT for 200 ms
         let bdp = bbr_bdp(bbr.bw_hi_bps, bbr.min_rtt_us);
         let probe_target = (bdp * 50) / 100; // 0.5 BDP floor
         bbr.cwnd_bytes = max(probe_target, BBR_MIN_CWND_BYTES);
@@ -162,17 +163,17 @@ fn update_pacing_and_cwnd(bbr: BbrState&, acked_bytes: u64 = 0xFFFFFFFFFFFFFFFF)
     };
     let gain_denom: u64 = if bbr.mode == BbrMode.Drain { 2885 } else { 1000 };
 
-    let pacing_bps = core::mul_sat_u64(eff_bw, gain_num) / gain_denom;
+    let pacing_bps = goose_core::mul_sat_u64(eff_bw, gain_num) / gain_denom;
     quic_internal::pacer_set_rate(bbr.pacer, pacing_bps);
 
     if bbr.mode != BbrMode.ProbeRtt {
         let bdp = bbr_bdp(eff_bw, bbr.min_rtt_us);
-        let target_cwnd = core::mul_sat_u64(bdp, 2); // 2 * BDP headroom
+        let target_cwnd = goose_core::mul_sat_u64(bdp, 2); // 2 * BDP headroom
         var cwnd = max(target_cwnd, BBR_MIN_CWND_BYTES);
         if bbr.inflight_hi_bytes > 0 && cwnd > bbr.inflight_hi_bytes {
             cwnd = max(bbr.inflight_hi_bytes, BBR_MIN_CWND_BYTES);
         }
-        let max_cwnd = core::add_sat_u64(bbr.cwnd_bytes, acked_bytes);
+        let max_cwnd = goose_core::add_sat_u64(bbr.cwnd_bytes, acked_bytes);
         if cwnd > max_cwnd {
             cwnd = max(max_cwnd, BBR_MIN_CWND_BYTES);
         }
@@ -192,7 +193,7 @@ fn on_congestion_signal(
     new_acked_packets: u64,
 ) {
     var has_loss_signal = false;
-    if core::mul_sat_u64(loss_bytes, 100) > core::mul_sat_u64(total_acked_bytes, 2) {
+    if goose_core::mul_sat_u64(loss_bytes, 100) > goose_core::mul_sat_u64(total_acked_bytes, 2) {
         has_loss_signal = true; // Loss rate exceeded 2% threshold (including zero-ACK loss)
     }
 
@@ -201,19 +202,19 @@ fn on_congestion_signal(
         has_ecn_signal = true;
         // DCTCP/L4S EWMA: alpha = (15 * alpha + (ce_packets * 1024 / acked)) / 16
         let ce_clamped = min(ecn_ce_count, new_acked_packets);
-        let frac = core::mul_sat_u64(ce_clamped, 1024) / new_acked_packets;
+        let frac = goose_core::mul_sat_u64(ce_clamped, 1024) / new_acked_packets;
         bbr.ecn_alpha_scaled = min((bbr.ecn_alpha_scaled * 15 + frac) / 16, 1024);
         let ecn_cut = (bbr.ecn_alpha_scaled / 2); // alpha / 2
         let mult = if ecn_cut < 1024 { 1024 - ecn_cut } else { 512 };
-        let new_cwnd = core::mul_sat_u64(bbr.cwnd_bytes, mult) / 1024;
+        let new_cwnd = goose_core::mul_sat_u64(bbr.cwnd_bytes, mult) / 1024;
         bbr.cwnd_bytes = max(new_cwnd, BBR_MIN_CWND_BYTES);
     }
 
     if has_loss_signal {
-        let scaled_hi = core::mul_sat_u64(bytes_in_flight, quic_internal::BBR_BETA_NUM)
+        let scaled_hi = goose_core::mul_sat_u64(bytes_in_flight, quic_internal::BBR_BETA_NUM)
             / quic_internal::BBR_BETA_DENOM;
         bbr.inflight_hi_bytes = max(scaled_hi, BBR_MIN_CWND_BYTES);
-        bbr.bw_lo_bps = core::mul_sat_u64(bbr.bw_hi_bps, quic_internal::BBR_BETA_NUM)
+        bbr.bw_lo_bps = goose_core::mul_sat_u64(bbr.bw_hi_bps, quic_internal::BBR_BETA_NUM)
             / quic_internal::BBR_BETA_DENOM;
         if bbr.mode == BbrMode.ProbeBwCruise || bbr.mode == BbrMode.ProbeBwUp {
             bbr.mode = BbrMode.ProbeBwDown;
@@ -224,7 +225,7 @@ fn on_congestion_signal(
 // Records a delivery-rate sample into the 10-round windowed max-BW filter.
 fn record_bw_sample(bbr: BbrState&, bw_bps: u64, advance_round: bool = false) {
     if advance_round {
-        bbr.round_count = core::add_sat_u64(bbr.round_count, 1);
+        bbr.round_count = goose_core::add_sat_u64(bbr.round_count, 1);
         bbr.bw_window_idx = (bbr.bw_window_idx + 1) % 10;
         let idx = bbr.bw_window_idx as i64;
         if idx >= 0 && idx < bbr.bw_window_samples.len {
@@ -251,13 +252,13 @@ fn check_startup_full_bandwidth(bbr: BbrState&, round_done: bool) {
     guard round_done && bbr.mode == BbrMode.Startup && !bbr.full_bw_reached && bbr.bw_hi_bps > 0 else {
         return;
     }
-    let target_bw = core::mul_sat_u64(bbr.full_bw_bps, 5) / 4;
+    let target_bw = goose_core::mul_sat_u64(bbr.full_bw_bps, 5) / 4;
     if bbr.bw_hi_bps >= target_bw && bbr.bw_hi_bps > 0 {
         bbr.full_bw_bps = bbr.bw_hi_bps;
         bbr.full_bw_count = 0;
         return;
     }
-    bbr.full_bw_count = core::add_sat_u32(bbr.full_bw_count, 1);
+    bbr.full_bw_count = goose_core::add_sat_u32(bbr.full_bw_count, 1);
     if bbr.full_bw_count >= 3 {
         bbr.full_bw_reached = true;
         bbr.mode = BbrMode.Drain;
@@ -274,7 +275,7 @@ fn step_bbr_on_ack(
     let eff_bw = if bbr.bw_hi_bps > 0 { bbr.bw_hi_bps } else { 10000000 };
     let bdp = bbr_bdp(eff_bw, bbr.min_rtt_us);
     if bbr.mode == BbrMode.ProbeBwUp && acked_bytes > 0 && bbr.inflight_hi_bytes < 0xFFFFFFFFFFFFFFFF {
-        bbr.inflight_hi_bytes = core::add_sat_u64(bbr.inflight_hi_bytes, acked_bytes);
+        bbr.inflight_hi_bytes = goose_core::add_sat_u64(bbr.inflight_hi_bytes, acked_bytes);
     }
     if bbr.mode == BbrMode.Startup {
         check_startup_full_bandwidth(bbr, round_done);
@@ -332,13 +333,13 @@ fn on_ack(
     mss_bytes:       u64 = 1200,
     acked_bytes:     u64 = 0xFFFFFFFFFFFFFFFF,
 ) -> u64 {
-    let cur_cwnd_bytes = core::mul_sat_u64(cubic.cwnd_segments, mss_bytes);
+    let cur_cwnd_bytes = goose_core::mul_sat_u64(cubic.cwnd_segments, mss_bytes);
     // App-limited check: pipe utilization < 75%
-    if bytes_in_flight < core::mul_sat_u64(cur_cwnd_bytes, 3) / 4 {
+    if bytes_in_flight < goose_core::mul_sat_u64(cur_cwnd_bytes, 3) / 4 {
         cubic.app_limited = true;
         if cubic.epoch_start_us != 0 && cubic.last_update_us != 0 && now_us > cubic.last_update_us {
             let elapsed_idle = now_us - cubic.last_update_us;
-            cubic.epoch_start_us = core::add_sat_u64(cubic.epoch_start_us, elapsed_idle); // Freeze growth epoch
+            cubic.epoch_start_us = goose_core::add_sat_u64(cubic.epoch_start_us, elapsed_idle); // Freeze growth epoch
         }
         cubic.last_update_us = max(cubic.last_update_us, now_us);
         return cur_cwnd_bytes;
@@ -356,40 +357,40 @@ fn on_ack(
         (4 * diff_ms * diff_ms * diff_ms) / 10000000000
     } else {
         let diff_sec = min(diff_ms / 1000, 1664000);
-        let d2 = core::mul_sat_u64(diff_sec, diff_sec);
-        core::mul_sat_u64(4, core::mul_sat_u64(d2, diff_sec)) / 10
+        let d2 = goose_core::mul_sat_u64(diff_sec, diff_sec);
+        goose_core::mul_sat_u64(4, goose_core::mul_sat_u64(d2, diff_sec)) / 10
     };
     let w_cubic = if t_ms < cubic.k_ms {
-        max(core::sub_sat_u64(cubic.w_max_segments, delta), 1)
+        max(goose_core::sub_sat_u64(cubic.w_max_segments, delta), 1)
     } else {
-        core::add_sat_u64(cubic.w_max_segments, delta)
+        goose_core::add_sat_u64(cubic.w_max_segments, delta)
     };
 
     // Reno-friendly region calculation: W_est(t) = W_max * 0.7 + (9/17) * (t / RTT)
     let rtt_ms = max(rtt_us / 1000, 1);
-    let reno_num = core::mul_sat_u64(9, t_ms);
-    let reno_den = max(core::mul_sat_u64(17, rtt_ms), 1);
+    let reno_num = goose_core::mul_sat_u64(9, t_ms);
+    let reno_den = max(goose_core::mul_sat_u64(17, rtt_ms), 1);
     let reno_inc = reno_num / reno_den;
-    let w_est = core::add_sat_u64(core::mul_sat_u64(cubic.w_max_segments, 7) / 10, reno_inc);
+    let w_est = goose_core::add_sat_u64(goose_core::mul_sat_u64(cubic.w_max_segments, 7) / 10, reno_inc);
 
     let target_segments = max(w_cubic, w_est);
     var next_segments = max(target_segments, 2);
     if next_segments > cubic.cwnd_segments && acked_bytes < 0xFFFFFFFFFFFFFFFF {
-        let total_credit = core::add_sat_u64(cubic.ack_credit_bytes, acked_bytes);
+        let total_credit = goose_core::add_sat_u64(cubic.ack_credit_bytes, acked_bytes);
         let safe_mss = max(mss_bytes, 1);
         let max_inc_segs = total_credit / safe_mss;
-        let max_segs = core::add_sat_u64(cubic.cwnd_segments, max_inc_segs);
+        let max_segs = goose_core::add_sat_u64(cubic.cwnd_segments, max_inc_segs);
         if next_segments > max_segs {
             next_segments = max_segs;
         }
-        let used_segs = core::sub_sat_u64(next_segments, cubic.cwnd_segments);
-        cubic.ack_credit_bytes = core::sub_sat_u64(total_credit, core::mul_sat_u64(used_segs, safe_mss));
+        let used_segs = goose_core::sub_sat_u64(next_segments, cubic.cwnd_segments);
+        cubic.ack_credit_bytes = goose_core::sub_sat_u64(total_credit, goose_core::mul_sat_u64(used_segs, safe_mss));
     } else if next_segments <= cubic.cwnd_segments {
         cubic.ack_credit_bytes = 0;
     }
     cubic.cwnd_segments = next_segments;
     cubic.last_update_us = now_us;
-    return core::mul_sat_u64(cubic.cwnd_segments, mss_bytes);
+    return goose_core::mul_sat_u64(cubic.cwnd_segments, mss_bytes);
 }
 
 // RFC 9002 Section 7.3.2: Recovery - Enter congestion recovery at most once per round trip.
@@ -405,7 +406,7 @@ fn on_loss(cubic: CubicState&, now_us: u64, pkt_sent_us: u64 = 0) {
     }
     cubic.recovery_start_us = max(now_us, 1);
     cubic.w_max_segments = cubic.cwnd_segments;
-    cubic.cwnd_segments = max(core::mul_sat_u64(cubic.cwnd_segments, 7) / 10, 2); // beta = 0.7
+    cubic.cwnd_segments = max(goose_core::mul_sat_u64(cubic.cwnd_segments, 7) / 10, 2); // beta = 0.7
     cubic.epoch_start_us = now_us;
     cubic.k_ms = quic_internal::cubic_compute_k(cubic.w_max_segments);
     cubic.last_update_us = now_us;

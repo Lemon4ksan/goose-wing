@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -214,7 +216,7 @@ fn test_freshness_math_and_clock_skew(t: lit::T&) {
             ts_age,
             http::FreshnessPolicy { .. },
             10,
-            core::I64_MIN,
+            goose_core::I64_MIN,
         );
         sub.assert_false(mf_metrics.is_fresh, "negative immutable TTL is not fresh");
         sub.assert_false(mf_metrics.stale_allowed, "min-fresh saturation blocks stale serving");
@@ -238,7 +240,7 @@ fn test_freshness_math_and_clock_skew(t: lit::T&) {
             ts_age,
             http::FreshnessPolicy { .. },
             10,
-            core::I64_MIN,
+            goose_core::I64_MIN,
         );
         sub.assert_false(stale_metrics.is_fresh, "negative immutable TTL is not fresh");
         sub.assert_false(stale_metrics.stale_allowed, "stale_sec saturation blocks max-stale/swr");
@@ -329,13 +331,13 @@ fn test_freshness_math_and_clock_skew(t: lit::T&) {
         sub.assert_true(ts_mono.has_monotonic, "with_monotonic sets has_monotonic");
 
         // 7. Signed 64-bit saturation in Expires and Last-Modified heuristic lifetime
-        let ts_min = http::new_cache_timestamps(core::I64_MIN, core::I64_MIN, core::I64_MIN);
-        let ts_max = http::new_cache_timestamps(core::I64_MAX, core::I64_MAX, core::I64_MAX);
+        let ts_min = http::new_cache_timestamps(goose_core::I64_MIN, goose_core::I64_MIN, goose_core::I64_MIN);
+        let ts_max = http::new_cache_timestamps(goose_core::I64_MAX, goose_core::I64_MAX, goose_core::I64_MAX);
         var hdrs_exp_pos = http::HeaderMap { .. };
         http::append_header(hdrs_exp_pos, "Expires", "Sun, 06 Nov 1994 08:49:37 GMT");
         sub.assert_eq(
             http::compute_freshness_lifetime(cc_empty, hdrs_exp_pos, ts_min),
-            core::I64_MAX,
+            goose_core::I64_MAX,
             "Expires lifetime saturates to i64::MAX on overflow",
         );
         var hdrs_exp_neg = http::HeaderMap { .. };
@@ -350,7 +352,7 @@ fn test_freshness_math_and_clock_skew(t: lit::T&) {
         http::append_header(hdrs_lm_neg, "Last-Modified", "Wed, 31 Dec 1969 23:59:59 GMT");
         sub.assert_eq(
             http::compute_freshness_lifetime(cc_empty, hdrs_lm_neg, ts_max),
-            core::I64_MAX / 100,
+            goose_core::I64_MAX / 100,
             "Last-Modified heuristic saturates subtraction and multiplication",
         );
         var hdrs_lm_pos = http::HeaderMap { .. };
@@ -926,7 +928,7 @@ fn test_cache_groups(t: lit::T&) {
         while mi < 33 {
             if mi > 0 { raw_many.append(", "); }
             raw_many.append("\"g");
-            core::format_i64_dec(mi, raw_many);
+            goose_core::format_i64_dec(mi, raw_many);
             raw_many.append("\"");
             mi += 1;
         }
@@ -943,7 +945,7 @@ fn test_cache_groups(t: lit::T&) {
         while fi < 32 {
             if fi > 0 { raw_full.append(", "); }
             raw_full.append("\"g");
-            core::format_i64_dec(fi, raw_full);
+            goose_core::format_i64_dec(fi, raw_full);
             raw_full.append("\"");
             fi += 1;
         }
@@ -2602,7 +2604,7 @@ fn test_nvs_cache_equivalence_range_and_304_security(t: lit::T&) {
         let store_dec = cache.on_response(req, resp, ts);
         sub.assert_true(store_dec.kind == http::ResponseDecisionKind.StoreAndReturn, "Stored targeted entry");
         sub.assert_true(
-            core::contains_fold(store_dec.response.header("Cache-Status"), "Fastly; stored"),
+            goose_core::contains_fold(store_dec.response.header("Cache-Status"), "Fastly; stored"),
             "Cache-Status reports stored on on_response",
         );
 
@@ -2610,7 +2612,7 @@ fn test_nvs_cache_equivalence_range_and_304_security(t: lit::T&) {
         let hit_dec = cache.lookup(req, 1050);
         sub.assert_true(hit_dec.kind == http::LookupResultKind.Hit, "Shared cache honors Fastly-Cache-Control max-age=300");
         sub.assert_true(
-            core::contains_fold(hit_dec.cached_response.header("Cache-Status"), "Fastly; hit"),
+            goose_core::contains_fold(hit_dec.cached_response.header("Cache-Status"), "Fastly; hit"),
             "Cache-Status reports hit on lookup",
         );
     };

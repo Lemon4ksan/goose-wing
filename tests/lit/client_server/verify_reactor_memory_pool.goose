@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -199,11 +201,11 @@ fn run_split_keepalive_round(srv: server::HttpServer&) {
     var rx2: u8[..4096] = [];
     drain_client_socket(c1, rx1);
     drain_client_socket(c2, rx2);
-    assert(core::contains(rx1[..], "FIRST_OK"));
-    assert(core::contains(rx1[..], "SECOND_OK"));
-    assert(core::contains(rx1[..], "THIRD_OK"));
-    assert(core::contains(rx2[..], "TRIGGER_OK"));
-    assert(core::contains(rx2[..], "DONE_OK"));
+    assert(goose_core::contains(rx1[..], "FIRST_OK"));
+    assert(goose_core::contains(rx1[..], "SECOND_OK"));
+    assert(goose_core::contains(rx1[..], "THIRD_OK"));
+    assert(goose_core::contains(rx2[..], "TRIGGER_OK"));
+    assert(goose_core::contains(rx2[..], "DONE_OK"));
 
     net::tcp_close(c1);
     net::tcp_close(c2);
@@ -241,7 +243,7 @@ fn verify_split_keepalive_and_lazy_h2() {
     assert(server::serve_reactor(static_srv, lfd_direct, 1) == 1);
     var rx_direct: u8[..4096] = [];
     drain_client_socket(cli_direct, rx_direct);
-    assert(core::contains(rx_direct[..], "PONG_KEEPALIVE"));
+    assert(goose_core::contains(rx_direct[..], "PONG_KEEPALIVE"));
     assert(static_srv.pipeline.reactor_leftover_leased_bytes == 0);
     assert(reactor_state.h2_sessions.len == 0);
     net::tcp_close(cli_direct);

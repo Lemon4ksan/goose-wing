@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -456,7 +457,7 @@ fn maybe_store_server_route_cache(
             return;
         }
     }
-    let now_ms, _ = core::div_rem_u64(now_ns, 1000000);
+    let now_ms, _ = goose_core::div_rem_u64(now_ns, 1000000);
     var cache_key: u8[..256] = [];
     guard build_route_cache_key(req, cache_key, canon_url) else {
         cfg.route_cache.is_updating = false;

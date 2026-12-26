@@ -12,13 +12,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace tls = wing_tls;
 
 let EGRESS_SRV_SEED: u8[32] = [0x61; 32];
@@ -74,7 +75,7 @@ fn check_resolve_and_connect_ip(port: u16) -> bool {
         return false;
     }
     for &ip in ips {
-        guard security::is_private_or_reserved_ip(ip[..]) else { return false; }
+        guard url::is_private_or_reserved_ip(ip[..]) else { return false; }
     }
 
     // `tcp_connect_ip` MUST reject hostnames, "localhost", empty, and non-canonical IPv4 without DNS.
@@ -92,7 +93,7 @@ fn check_resolved_filter_and_explicit_sni(port: u16) -> bool {
 
     // 1. Egress-relay SSRF defense: "localhost" resolves to 127.0.0.1/::1 and is rejected BEFORE connect().
     let blocked_fd = net::tcp_connect_resolved("localhost", port, peer_ip, 1000) { ip, allowed =>
-        allowed = !security::is_private_or_reserved_ip(ip);
+        allowed = !url::is_private_or_reserved_ip(ip);
     };
     guard blocked_fd < 0 && peer_ip.len == 0 else { return false; }
 
@@ -128,7 +129,7 @@ fn check_resolved_filter_and_explicit_sni(port: u16) -> bool {
     var rx: u8[256] = [0; 256];
     let n = tls::transport_recv_slice(fd_ok, slot_ok, rx[..], 1500);
     tls::transport_close(fd_ok, slot_ok);
-    guard sent > 0 && n > 0 && core::contains(rx[..n], "SNI_BOUND") else { return false; }
+    guard sent > 0 && n > 0 && goose_core::contains(rx[..n], "SNI_BOUND") else { return false; }
 
     // 4. Explicit SNI/SAN mismatch on the same IP-pinned socket MUST fail verification.
     let fd_bad = net::tcp_connect_ip("127.0.0.1", port, 1500, net::IpFamily.Ipv4Only);
@@ -162,7 +163,7 @@ fn check_client_session_ssrf_and_ip_pin(port: u16) -> bool {
         allow_loopback_ssrf: false,
         ..
     });
-    strict_sess.ssrf_guard = security::new_ssrf_guard_policy();
+    strict_sess.ssrf_guard = url::default_ssrf_policy();
     let _, err_loc = client::get(strict_sess, url_local[..]);
     guard !http::ok(err_loc) && err_loc.code == rfc::STATUS_FORBIDDEN else { return false; }
 

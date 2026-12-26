@@ -15,6 +15,8 @@
 namespace wing_wire;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.early_hints;
@@ -73,7 +75,7 @@ fn stream_send_all<Io>(io: Io&, data: const u8[:]) -> bool {
     return off >= data.len;
 }
 
-fn format_h1_stream_target<B>(url_val: const core::Url&, out: B&) -> bool {
+fn format_h1_stream_target<B>(url_val: const url::Url&, out: B&) -> bool {
     let p = url_val.pathname();
     if p.len == 0 {
         guard out.try_append("/") else { return false; }
@@ -321,7 +323,7 @@ fn collect_stream_te_header(headers: const http::HeaderMap&, out_te: u8[..256]&)
 
 fn classify_stream_te_codings(te: const u8[:]) -> i32 {
     let trimmed = te.trim_lws();
-    guard trimmed.len > 0 && !core::starts_with(trimmed, ",") && !core::ends_with(trimmed, ",") else {
+    guard trimmed.len > 0 && !goose_core::starts_with(trimmed, ",") && !goose_core::ends_with(trimmed, ",") else {
         return 0;
     }
     var rem = trimmed;
@@ -432,15 +434,15 @@ fn validate_h1_stream_request_framing(req: const http::Request&) -> bool {
     return ok_cl && (cl_val as i64) == req.body.len;
 }
 
-fn format_h1_stream_connect_authority<B>(url_val: const core::Url&, out: B&) -> bool {
+fn format_h1_stream_connect_authority<B>(url_val: const url::Url&, out: B&) -> bool {
     var host: u8[..280] = [];
-    core::format_outgoing_host(url_val, host);
+    url::format_outgoing_host(url_val, host);
     guard host.len > 0 && out.try_append(host[..]) else { return false; }
     guard url_val.port < 0 else { return true; }
-    let eff_port = core::effective_port(url_val);
+    let eff_port = url::effective_port(url_val);
     guard eff_port > 0 && eff_port <= 65535 else { return false; }
     var port_buf: u8[..8] = [];
-    core::format_i64_dec(eff_port as i64, port_buf);
+    goose_core::format_i64_dec(eff_port as i64, port_buf);
     return out.try_push(':') && out.try_append(port_buf[..]);
 }
 
@@ -475,13 +477,13 @@ fn send_exchange<Io>(
     guard validate_h1_stream_request_framing(req) else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_ENCODE };
     }
-    let url_val, url_err = core::parse_url(req.url[..]);
-    guard url_err == core::UrlParseError.None else {
+    let url_val, url_err = url::parse(req.url[..]);
+    guard url_err == url::ParseError.None else {
         return core::LayerVerdict.Abort { err_code: H1_STREAM_ERR_BAD_URL };
     }
     var target: u8[>..]   = [];
     var host:   u8[..280] = [];
-    core::format_outgoing_host(url_val, host);
+    url::format_outgoing_host(url_val, host);
     let target_ok = if req.method[..].eq_ascii_fold(rfc::METHOD_CONNECT) {
         format_h1_stream_connect_authority(url_val, target)
     } else {

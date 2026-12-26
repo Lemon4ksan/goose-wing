@@ -14,6 +14,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .headers;
@@ -64,7 +65,7 @@ fn end_span(rec: ServerTimingRecorder&, span_idx: i32, now_ns: u64) -> bool {
     guard span_idx >= 0 && span_idx < rec.spans.len else { return false; }
     let sp .= rec.spans[span_idx];
     guard sp.active else { return false; }
-    sp.dur_ns = core::sub_sat_u64(now_ns, sp.start_ns);
+    sp.dur_ns = goose_core::sub_sat_u64(now_ns, sp.start_ns);
     sp.has_dur = true;
     sp.active = false;
     return true;

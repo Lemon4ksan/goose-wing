@@ -5,7 +5,7 @@
 namespace wing_core;
 
 import std;
-import core.bytes;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.math;
 import core.io;
 import core.crypto.ct;
@@ -43,7 +43,8 @@ fn hpke_labeled_extract(
     ikm:      const u8[:],
 ) -> u8[32], bool {
     var labeled_ikm: u8[..4096] = [];
-    let needed = add_sat_i64(7, add_sat_i64(suite_id.len, add_sat_i64(label.len, ikm.len)));
+    let tail = goose_core::add_sat_i64(suite_id.len, goose_core::add_sat_i64(label.len, ikm.len));
+    let needed = goose_core::add_sat_i64(7, tail);
     guard needed <= labeled_ikm.cap else {
         return [0; 32], false;
     }
@@ -189,7 +190,7 @@ fn hpke_key_schedule_base(
 inline fn hpke_compute_nonce(ctx: const HpkeContext&) -> u8[12] {
     var nonce = ctx.base_nonce;
     var seq_bytes: u8[8] = [0; 8];
-    write_be_u64_at(seq_bytes[..], 0, ctx.seq);
+    goose_core::write_be_u64_at(seq_bytes[..], 0, ctx.seq);
     for i in 8 {
         nonce[4 + i] ^= seq_bytes[i];
     }
@@ -206,11 +207,11 @@ fn hpke_dispatch_seal<B>(
 ) -> bool {
     // RFC 9180 Section 5.2: Encryption and Decryption - Export-only contexts reject AEAD Seal operations.
     guard aead_id != HPKE_AEAD_EXPORT_ONLY && is_valid_hpke_aead(aead_id) else { return false; }
-    guard add_sat_i64(out.len, add_sat_i64(pt.len, 16)) <= out.cap else {
+    guard goose_core::add_sat_i64(out.len, goose_core::add_sat_i64(pt.len, 16)) <= out.cap else {
         return false;
     }
     let ct_start = out.len;
-    out.resize(add_sat_i64(ct_start, pt.len), 0);
+    out.resize(goose_core::add_sat_i64(ct_start, pt.len), 0);
     guard ct_start >= 0 && ct_start <= out.len else {
         out.resize(ct_start);
         return false;

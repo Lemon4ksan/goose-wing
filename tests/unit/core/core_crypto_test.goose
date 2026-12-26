@@ -10,8 +10,10 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.ed25519;
 import crypto.bignum.mont;
-import core from "../../..";
+import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -21,7 +23,7 @@ fn hex_eq(sub: lit::T&, actual: const u8[:], expected_hex: const u8[:], msg: con
     sub.assert_eq(actual.len * 2, expected_hex.len, msg);
     var buf: u8[..256] = [];
     for b in actual {
-        core::format_u8_hex(b, buf, false);
+        goose_core::format_u8_hex(b, buf, false);
     }
     sub.assert_bytes_eq(buf[..], expected_hex, msg);
 }

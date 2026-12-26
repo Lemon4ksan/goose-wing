@@ -15,6 +15,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .driver.types;
 import .tcp;
@@ -330,8 +331,8 @@ fn backpressure_compact(bp: net::BackPressure&) {
 
 fn backpressure_erase(bp: net::BackPressure&, n: i64) {
     guard n > 0 else { return; }
-    bp.pending_removal = core::add_sat_i64(bp.pending_removal, n);
-    bp.total_drained = core::add_sat_u64(bp.total_drained, n as u64);
+    bp.pending_removal = goose_core::add_sat_i64(bp.pending_removal, n);
+    bp.total_drained = goose_core::add_sat_u64(bp.total_drained, n as u64);
 
     if bp.pending_removal >= bp.data.len {
         bp.data.clear();
@@ -492,7 +493,7 @@ fn promote_pending_cork_to_bp(bp: net::BackPressure&) {
 fn stash_remaining_cork_for_shutdown(cork: core::CorkBuffer&, bp: net::BackPressure&) {
     guard cork.cork_pending() > 0 else { return; }
     let rem = cork.cork_as_slice();
-    let avail = core::sub_sat_i64(bp.pending_cork.cap, bp.pending_cork.len);
+    let avail = goose_core::sub_sat_i64(bp.pending_cork.cap, bp.pending_cork.len);
     let copy_len = min(rem.len, avail);
     if copy_len > 0 && bp.pending_cork.try_append(rem[..copy_len]) {
         cork.cork_consume(copy_len);
@@ -539,8 +540,8 @@ inline fn shift_unsent_messages(queue: net::UdpBatchQueue&, sent_count: i32, cou
 }
 
 inline fn record_batch_sent_stats(queue: net::UdpBatchQueue&, sent_count: i32) {
-    queue.flushed_batches = core::add_sat_u64(queue.flushed_batches, 1);
-    queue.total_sent = core::add_sat_u64(queue.total_sent, sent_count as u64);
+    queue.flushed_batches = goose_core::add_sat_u64(queue.flushed_batches, 1);
+    queue.total_sent = goose_core::add_sat_u64(queue.total_sent, sent_count as u64);
     let count = queue.msgs.len as i32;
     if sent_count >= count {
         queue.msgs.clear();
@@ -551,7 +552,7 @@ inline fn record_batch_sent_stats(queue: net::UdpBatchQueue&, sent_count: i32) {
 }
 
 inline fn record_batch_recv_stats(queue: net::UdpBatchQueue&, recv_count: i32) {
-    queue.total_recvd = core::add_sat_u64(queue.total_recvd, recv_count as u64);
+    queue.total_recvd = goose_core::add_sat_u64(queue.total_recvd, recv_count as u64);
     queue.count = recv_count;
 }
 
@@ -581,9 +582,9 @@ fn unpack_arena_to_datagram(
     port:    u16,
 ) -> net::UdpDatagram, bool {
     guard slot >= 0 else { return net::UdpDatagram { .. }, false; }
-    let base_off = core::mul_sat_u64(slot as u64, net::UDP_MAX_PAYLOAD_LEN as u64) as i64;
+    let base_off = goose_core::mul_sat_u64(slot as u64, net::UDP_MAX_PAYLOAD_LEN as u64) as i64;
     let safe_len = min(net::UDP_MAX_PAYLOAD_LEN, max(0, pkt_len as i64));
-    let end_off = core::add_sat_i64(base_off, safe_len);
+    let end_off = goose_core::add_sat_i64(base_off, safe_len);
     guard base_off >= 0 && base_off <= end_off && end_off <= arena.len else {
         return net::UdpDatagram { .. }, false;
     }

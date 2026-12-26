@@ -20,6 +20,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -164,7 +165,7 @@ fn format_dictionary_id_header<B>(out: B&, id_str: const u8[:]) -> bool {
     defer if !committed { out.resize(saved_len); };
     guard out.try_push('"' as u8) else { return false; }
     for b in id_str {
-        guard core::is_ascii_printable(b) else { return false; }
+        guard goose_core::is_ascii_printable(b) else { return false; }
         if b == '\\' || b == '"' {
             guard out.try_push('\\' as u8) else { return false; }
         }
@@ -218,7 +219,7 @@ fn format_available_dictionary_header<B>(out: B&, sha256_hash: const u8[32]&) ->
 
 // RFC 9842 Section 5: Dictionary-Compressed Zstandard - Encodes a 40-byte DCZ header + compressed Zstandard payload.
 fn encode_dcz_frame<B>(out: B&, dict_hash: const u8[32]&, compressed_payload: const u8[:]) -> bool {
-    let needed = core::add_sat_i64(core::add_sat_i64(out.len, 40), compressed_payload.len);
+    let needed = goose_core::add_sat_i64(goose_core::add_sat_i64(out.len, 40), compressed_payload.len);
     guard needed <= out.cap else { return false; }
     out.push(rfc::DCZ_RFC9842_MAGIC0);
     out.push(rfc::DCZ_RFC9842_MAGIC1);
@@ -254,7 +255,7 @@ fn encode_dcz_frame(out: u8[>..]&, dict_hash: const u8[32]&, compressed_payload:
 // Encodes a DCB (Dictionary-Compressed Brotli) frame:
 // [0xFF, 'D', 'C', 'B'] || [32-byte Dictionary SHA-256] || [Compressed Brotli Payload]
 fn encode_dcb_frame<B>(out: B&, dict_hash: const u8[32]&, compressed_payload: const u8[:]) -> bool {
-    let needed = core::add_sat_i64(core::add_sat_i64(out.len, 36), compressed_payload.len);
+    let needed = goose_core::add_sat_i64(goose_core::add_sat_i64(out.len, 36), compressed_payload.len);
     guard needed <= out.cap else { return false; }
     out.push(rfc::DCB_MAGIC_BYTE0);
     out.push(rfc::DCB_MAGIC_BYTE1);
@@ -609,9 +610,9 @@ fn set_use_as_dictionary_response(
 
 // RFC 9842 Section 6: Checks whether a comma-separated `Accept-Encoding` header list contains `target_token`.
 fn accept_encoding_has_token(ae: const u8[:], target_token: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(ae, ',');
+    var tok = goose_core::make_byte_tokenizer(ae, ',');
     loop {
-        let raw_item, has = core::token_next(tok);
+        let raw_item, has = goose_core::token_next(tok);
         guard has else { break; }
         let item = raw_item.trim_lws();
         let head, _, has_semi = item.split_once_byte(';');

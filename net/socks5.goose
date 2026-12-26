@@ -14,6 +14,8 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .proxy;
 import .tcp;
@@ -209,7 +211,7 @@ fn parse_socks5_connect_reply(buf: const u8[:]) -> Socks5Reply, Socks5Error {
     // RFC 1928 Section 6: Replies - reject trailing bytes beyond the reply frame boundary
     guard needed_len >= 4 && buf.len == needed_len else { return Socks5Reply { .. }, Socks5Error.InvalidReplyHeader; }
 
-    let bnd_port = core::read_be_u16(buf, needed_len - 2);
+    let bnd_port = goose_core::read_be_u16(buf, needed_len - 2);
 
     let res = Socks5Reply {
         reply_code:     rep,
@@ -250,13 +252,13 @@ inline fn socks5_resolve_host_ip(
     var resolved: u8[..64][..16] = [];
     guard resolve_host_ips(target_host, resolved, IpFamily.Auto) else { return false; }
     for &cand in resolved {
-        let c4, ok4 = core::parse_ipv4_octets(cand[..]);
+        let c4, ok4 = url::parse_ipv4_octets(cand[..]);
         if ok4 {
             ip4 = c4;
             has_ip4 = true;
             return true;
         }
-        let c6, ok6 = core::parse_ipv6_octets(cand[..]);
+        let c6, ok6 = url::parse_ipv6_octets(cand[..]);
         if ok6 {
             ip6 = c6;
             has_ip6 = true;
@@ -272,8 +274,8 @@ inline fn socks5_build_resolved_connect_req(
     target_port: u16,
     req_buf:     u8[..300]&,
 ) -> Socks5Error {
-    var ip4, has_ip4 = core::parse_ipv4_octets(target_host);
-    var ip6, has_ip6 = core::parse_ipv6_octets(target_host);
+    var ip4, has_ip4 = url::parse_ipv4_octets(target_host);
+    var ip6, has_ip6 = url::parse_ipv6_octets(target_host);
     if scheme == ProxyScheme.Socks5 && !has_ip4 && !has_ip6 {
         guard socks5_resolve_host_ip(target_host, ip4, has_ip4, ip6, has_ip6) else {
             return Socks5Error.HostUnreachable;
@@ -355,12 +357,12 @@ struct Socks5UserPassCreds {
 }
 
 struct SocksTarget {
-    host:          u8[..256]    = [],
-    port:          u16          = 0,
-    is_ip_literal: bool         = false,
-    ip:            core::IpAddr = core::IpAddr { .. },
-    cmd:           u8           = rfc::SOCKS5_CMD_CONNECT,
-    consumed:      i64          = 0,
+    host:          u8[..256]   = [],
+    port:          u16         = 0,
+    is_ip_literal: bool        = false,
+    ip:            url::IpAddr = url::IpAddr { .. },
+    cmd:           u8          = rfc::SOCKS5_CMD_CONNECT,
+    consumed:      i64         = 0,
 }
 
 struct Socks5UdpHeader {
@@ -469,12 +471,12 @@ fn parse_socks5_client_request(buf: const u8[:]) -> SocksTarget, SocksParseStatu
 
 fn encode_socks5_server_reply(
     rep_code:  u8,
-    bind_ip:   const core::IpAddr&,
+    bind_ip:   const url::IpAddr&,
     bind_port: u16,
     out:       u8[..32]&,
 ) -> bool {
     out.clear();
-    let needed: i64 = if bind_ip.family == core::IpFamily.V6 { 22 } else { 10 };
+    let needed: i64 = if bind_ip.family == url::IpFamily.V6 { 22 } else { 10 };
     guard out.cap >= needed &&
           out.try_push(rfc::SOCKS5_VER) &&
           out.try_push(rep_code) &&
@@ -506,9 +508,9 @@ fn parse_socks5_udp_header(pkt: const u8[:]) -> Socks5UdpHeader, SocksParseStatu
     return out, SocksParseStatus.Ok;
 }
 
-fn encode_socks5_udp_header(src_ip: const core::IpAddr&, src_port: u16, out: u8[..32]&) -> bool {
+fn encode_socks5_udp_header(src_ip: const url::IpAddr&, src_port: u16, out: u8[..32]&) -> bool {
     out.clear();
-    let needed: i64 = if src_ip.family == core::IpFamily.V6 { 22 } else { 10 };
+    let needed: i64 = if src_ip.family == url::IpFamily.V6 { 22 } else { 10 };
     guard out.cap >= needed &&
           out.try_push(0x00) &&
           out.try_push(0x00) &&
@@ -532,31 +534,31 @@ fn parse_socks4_client_request(buf: const u8[:]) -> SocksTarget, bool, SocksPars
 
     out.cmd = buf[1];
     guard buf[1] == rfc::SOCKS5_CMD_CONNECT else { return out, false, SocksParseStatus.Unsupported; }
-    out.port = core::read_be_u16(buf, 2);
+    out.port = goose_core::read_be_u16(buf, 2);
     guard out.port > 0 else { return out, false, SocksParseStatus.Invalid; }
 
     let uid_null = net_internal::find_null_byte_bounded(buf, 8, 256);
     if uid_null < 0 {
-        if buf.len >= core::add_sat_i64(8, 256) { return out, false, SocksParseStatus.Invalid; }
+        if buf.len >= goose_core::add_sat_i64(8, 256) { return out, false, SocksParseStatus.Invalid; }
         return out, false, SocksParseStatus.NeedMore;
     }
 
     let is_4a = buf[4] == 0 && buf[5] == 0 && buf[6] == 0 && buf[7] != 0;
     if is_4a {
-        let st = net_internal::read_socks4a_domain_target(buf, core::add_sat_i64(uid_null, 1), out);
+        let st = net_internal::read_socks4a_domain_target(buf, goose_core::add_sat_i64(uid_null, 1), out);
         return out, true, st;
     }
     guard !(buf[4] == 0 && buf[5] == 0 && buf[6] == 0 && buf[7] == 0) else {
         return out, false, SocksParseStatus.Invalid;
     }
 
-    out.ip = core::IpAddr {
-        family: core::IpFamily.V4,
+    out.ip = url::IpAddr {
+        family: url::IpFamily.V4,
         bytes:  [buf[4], buf[5], buf[6], buf[7], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     };
     out.is_ip_literal = true;
-    out.consumed = core::add_sat_i64(uid_null, 1);
-    guard core::format_ip_addr(out.ip, out.host) else { return out, false, SocksParseStatus.Invalid; }
+    out.consumed = goose_core::add_sat_i64(uid_null, 1);
+    guard url::format_ip_addr(out.ip, out.host) else { return out, false, SocksParseStatus.Invalid; }
     return out, false, SocksParseStatus.Ok;
 }
 

@@ -16,6 +16,7 @@
 namespace wing_realtime_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.ws;
 import net.tcp;
@@ -199,12 +200,12 @@ fn check_ws_mask_and_rsv_error(ws: const realtime::WebSocketSession&, b0: u8, b1
 }
 
 fn check_ws_ext_len_error(wire: const u8[:], raw_len: u8) -> const u8[:] {
-    if raw_len == 126 && wire.len >= 4 && core::read_be_u16(wire, 2) < 126 {
+    if raw_len == 126 && wire.len >= 4 && goose_core::read_be_u16(wire, 2) < 126 {
         return "non-minimal 16-bit length encoding";
     }
     if raw_len == 127 && wire.len >= 10 {
         if (wire[2] & 0x80) != 0 { return "high bit set in 64-bit length"; }
-        if core::read_be_u64(wire, 2) <= 65535 { return "non-minimal 64-bit length encoding"; }
+        if goose_core::read_be_u64(wire, 2) <= 65535 { return "non-minimal 64-bit length encoding"; }
     }
     return "";
 }
@@ -307,19 +308,19 @@ inline fn validate_complete_frame_text_utf8(
         var st = ws.inframe_utf8_state;
         clear_inframe_utf8_state(ws);
         guard off >= 0 && off <= payload.len else { return false; }
-        let ok = core::validate_utf8_dfa_chunk(payload[off..], st, is_fin);
+        let ok = goose_core::validate_utf8_dfa_chunk(payload[off..], st, is_fin);
         if is_frag_start || !is_fin {
             ws.utf8_dfa_state = st;
         }
         return ok;
     }
     if is_frag_start {
-        return core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, false);
+        return goose_core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, false);
     }
     if ws.frag_opcode == 0 && is_fin {
         return payload.validate_utf8();
     }
-    return core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, is_fin);
+    return goose_core::validate_utf8_dfa_chunk(payload, ws.utf8_dfa_state, is_fin);
 }
 
 fn start_ws_fragmented_message<B, F>(
@@ -412,7 +413,7 @@ fn dispatch_ws_continuation_frame<B, F>(
     }
     let max_len_i64 = min(ws.max_payload_length, 0x7FFFFFFFFFFFFFFF) as i64;
     let eff_cap = if ws.max_payload_length > 0 { min(max_len_i64, max_frag_cap) } else { max_frag_cap };
-    if eff_cap <= 0 || payload.len > core::sub_sat_i64(eff_cap, frag_buf.len) {
+    if eff_cap <= 0 || payload.len > goose_core::sub_sat_i64(eff_cap, frag_buf.len) {
         clear_inframe_utf8_state(ws);
         fail_ws_session(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "assembled payload exceeds capacity", frag_buf, out_reply);
         return out_view, true;
@@ -480,7 +481,7 @@ fn validate_incomplete_ws_frame_utf8<B, F>(
             guard i >= 0 && i < rem.len && i < chunk.len && mk_i >= 0 && mk_i < 4 else { break; }
             chunk[i] = if hdr.masked { rem[i] ^ hdr.mask_key[mk_i] } else { rem[i] };
         }
-        if !core::validate_utf8_dfa_chunk(chunk[..take], ws.inframe_utf8_state, false) {
+        if !goose_core::validate_utf8_dfa_chunk(chunk[..take], ws.inframe_utf8_state, false) {
             fail_ws_session(
                 ws, rfc::WS_STATUS_INVALID_PAYLOAD, "invalid UTF-8 in partial frame", frag_buf, out_reply,
             );
@@ -530,7 +531,7 @@ fn receive_view_into<B, F>(
     }
     guard hdr.payload_len <= 0x7FFFFFFFFFFFFFFF else { return out_view, false; }
     let p_start: i64 = hdr.header_len;
-    let p_end = core::add_sat_i64(p_start, hdr.payload_len as i64);
+    let p_end = goose_core::add_sat_i64(p_start, hdr.payload_len as i64);
     guard p_start >= 0 && p_start <= p_end && p_end <= wire.len else { return out_view, false; }
     let payload = wire[p_start..p_end];
     if hdr.masked {
@@ -661,5 +662,5 @@ fn flush_ws_transport(tr: net::Transport, wire: const u8[:], timeout_ms: u32 = 2
 fn calc_ws_frame_len(payload_len: u64, is_client: bool) -> u64 {
     let ext_len:  u64 = if payload_len > 65535 { 8 } else if payload_len > 125 { 2 } else { 0 };
     let mask_len: u64 = if is_client { 4 } else { 0 };
-    return core::add_sat_u64(core::add_sat_u64(2, ext_len), core::add_sat_u64(mask_len, payload_len));
+    return goose_core::add_sat_u64(goose_core::add_sat_u64(2, ext_len), goose_core::add_sat_u64(mask_len, payload_len));
 }

@@ -16,6 +16,7 @@
 namespace wing_auth_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .types;
@@ -144,7 +145,7 @@ fn skip_whitespace_and_commas(raw: const u8[:], idx: i64&) {
     let start = idx;
     guard start >= 0 && start <= raw.len else { return; }
     let rem = raw[start..].trim_start_bytes(" \t,\r\n");
-    idx = core::sub_sat_i64(raw.len, rem.len);
+    idx = goose_core::sub_sat_i64(raw.len, rem.len);
 }
 
 // Advances `idx` past optional leading "Digest " scheme token (RFC 7616 §3.3).
@@ -159,13 +160,13 @@ inline fn skip_digest_scheme(raw: const u8[:], idx: i64&) {
     guard rem.len >= 7 else { return; }
     guard rem[..6].eq_ascii_fold("digest") else { return; }
     guard rem[6] == ' ' || rem[6] == '\t' else { return; }
-    idx = core::add_sat_i64(start, 7);
+    idx = goose_core::add_sat_i64(start, 7);
 }
 
 inline fn is_ascii_hex_str(s: const u8[:]) -> bool {
     guard s.len > 0 else { return false; }
     for b in s {
-        guard core::is_ascii_hexdigit(b) else { return false; }
+        guard goose_core::is_ascii_hexdigit(b) else { return false; }
     }
     return true;
 }
@@ -301,8 +302,8 @@ inline fn skip_required_digest_scheme(raw: const u8[:], idx: i64&) -> bool {
     guard start >= 0 && start <= raw.len else { return false; }
     let rem = raw[start..];
     guard rem.len >= 7 && rem[..6].eq_ascii_fold("digest") else { return false; }
-    guard core::is_lws(rem[6]) else { return false; }
-    idx = core::add_sat_i64(start, 7);
+    guard goose_core::is_lws(rem[6]) else { return false; }
+    idx = goose_core::add_sat_i64(start, 7);
     return true;
 }
 
@@ -326,7 +327,7 @@ fn advance_digest_param_sep(raw: const u8[:], idx: i64&, need_comma: bool) -> bo
     guard start >= 0 && start <= raw.len else { return false, false; }
     var saw_comma = false;
     for b in raw[start..] {
-        if !core::is_lws(b) && b != ',' { break; }
+        if !goose_core::is_lws(b) && b != ',' { break; }
         if b == ',' { saw_comma = true; }
         idx++;
     }

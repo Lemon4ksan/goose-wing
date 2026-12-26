@@ -14,6 +14,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -35,7 +37,7 @@ fn validate_raw_boundary_chars(boundary: const u8[:]) -> bool {
         return false;
     }
     for b in boundary {
-        if core::is_ascii_alphanumeric(b) {
+        if goose_core::is_ascii_alphanumeric(b) {
             continue;
         }
         if b == '\'' || b == '(' || b == ')' || b == '+' || b == '_' || b == ',' ||
@@ -216,13 +218,13 @@ fn decode_rfc8187_filename(ext_val: const u8[:], out: u8[..256]&) -> bool {
     for b, i in encoded {
         if b == '%' {
             let valid_hex = i + 2 < encoded.len &&
-                core::is_ascii_hexdigit(encoded[i + 1]) &&
-                core::is_ascii_hexdigit(encoded[i + 2]);
+                goose_core::is_ascii_hexdigit(encoded[i + 1]) &&
+                goose_core::is_ascii_hexdigit(encoded[i + 2]);
             guard valid_hex else { return false; }
         }
     }
     var decoded: u8[..256] = [];
-    guard core::percent_decode(encoded, decoded) && core::validate_utf8(decoded[..]) else {
+    guard url::percent_decode(encoded, decoded) && goose_core::validate_utf8(decoded[..]) else {
         return false;
     }
     return sanitize_multipart_filename(decoded[..], out);

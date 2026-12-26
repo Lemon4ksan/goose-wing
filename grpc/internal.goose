@@ -16,6 +16,7 @@
 namespace wing_grpc_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.grpc;
 import http.headers;
@@ -42,7 +43,7 @@ inline fn matches_media_type(ct: const u8[:], prefix: const u8[:]) -> bool {
         rest = rest[1..];
         var sub_len: i64 = 0;
         for b in rest {
-            if !core::is_tchar(b) { break; }
+            if !goose_core::is_tchar(b) { break; }
             sub_len += 1;
         }
         guard sub_len > 0 && sub_len <= rest.len else { return false; }
@@ -68,7 +69,7 @@ inline fn merge_varint_septet(acc: u64, b: u8, shift: u64) -> u64 {
 }
 
 inline fn is_metadata_key_char(b: u8) -> bool {
-    return (b >= 'a' && b <= 'z') || core::is_ascii_digit(b) || b == '-' || b == '_' || b == '.';
+    return (b >= 'a' && b <= 'z') || goose_core::is_ascii_digit(b) || b == '-' || b == '_' || b == '.';
 }
 
 // Defense(grpc-meta-crlf): Rejects reserved keys, non-[a-z0-9._-] key bytes, and CR/LF/CTL/NUL
@@ -135,7 +136,7 @@ fn parse_web_trailer_line<B, D>(
     let name, raw_val, ok_split = line.split_once_byte(':');
     guard ok_split && name.len > 0 else { return false; }
     for b in name {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     for vb in raw_val {
         guard vb == '\t' || (vb >= 0x20 && vb <= 0x7E) || vb >= 0x80 else { return false; }
@@ -166,16 +167,16 @@ inline fn is_message_unencoded(b: u8) -> bool {
 }
 
 fn convert_timeout_unit(num: u64, unit: u8) -> u64, bool {
-    if unit == 'H' { return core::mul_sat_u64(num, 3600000), true; }
-    if unit == 'M' { return core::mul_sat_u64(num, 60000), true; }
-    if unit == 'S' { return core::mul_sat_u64(num, 1000), true; }
+    if unit == 'H' { return goose_core::mul_sat_u64(num, 3600000), true; }
+    if unit == 'M' { return goose_core::mul_sat_u64(num, 60000), true; }
+    if unit == 'S' { return goose_core::mul_sat_u64(num, 1000), true; }
     if unit == 'm' { return num, true; }
     if unit == 'u' {
-        let q, _ = core::div_rem_u64(num, 1000);
+        let q, _ = goose_core::div_rem_u64(num, 1000);
         return if num > 0 && num < 1000 { 1 } else { q }, true;
     }
     if unit == 'n' {
-        let q, _ = core::div_rem_u64(num, 1000000);
+        let q, _ = goose_core::div_rem_u64(num, 1000000);
         return if num > 0 && num < 1000000 { 1 } else { q }, true;
     }
     return 0, false;
@@ -224,7 +225,7 @@ inline fn write_protowire_varint(val: u64, dst: u8[:], pos: u64&) {
 
 inline fn write_pb_varint_buf<B>(val: u64, out: B&) -> bool {
     let req_len = protowire_varint_len(val) as i64;
-    let needed = core::add_sat_i64(out.len, req_len);
+    let needed = goose_core::add_sat_i64(out.len, req_len);
     guard needed <= out.cap else { return false; }
     var v = val;
     while v >= 0x80 {
@@ -236,7 +237,7 @@ inline fn write_pb_varint_buf<B>(val: u64, out: B&) -> bool {
 
 fn write_pb_varint_field_buf<B>(field_num: u32, val: u64, out: B&) -> bool {
     guard field_num >= 1 && field_num <= grpc::PB_MAX_FIELD_NUM else { return false; }
-    let tag = core::shl_sat_u64(field_num, 3) | (grpc::PB_WIRE_VARINT as u64);
+    let tag = goose_core::shl_sat_u64(field_num, 3) | (grpc::PB_WIRE_VARINT as u64);
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
@@ -247,7 +248,7 @@ fn write_pb_varint_field_buf<B>(field_num: u32, val: u64, out: B&) -> bool {
 
 fn write_pb_bytes_field_buf<B>(field_num: u32, payload: const u8[:], out: B&) -> bool {
     guard field_num >= 1 && field_num <= grpc::PB_MAX_FIELD_NUM else { return false; }
-    let tag = core::shl_sat_u64(field_num, 3) | (grpc::PB_WIRE_LEN as u64);
+    let tag = goose_core::shl_sat_u64(field_num, 3) | (grpc::PB_WIRE_LEN as u64);
     let len_u64 = payload.len as u64;
     let saved_len = out.len;
     var committed = false;
@@ -518,7 +519,7 @@ inline fn append_web_data_frame(
 ) -> bool {
     out_resp.is_compressed = is_comp;
     if !is_comp {
-        let next_len = core::add_sat_i64(out_resp.payload.len, frame_payload.len);
+        let next_len = goose_core::add_sat_i64(out_resp.payload.len, frame_payload.len);
         guard next_len <= rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE else {
             out_resp.status = grpc::StatusCode.ResourceExhausted;
             return false;

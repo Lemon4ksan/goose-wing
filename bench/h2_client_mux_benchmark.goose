@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -30,9 +32,9 @@ struct BenchServerArgs {
 
 fn format_ms_x100<B>(ns: i64, out: B&) {
     let clamped = max(ns, 0);
-    let scaled = core::div_euclid_i64(clamped, 10000);
-    let whole = core::div_euclid_i64(scaled, 100) as u64;
-    let frac = core::rem_euclid_i64(scaled, 100) as u64;
+    let scaled = goose_core::div_euclid_i64(clamped, 10000);
+    let whole = goose_core::div_euclid_i64(scaled, 100) as u64;
+    let frac = goose_core::rem_euclid_i64(scaled, 100) as u64;
     whole.format_u64_dec(out);
     let _ = out.try_push('.');
     if frac < 10 {
@@ -88,8 +90,8 @@ fn print_bench_stats(
     let p50_ns = latencies[(n * 50) / 100];
     let p90_ns = latencies[(n * 90) / 100];
     let p99_ns = latencies[(n * 99) / 100];
-    let rps = core::div_euclid_i64(
-        core::mul_sat_u64(total_reqs as u64, 1000000000) as i64,
+    let rps = goose_core::div_euclid_i64(
+        goose_core::mul_sat_u64(total_reqs as u64, 1000000000) as i64,
         eff_ns,
     ) as u64;
 
@@ -103,7 +105,7 @@ fn print_bench_stats(
         label,
         " requests=", total_reqs,
         " conn_count=", conn_count,
-        " elapsed_ms=", core::div_euclid_i64(eff_ns, 1000000),
+        " elapsed_ms=", goose_core::div_euclid_i64(eff_ns, 1000000),
         " rps=", rps,
         " p50_ms=", p50_b[..],
         " p90_ms=", p90_b[..],

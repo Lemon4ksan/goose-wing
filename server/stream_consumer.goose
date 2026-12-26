@@ -17,6 +17,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import rfc.h3_quic;
@@ -238,8 +239,8 @@ fn make_request_stream_window(
 // Returns `false` if the peer violated advertised connection or stream flow-control limits.
 fn request_window_on_ingress(win: RequestStreamWindow&, received_bytes: u64) -> bool {
     guard received_bytes > 0 else { return true; }
-    let next_strm = core::add_sat_u64(win.bytes_received, received_bytes);
-    let next_conn = core::add_sat_u64(win.conn_bytes_received, received_bytes);
+    let next_strm = goose_core::add_sat_u64(win.bytes_received, received_bytes);
+    let next_conn = goose_core::add_sat_u64(win.conn_bytes_received, received_bytes);
     guard next_strm <= win.advertised_stream_max && next_conn <= win.advertised_conn_max else {
         win.is_backpressured = true;
         return false;
@@ -252,8 +253,8 @@ fn request_window_on_ingress(win: RequestStreamWindow&, received_bytes: u64) -> 
 
 // Returns remaining peer-sendable receive window credit (`min(stream_rem, conn_rem)`).
 fn request_window_available(win: const RequestStreamWindow&) -> u64 {
-    let rem_strm = core::sub_sat_u64(win.advertised_stream_max, win.bytes_received);
-    let rem_conn = core::sub_sat_u64(win.advertised_conn_max, win.conn_bytes_received);
+    let rem_strm = goose_core::sub_sat_u64(win.advertised_stream_max, win.bytes_received);
+    let rem_conn = goose_core::sub_sat_u64(win.advertised_conn_max, win.conn_bytes_received);
     return min(rem_strm, rem_conn);
 }
 
@@ -262,14 +263,14 @@ fn request_window_available(win: const RequestStreamWindow&) -> u64 {
 fn request_window_on_consume(win: RequestStreamWindow&, consumed_bytes: u64) -> WindowReplenishment {
     var rep = WindowReplenishment { .. };
     guard consumed_bytes > 0 else { return rep; }
-    let unread_strm = core::sub_sat_u64(win.bytes_received, win.bytes_consumed);
+    let unread_strm = goose_core::sub_sat_u64(win.bytes_received, win.bytes_consumed);
     let take = min(consumed_bytes, unread_strm);
     guard take > 0 else { return rep; }
 
-    win.bytes_consumed = core::add_sat_u64(win.bytes_consumed, take);
-    win.conn_bytes_consumed = core::add_sat_u64(win.conn_bytes_consumed, take);
-    win.unacked_stream_bytes = core::add_sat_u64(win.unacked_stream_bytes, take);
-    win.unacked_conn_bytes = core::add_sat_u64(win.unacked_conn_bytes, take);
+    win.bytes_consumed = goose_core::add_sat_u64(win.bytes_consumed, take);
+    win.conn_bytes_consumed = goose_core::add_sat_u64(win.conn_bytes_consumed, take);
+    win.unacked_stream_bytes = goose_core::add_sat_u64(win.unacked_stream_bytes, take);
+    win.unacked_conn_bytes = goose_core::add_sat_u64(win.unacked_conn_bytes, take);
 
     let strm_val, strm_ok = server_internal::replenish_single_window(
         win.protocol,
@@ -311,7 +312,7 @@ inline fn encode_h2_window_update<B>(stream_id: u32, increment: u64, out: B&) ->
     guard out.try_append(raw_hdr[..]) else { return false; }
     let inc = (min(increment, rfc::H2_MAX_WINDOW_SIZE as u64) as u32) & 0x7FFFFFFF;
     var inc_be: u8[4] = [0; 4];
-    core::write_be_u32_at(inc_be[..], 0, inc);
+    goose_core::write_be_u32_at(inc_be[..], 0, inc);
     return out.try_append(inc_be[..]);
 }
 

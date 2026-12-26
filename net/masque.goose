@@ -16,6 +16,8 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .internal;
 import .tunnel_internal;
@@ -76,7 +78,7 @@ fn parse_http_capsule_header(
     let o1 = off1 as i64;
     guard o1 >= 0 && o1 < src.len else { return hdr, CapsuleParseStatus.Incomplete; }
     let l_need = varint_wire_len(src[o1]);
-    guard core::add_sat_u64(off1, l_need) <= (src.len as u64) else {
+    guard goose_core::add_sat_u64(off1, l_need) <= (src.len as u64) else {
         return hdr, CapsuleParseStatus.Incomplete;
     }
     let clen, off2, ok2 = rfc::decode_varint(src, off1);
@@ -104,11 +106,11 @@ fn skip_http_capsule(
     guard start >= 0 && start <= src.len else { return HttpCapsuleHeader { .. }, CapsuleParseStatus.Malformed; }
     let hdr, st = parse_http_capsule_header(src[start..], max_capsule_len);
     guard st == CapsuleParseStatus.Ok else { return hdr, st; }
-    let total = core::add_sat_u64(hdr.header_len, hdr.payload_len);
+    let total = goose_core::add_sat_u64(hdr.header_len, hdr.payload_len);
     guard total >= hdr.header_len && total <= ((src.len - start) as u64) else {
         return hdr, CapsuleParseStatus.Incomplete;
     }
-    idx = core::add_sat_i64(start, total as i64);
+    idx = goose_core::add_sat_i64(start, total as i64);
     return hdr, CapsuleParseStatus.Ok;
 }
 
@@ -128,7 +130,7 @@ fn parse_http_capsule(src: const u8[:]) -> HttpCapsule, bool {
     let clen, off2, ok2 = rfc::decode_varint(src, off1);
     guard ok2 else { return c, false; }
 
-    let total_len = core::add_sat_u64(off2, clen);
+    let total_len = goose_core::add_sat_u64(off2, clen);
     guard clen <= (src.len as u64) && total_len <= (src.len as u64) else { return c, false; }
 
     let start_idx = off2 as i64;
@@ -145,7 +147,7 @@ fn encode_http_capsule<B>(out: B&, capsule_type: u64, payload: const u8[:]) -> b
     var hdr: u8[..16] = [];
     guard rfc::encode_varint(capsule_type, hdr) else { return false; }
     guard rfc::encode_varint(payload.len as u64, hdr) else { return false; }
-    let needed = core::add_sat_i64(core::add_sat_i64(out.len, hdr.len), payload.len);
+    let needed = goose_core::add_sat_i64(goose_core::add_sat_i64(out.len, hdr.len), payload.len);
     guard needed <= out.cap else { return false; }
     out.append(hdr[..]);
     out.append(payload);
@@ -176,7 +178,7 @@ fn encode_http_datagram<B>(out: B&, quarter_stream_id: u64, context_id: u64, pay
     guard quarter_stream_id <= 0x0FFFFFFFFFFFFFFF &&
           rfc::encode_varint(quarter_stream_id, hdr) else { return false; }
     guard rfc::encode_varint(context_id, hdr) else { return false; }
-    let needed = core::add_sat_i64(core::add_sat_i64(out.len, hdr.len), payload.len);
+    let needed = goose_core::add_sat_i64(goose_core::add_sat_i64(out.len, hdr.len), payload.len);
     guard needed <= out.cap else { return false; }
     out.append(hdr[..]);
     out.append(payload);
@@ -215,7 +217,7 @@ inline fn append_validated_connect_udp_host<B>(out: B&, target_host: const u8[:]
     guard target_host.len > 0 else { return false; }
     if target_host.contains_byte(':') {
         guard !target_host.contains_byte('%') else { return false; }
-        let _, ok_v6 = core::parse_ipv6_addr(target_host);
+        let _, ok_v6 = url::parse_ipv6_addr(target_host);
         guard ok_v6 else { return false; }
         return append_connect_udp_encoded_ipv6(out, target_host);
     }
@@ -228,7 +230,7 @@ inline fn append_validated_connect_udp_host<B>(out: B&, target_host: const u8[:]
         return append_connect_udp_encoded_ipv6(out, decoded[..]);
     }
     for b in target_host {
-        guard core::is_uri_unreserved(b) else { return false; }
+        guard goose_core::is_uri_unreserved(b) else { return false; }
     }
     return out.try_append(target_host);
 }
@@ -293,7 +295,7 @@ fn encode_connect_udp_datagram_capsule<B>(out: B&, context_id: u64, udp_packet: 
     guard context_id != 0 || udp_packet.len <= MAX_CONNECT_UDP_PAYLOAD_LEN else { return false; }
     var ctx_buf: u8[..16] = [];
     guard rfc::encode_varint(context_id, ctx_buf) else { return false; }
-    let pay_len = core::add_sat_u64(ctx_buf.len as u64, udp_packet.len as u64);
+    let pay_len = goose_core::add_sat_u64(ctx_buf.len as u64, udp_packet.len as u64);
     var hdr: u8[..16] = [];
     guard rfc::encode_varint(rfc::CAPSULE_DATAGRAM, hdr) && rfc::encode_varint(pay_len, hdr) else {
         return false;
@@ -704,7 +706,7 @@ inline fn format_masque_proxy_authority(
     scheme_buf: u8[..16]&,
     auth_buf:   u8[..264]&,
 ) -> bool {
-    let view, _ = core::parse_url_view(proxy_url);
+    let view, _ = url::parse_view(proxy_url);
     let scheme_ok = view.scheme.eq_ascii_fold("https") || view.scheme.eq_ascii_fold("http");
     guard view.valid && scheme_ok && view.host.len > 0 else { return false; }
     guard scheme_buf.try_append(view.scheme) && auth_buf.try_append(view.host) else { return false; }
@@ -824,8 +826,8 @@ fn send_packet<B>(tunnel: MasqueTunnelSession&, packet: const u8[:], out_wire: B
     }
 
     if ok {
-        tunnel.packets_sent = core::add_sat_u64(tunnel.packets_sent, 1);
-        tunnel.bytes_sent = core::add_sat_u64(tunnel.bytes_sent, packet.len as u64);
+        tunnel.packets_sent = goose_core::add_sat_u64(tunnel.packets_sent, 1);
+        tunnel.bytes_sent = goose_core::add_sat_u64(tunnel.bytes_sent, packet.len as u64);
     }
     return ok;
 }
@@ -836,7 +838,7 @@ fn receive_capsule<B>(tunnel: MasqueTunnelSession&, capsule_wire: const u8[:], o
 
     let c, ok_c = parse_http_capsule(capsule_wire);
     // RFC 9297 Section 3.2: The Capsule Protocol - capsule buffer must match exact Type+Length+Value size
-    guard ok_c && core::add_sat_i64(c.header_len as i64, c.payload.len) == capsule_wire.len else {
+    guard ok_c && goose_core::add_sat_i64(c.header_len as i64, c.payload.len) == capsule_wire.len else {
         return false;
     }
 
@@ -844,8 +846,8 @@ fn receive_capsule<B>(tunnel: MasqueTunnelSession&, capsule_wire: const u8[:], o
         let ctx_id, pkt, ok_pkt = parse_connect_udp_datagram(c.payload);
         guard ok_pkt && ctx_id == tunnel.config.context_id else { return false; }
         guard out_packet.try_set(pkt) else { return false; }
-        tunnel.packets_received = core::add_sat_u64(tunnel.packets_received, 1);
-        tunnel.bytes_received = core::add_sat_u64(tunnel.bytes_received, pkt.len as u64);
+        tunnel.packets_received = goose_core::add_sat_u64(tunnel.packets_received, 1);
+        tunnel.bytes_received = goose_core::add_sat_u64(tunnel.bytes_received, pkt.len as u64);
         return true;
     }
 
@@ -878,8 +880,8 @@ fn masque_stream_feed_capsule(
     out_packet.clear();
     guard tunnel.state == MasqueTunnelState.Established else { return CapsuleParseStatus.Malformed; }
     if incoming.len > 0 {
-        guard core::add_sat_u64(rx_buf.len as u64, incoming.len as u64)
-            <= core::add_sat_u64(DEFAULT_MAX_HTTP_CAPSULE_LEN, 16) else {
+        guard goose_core::add_sat_u64(rx_buf.len as u64, incoming.len as u64)
+            <= goose_core::add_sat_u64(DEFAULT_MAX_HTTP_CAPSULE_LEN, 16) else {
             rx_buf.clear();
             return CapsuleParseStatus.TooLarge;
         }
@@ -890,7 +892,7 @@ fn masque_stream_feed_capsule(
         if st != CapsuleParseStatus.Incomplete { rx_buf.clear(); }
         return st;
     }
-    let total = core::add_sat_u64(hdr.header_len, hdr.payload_len) as i64;
+    let total = goose_core::add_sat_u64(hdr.header_len, hdr.payload_len) as i64;
     guard total >= 0 && total <= rx_buf.len else { return CapsuleParseStatus.Incomplete; }
     let ok_rx = receive_capsule(tunnel, rx_buf[..total], out_packet);
     rx_buf.compact_wire_buffer(total);
@@ -910,8 +912,8 @@ fn receive_quic_datagram<B>(
           ctx_id == tunnel.config.context_id && pkt.len <= MAX_CONNECT_UDP_PAYLOAD_LEN else { return false; }
 
     guard out_packet.try_set(pkt) else { return false; }
-    tunnel.packets_received = core::add_sat_u64(tunnel.packets_received, 1);
-    tunnel.bytes_received = core::add_sat_u64(tunnel.bytes_received, pkt.len as u64);
+    tunnel.packets_received = goose_core::add_sat_u64(tunnel.packets_received, 1);
+    tunnel.bytes_received = goose_core::add_sat_u64(tunnel.bytes_received, pkt.len as u64);
     return true;
 }
 

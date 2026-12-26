@@ -24,9 +24,7 @@
 namespace wing_spar;
 
 import std;
-import core.math.arithmetic;
-import core.math.random;
-import core.bytes.format;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import .quill;
 import .effect;
 import .h1;
@@ -73,21 +71,21 @@ struct TunnelPipe {
 // Invariant(Determinism): all randomness derives from `rng` (WyRand) and all
 //   timing derives from `now_ns`; zero globals or OS clocks are touched.
 struct Tunnel {
-    rng:    core::WyRand = core::WyRand { .. },
-    cfg:    ChaosConfig  = ChaosConfig { .. },
-    now_ns: u64          = 1000000000,
-    step:   i64          = 0,
-    c2p:    TunnelPipe   = TunnelPipe { .. },
-    p2c:    TunnelPipe   = TunnelPipe { .. },
-    p2s:    TunnelPipe   = TunnelPipe { .. },
-    s2p:    TunnelPipe   = TunnelPipe { .. },
-    c_rx:   u8[..16640]  = [],
-    p_c_rx: u8[..16640]  = [],
-    p_s_rx: u8[..16640]  = [],
-    s_rx:   u8[..16640]  = [],
-    client: H2Conn       = H2Conn { role: Role.Client, .. },
-    proxy:  ProxyBridge  = ProxyBridge { .. },
-    server: H1Conn       = H1Conn { role: Role.Server, strip_hop_by_hop: false, .. },
+    rng:    goose_core::WyRand = goose_core::WyRand { .. },
+    cfg:    ChaosConfig        = ChaosConfig { .. },
+    now_ns: u64                = 1000000000,
+    step:   i64                = 0,
+    c2p:    TunnelPipe         = TunnelPipe { .. },
+    p2c:    TunnelPipe         = TunnelPipe { .. },
+    p2s:    TunnelPipe         = TunnelPipe { .. },
+    s2p:    TunnelPipe         = TunnelPipe { .. },
+    c_rx:   u8[..16640]        = [],
+    p_c_rx: u8[..16640]        = [],
+    p_s_rx: u8[..16640]        = [],
+    s_rx:   u8[..16640]        = [],
+    client: H2Conn             = H2Conn { role: Role.Client, .. },
+    proxy:  ProxyBridge        = ProxyBridge { .. },
+    server: H1Conn             = H1Conn { role: Role.Server, strip_hop_by_hop: false, .. },
 }
 
 struct StreamExpect {
@@ -125,7 +123,7 @@ inline fn tunnel_pipe_clear(pipe: TunnelPipe&) {
 }
 
 fn tunnel_reset(t: Tunnel&, seed: u64, cfg: ChaosConfig) {
-    t.rng = core::new_wyrand(seed);
+    t.rng = goose_core::new_wyrand(seed);
     t.cfg = cfg;
     t.now_ns = TUNNEL_BASE_NS;
     t.step = 0;
@@ -145,11 +143,11 @@ fn tunnel_reset(t: Tunnel&, seed: u64, cfg: ChaosConfig) {
 fn tunnel_fail(seed: u64, tick_ns: u64, step: i64, msg: const u8[:]) {
     var line: u8[..192] = [];
     line.append("seed=");
-    core::format_u64_hex(seed, line, false);
+    goose_core::format_u64_hex(seed, line, false);
     line.append(" tick=");
-    core::format_u64_dec(tick_ns, line);
+    goose_core::format_u64_dec(tick_ns, line);
     line.append(" step=");
-    core::format_u64_dec(step as! u64, line);
+    goose_core::format_u64_dec(step as! u64, line);
     line.append(" ");
     line.append(msg);
     line.append("\n");
@@ -175,7 +173,7 @@ fn tunnel_pipe_send(
     pipe:   TunnelPipe&,
     src:    const u8[:],
     now_ns: u64,
-    rng:    core::WyRand&,
+    rng:    goose_core::WyRand&,
     cfg:    const ChaosConfig&,
 ) -> bool {
     guard src.len > 0 && !pipe.truncated else { return true; }
@@ -198,9 +196,9 @@ fn tunnel_pipe_send(
         guard pipe.count < TUNNEL_PIPE_CAP else { return false; }
         let chunk_len = min(take_total - off, TUNNEL_PKT_CAP);
         let delay = if cfg.jitter_ns > 0 {
-            core::fast_range_biased_u64(core::next_u64(rng), core::add_sat_u64(cfg.jitter_ns, 1))
+            goose_core::fast_range_biased_u64(goose_core::next_u64(rng), goose_core::add_sat_u64(cfg.jitter_ns, 1))
         } else { 0 };
-        let deliver = max(pipe.last_deliver_ns, core::add_sat_u64(now_ns, delay));
+        let deliver = max(pipe.last_deliver_ns, goose_core::add_sat_u64(now_ns, delay));
         let ti = (pipe.tail & TUNNEL_PIPE_MASK) as i64;
         let end = off + chunk_len;
         guard off >= 0 && end >= off && end <= src.len &&
@@ -624,7 +622,7 @@ fn tunnel_run_mux_scenario(
         tunnel_fail(seed, t.now_ns, t.step, "send_mux_requests failed");
         return false;
     }
-    if coalesce && cfg.jitter_ns > 0 { t.now_ns = core::add_sat_u64(t.now_ns, cfg.jitter_ns); }
+    if coalesce && cfg.jitter_ns > 0 { t.now_ns = goose_core::add_sat_u64(t.now_ns, cfg.jitter_ns); }
     for step in TUNNEL_MAX_STEPS {
         t.step = step;
         var prog = tunnel_drain_all(t);
@@ -636,7 +634,7 @@ fn tunnel_run_mux_scenario(
         if ds.proxy_err != ProtoError.None || ds.server_err != ProtoError.None { break; }
         if !prog {
             let nxt = tunnel_next_time(t);
-            let step_ns = core::add_sat_u64(t.now_ns, TUNNEL_TICK_NS);
+            let step_ns = goose_core::add_sat_u64(t.now_ns, TUNNEL_TICK_NS);
             t.now_ns = if nxt > t.now_ns { nxt } else { step_ns };
         }
     }
@@ -666,7 +664,7 @@ fn tunnel_run_slowloris(t: Tunnel&, seed: u64, out: u8[:]) -> bool {
         tunnel_fail(seed, t.now_ns, 1, "slowloris timer not armed");
         return false;
     }
-    t.now_ns = core::add_sat_u64(t.now_ns, cfg.slowloris_gap_ns);
+    t.now_ns = goose_core::add_sat_u64(t.now_ns, cfg.slowloris_gap_ns);
     let p_tick = proxy_tick(t.proxy, t.now_ns, out);
     guard p_tick.status == ProxyStepStatus.NeedBytes else {
         tunnel_fail(seed, t.now_ns, 2, "unexpected proxy tick status");

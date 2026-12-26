@@ -11,6 +11,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 namespace rfc = wing_rfc;
@@ -443,13 +444,13 @@ fn build_padded_large_ch_msg(orig_hs_msg: const u8[:], pad_len: i64, out_hs: u8[
     let sid_len = body[pos] as i64;
     pos += 1 + sid_len;
     guard pos + 2 <= body.len else { return false; }
-    let cs_len = core::read_be_u16(body, pos) as i64;
+    let cs_len = goose_core::read_be_u16(body, pos) as i64;
     pos += 2 + cs_len;
     guard pos < body.len else { return false; }
     let comp_len = body[pos] as i64;
     pos += 1 + comp_len;
     guard pos + 2 <= body.len else { return false; }
-    let old_ext_len = core::read_be_u16(body, pos) as i64;
+    let old_ext_len = goose_core::read_be_u16(body, pos) as i64;
     let ext_data_start = pos + 2;
     guard ext_data_start + old_ext_len == body.len else { return false; }
 
@@ -502,7 +503,7 @@ fn test_pure_tls_large_ch_and_app_alerts(t: lit::T&) {
         var ch_rec: u8[4096] = [0; 4096];
         let ch_n, st_d = tls::tls_endpoint_drain_wire(c, ch_rec[..]);
         sub.assert_true(st_d == tls::TlsBackendStatus.Ok && ch_n > 50, "drained CH record");
-        let orig_rec_len = core::read_be_u16(ch_rec[..ch_n], 3) as i64;
+        let orig_rec_len = goose_core::read_be_u16(ch_rec[..ch_n], 3) as i64;
         sub.assert_true(5 + orig_rec_len <= ch_n, "CH record fits inside drained flight");
 
         var big_ch: u8[>..] = [];

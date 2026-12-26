@@ -17,6 +17,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .pool_internal;
@@ -128,15 +129,15 @@ fn new_backoff_config(
 // signed-crossing ranges (min_val < 0 <= max_val) and wide spans stay inside [min_val, max_val].
 inline fn uniform_random(seed: u64&, min_val: i64, max_val: i64) -> i64 {
     guard max_val > min_val else { return min_val; }
-    seed += core::WYP0_V42;
-    let rnd = core::wymum(seed ^ core::WYP1_V42, seed);
+    seed += goose_core::WYP0_V42;
+    let rnd = goose_core::wymum(seed ^ goose_core::WYP1_V42, seed);
     let sign_bit: u64 = 0x8000000000000000;
     let u_min = (min_val as! u64) ^ sign_bit;
     let u_max = (max_val as! u64) ^ sign_bit;
-    let diff = core::sub_sat_u64(u_max, u_min);
-    let range = core::add_sat_u64(diff, 1);
-    let offset = core::fast_range_biased_u64(rnd, range);
-    return (core::add_sat_u64(u_min, offset) ^ sign_bit) as! i64;
+    let diff = goose_core::sub_sat_u64(u_max, u_min);
+    let range = goose_core::add_sat_u64(diff, 1);
+    let offset = goose_core::fast_range_biased_u64(rnd, range);
+    return (goose_core::add_sat_u64(u_min, offset) ^ sign_bit) as! i64;
 }
 
 // Computes backoff duration using specified Jitter algorithm (AWS Architecture parity).
@@ -150,8 +151,8 @@ fn compute_backoff_jitter_ms(
     let safe_attempt = min(max(0, attempt), 60);
     let safe_base = max(0, cfg.base_ms);
     let safe_cap = max(0, cfg.cap_ms);
-    let exp_bound = core::shl_sat_u64(safe_base as u64, safe_attempt as u32);
-    let target_t = core::ct_min_u64(safe_cap as u64, exp_bound) as! i64;
+    let exp_bound = goose_core::shl_sat_u64(safe_base as u64, safe_attempt as u32);
+    let target_t = goose_core::ct_min_u64(safe_cap as u64, exp_bound) as! i64;
 
     return match cfg.strategy {
         None => target_t,
@@ -166,7 +167,7 @@ fn compute_backoff_jitter_ms(
         // Equal Jitter: t/2 + U(0, t/2)
         EqualJitter => {
             let half = target_t >> 1;
-            let sleep_ms = core::add_sat_i64(half, uniform_random(rng_seed, 0, half));
+            let sleep_ms = goose_core::add_sat_i64(half, uniform_random(rng_seed, 0, half));
             prev_sleep_ms = sleep_ms;
             sleep_ms
         },
@@ -174,9 +175,9 @@ fn compute_backoff_jitter_ms(
         // Decorrelated Jitter: min(c, U(b, prev_sleep * 3))
         DecorrelatedJitter => {
             let prev = if prev_sleep_ms > 0 { prev_sleep_ms } else { safe_base };
-            let upper = core::ct_min_u64(core::mul_sat_u64(prev as u64, 3), 9223372036854775807) as! i64;
+            let upper = goose_core::ct_min_u64(goose_core::mul_sat_u64(prev as u64, 3), 9223372036854775807) as! i64;
             let rnd_sleep = uniform_random(rng_seed, safe_base, upper);
-            let sleep_ms = core::ct_min_i64(rnd_sleep, safe_cap);
+            let sleep_ms = goose_core::ct_min_i64(rnd_sleep, safe_cap);
             prev_sleep_ms = sleep_ms;
             sleep_ms
         },
@@ -197,7 +198,7 @@ fn parse_retry_after_ms(
 ) -> i64, bool {
     // RFC 9110 Section 10.2.3: Retry-After - trim OWS (SP / HTAB) and reject ASCII CTLs
     let clean = header_raw.trim_lws();
-    let has_no_ctl = core::swar_find_ctl(clean) == clean.len && !clean.contains_byte(0x7F);
+    let has_no_ctl = goose_core::swar_find_ctl(clean) == clean.len && !clean.contains_byte(0x7F);
     guard clean.len > 0 && has_no_ctl else { return 0, false; }
 
     let sec_ms, ok_sec = net_internal::try_parse_retry_after_seconds(clean);
@@ -241,9 +242,9 @@ fn trip_circuit_breaker_if_exceeded(
     guard retry_after_ms > eff_max_wait else { return false; }
     guard host_str.len > 0 && host_str.len <= 256 else { return false; }
 
-    let block_dur_u64 = core::mul_sat_u64(min(retry_after_ms, 9223372036854) as u64, 1000000);
+    let block_dur_u64 = goose_core::mul_sat_u64(min(retry_after_ms, 9223372036854) as u64, 1000000);
     let block_dur_ns = min(block_dur_u64, 0x7FFFFFFFFFFFFFFF) as i64;
-    let unblock_at = core::add_sat_i64(now_mono_ns, block_dur_ns);
+    let unblock_at = goose_core::add_sat_i64(now_mono_ns, block_dur_ns);
 
     for &h in breaker.hosts {
         if h.host[..].eq_ascii_fold(host_str) {
@@ -318,7 +319,7 @@ fn new_adaptive_retry_budget(
     min_per_sec:    i64 = 2,
     window_dur_sec: i64 = 10,
 ) -> AdaptiveRetryBudget {
-    let win_u64 = core::mul_sat_u64(max(window_dur_sec, 0) as u64, 1000000000);
+    let win_u64 = goose_core::mul_sat_u64(max(window_dur_sec, 0) as u64, 1000000000);
     let win_ns = min(win_u64, 0x7FFFFFFFFFFFFFFF) as i64;
     return AdaptiveRetryBudget {
         window_duration_ns:  win_ns,
@@ -330,32 +331,32 @@ fn new_adaptive_retry_budget(
 
 // Records a primary request initiation.
 fn record_primary_request(budget: AdaptiveRetryBudget&, now_mono_ns: i64) {
-    if core::sub_sat_i64(now_mono_ns, budget.window_start_mono_ns) >= budget.window_duration_ns {
+    if goose_core::sub_sat_i64(now_mono_ns, budget.window_start_mono_ns) >= budget.window_duration_ns {
         budget.window_start_mono_ns = now_mono_ns;
         budget.total_requests = 0;
         budget.retried_requests = 0;
     }
-    budget.total_requests = core::add_sat_i64(budget.total_requests, 1);
+    budget.total_requests = goose_core::add_sat_i64(budget.total_requests, 1);
 }
 
 // Checks if retry budget permits another retry attempt, recording it if approved.
 fn allow_retry_budget(budget: AdaptiveRetryBudget&, now_mono_ns: i64) -> bool {
-    if core::sub_sat_i64(now_mono_ns, budget.window_start_mono_ns) >= budget.window_duration_ns {
+    if goose_core::sub_sat_i64(now_mono_ns, budget.window_start_mono_ns) >= budget.window_duration_ns {
         budget.window_start_mono_ns = now_mono_ns;
         budget.total_requests = 0;
         budget.retried_requests = 0;
     }
 
     let window_secs = (max(budget.window_duration_ns, 0) as u64) / 1000000000;
-    let allowed_by_ratio_u64 = core::mul_sat_u64(
+    let allowed_by_ratio_u64 = goose_core::mul_sat_u64(
         max(budget.total_requests, 0) as u64,
         max(budget.max_retry_ratio_pct, 0) as u64,
     ) / 100;
-    let allowed_by_floor_u64 = core::mul_sat_u64(max(budget.min_retries_per_sec, 0) as u64, window_secs);
-    let total_allowed = core::ct_max_u64(allowed_by_ratio_u64, allowed_by_floor_u64);
+    let allowed_by_floor_u64 = goose_core::mul_sat_u64(max(budget.min_retries_per_sec, 0) as u64, window_secs);
+    let total_allowed = goose_core::ct_max_u64(allowed_by_ratio_u64, allowed_by_floor_u64);
 
     if (max(budget.retried_requests, 0) as u64) < total_allowed {
-        budget.retried_requests = core::add_sat_i64(budget.retried_requests, 1);
+        budget.retried_requests = goose_core::add_sat_i64(budget.retried_requests, 1);
         return true;
     }
 

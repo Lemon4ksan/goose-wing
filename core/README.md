@@ -1,115 +1,38 @@
 # Core Primitives (`core.goose`)
 
-Foundational zero-allocation primitives for byte scanning, I/O buffering,
-cryptography, compression, math, concurrency, time, and URL parsing.
+Foundational zero-allocation primitives for I/O buffering, cryptography,
+compression, hashing, concurrency, time, and UFCS bridges.
 
-Top-level sub-module aggregators (`core/bytes.goose`, `core/io.goose`,
-`core/crypto.goose`, `core/compress.goose`, `core/math.goose`,
-`core/time.goose`, `core/url.goose`) and UFCS method bridges (`core/ufcs.goose`)
-re-export all symbols into the `wing_core` namespace.
+Top-level sub-module aggregators (`core/io.goose`, `core/crypto.goose`,
+`core/compress.goose`, `core/math.goose`, `core/time.goose`) and UFCS method
+bridges (`core/ufcs.goose`, `core/ufcs_base.goose`) export into `wing_core`.
+Pure-Goose byte/math/SWAR/JSON/UTF-8 primitives live in
+`Lemon4ksan/goose-core@v0.1.0` (`namespace goose_core;`), and WHATWG URL, IDNA,
+NFC, PSL DAFSA, IP/CIDR, and 3-tier SSRF primitives live in
+`Lemon4ksan/goose-url@v0.1.0` (`namespace url;`).
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 
 namespace core = wing_core;
 
-let host, port_str, has_port = core::split_once_byte("example.com:8443", ':');
-let port, ok = core::parse_u32_dec(port_str);
+let host, port_str, has_port = goose_core::split_once_byte("example.com:8443", ':');
+let port, ok = goose_core::parse_u32_dec(port_str);
 let digest = core::sha256("hello");
 ```
 
 ## Submodules
 
-### `core/bytes/`: Byte Manipulation & Text Scanning
+### `core/ufcs_base.goose` & `core/ufcs.goose`: UFCS Bridges
 
-```goose
-// core/bytes/case.goose
-fn is_ascii_alpha(b: u8) -> bool            fn is_ascii_digit(b: u8) -> bool
-fn is_ascii_hexdigit(b: u8) -> bool         fn is_ascii_vchar(b: u8) -> bool
-fn is_ascii_printable(b: u8) -> bool        fn is_tchar(b: u8) -> bool
-fn is_uri_unreserved(b: u8) -> bool
-fn to_lower_ascii_byte(b: u8) -> u8
-fn make_ascii_lowercase(buf: u8[:])         fn make_ascii_uppercase(buf: u8[:])
-fn eq_ascii_fold(str_a: const u8[:], str_b: const u8[:]) -> bool
-fn starts_with_fold(s: const u8[:], prefix: const u8[:]) -> bool
-fn ends_with_fold(s: const u8[:], suffix: const u8[:]) -> bool
-fn index_of_fold(haystack: const u8[:], needle: const u8[:]) -> i64
-fn contains_fold(haystack: const u8[:], needle: const u8[:]) -> bool
-
-// core/bytes/trim.goose
-fn is_lws(b: u8) -> bool                    fn is_ascii_space(b: u8) -> bool
-fn trim_lws(s: const u8[:]) -> const u8[:]
-fn trim_ascii_space(s: const u8[:]) -> const u8[:]
-fn trim_byte(s: const u8[:], target: u8) -> const u8[:]
-fn trim_bytes(s: const u8[:], cutset: const u8[:]) -> const u8[:]
-
-// core/bytes/search.goose
-fn equal_short(a: const u8[:], b: const u8[:]) -> bool
-fn starts_with(s: const u8[:], prefix: const u8[:]) -> bool
-fn ends_with(s: const u8[:], suffix: const u8[:]) -> bool
-fn index_of_byte(s: const u8[:], target: u8) -> i64
-fn last_index_of_byte(s: const u8[:], target: u8) -> i64
-fn count_byte(s: const u8[:], target: u8) -> i64
-fn find_byteset(s: const u8[:], set: const u8[:]) -> i64
-fn find(haystack: const u8[:], needle: const u8[:]) -> i64
-fn rfind(haystack: const u8[:], needle: const u8[:]) -> i64
-fn contains(haystack: const u8[:], needle: const u8[:]) -> bool
-fn swar_find_ctl(s: const u8[:]) -> i64
-fn fast_find_crlfcrlf(s: const u8[:]) -> i64
-
-// core/bytes/split.goose
-struct ByteTokenizer { .. }
-fn split_once_byte(s: const u8[:], delim: u8) -> const u8[:], const u8[:], bool
-fn rsplit_once_byte(s: const u8[:], delim: u8) -> const u8[:], const u8[:], bool
-fn split_once(s: const u8[:], delim: const u8[:]) -> const u8[:], const u8[:], bool
-fn find_unquoted_byte(s: const u8[:], delim: u8) -> i64
-fn split_once_unquoted_byte(s: const u8[:], delim: u8) -> const u8[:], const u8[:], bool
-fn make_byte_tokenizer(s: const u8[:], delim: u8) -> ByteTokenizer
-fn token_next(t: ByteTokenizer&) -> const u8[:], bool
-
-// core/bytes/parse.goose & core/bytes/format.goose
-fn hex_digit_to_val(b: u8) -> u8, bool
-fn parse_u64_dec(s: const u8[:]) -> u64, bool
-fn parse_i64_dec(s: const u8[:]) -> i64, bool
-fn parse_u32_dec(s: const u8[:]) -> u32, bool
-fn parse_i32_dec(s: const u8[:]) -> i32, bool
-fn parse_u64_hex(s: const u8[:]) -> u64, bool
-fn parse_u32_hex(s: const u8[:]) -> u32, bool
-fn parse_u8_hex(s: const u8[:]) -> u8, bool
-fn format_u64_dec<B>(val: u64, out: B&)     fn format_i64_dec<B>(val: i64, out: B&)
-fn format_u32_dec<B>(val: u32, out: B&)     fn format_u64_hex<B>(val: u64, out: B&)
-fn format_u32_hex<B>(val: u32, out: B&)     fn format_u8_hex<B>(val: u8, out: B&)
-fn format_u64_hex_fixed<B>(val: u64, width: i64, out: B&)
-fn fast_u64toa(val: u64, dst: u8[:]) -> i64
-
-// core/bytes/json.goose, core/bytes/utf8.goose & core/ufcs.goose
-fn is_json_plain_string(s: const u8[:]) -> bool
-fn escape_json_string<B>(s: const u8[:], out: B&)
-fn format_json_string<B>(s: const u8[:], out: B&)
-fn format_json_key<B>(key: const u8[:], out: B&)
-fn decode_json_string_into<B>(raw: const u8[:], out: B&) -> bool
-fn read_json_string_into<B>(src: const u8[:], idx: i64&, out: B&) -> bool
-fn is_pure_ascii(s: const u8[:]) -> bool
-fn find_crlf(s: const u8[:]) -> i64
-fn validate_utf8(s: const u8[:]) -> bool
-fn validate_utf8_dfa_chunk(s: const u8[:], state: u8&, is_final: bool) -> bool
-fn decode_utf8(s: const u8[:]) -> u32, i64
-fn decode_last_utf8(s: const u8[:]) -> u32, i64
-fn decode_utf8_lossy<B>(s: const u8[:], out: B&)
-fn char_indices(s: const u8[:]) -> i64[>..]
-fn compact_wire_buffer<B>(buf: B&, consumed: i64)
-```
-
-Provides branchless ASCII character classification (`core/bytes/case.goose`),
-whitespace trimming (`core/bytes/trim.goose`), SWAR-accelerated byte and control
-character scanning (`core/bytes/search.goose`), quote-aware delimiter splitting
-(`core/bytes/split.goose`), overflow-checked integer parsing and formatting
-(`core/bytes/parse.goose`, `core/bytes/format.goose`), RFC 8259 JSON string
-escaping (`core/bytes/json.goose`), DFA UTF-8 validation
-(`core/bytes/utf8.goose`), and bounded buffer UFCS helpers (`core/ufcs.goose`).
-Index searches return `-1` when no match is found, and `split_once*` returns
-`(s, "", false)` when the delimiter is absent.
+Bridges `goose_core::*` and `url::*` slice/buffer/integer operations onto UFCS
+receivers (`try_push`, `try_append`, `try_set`, `eq_ascii_fold`, `trim_lws`,
+`split_once_byte`, `parse_*`, `format_*`, `compact_wire_buffer`,
+`get_query_param_fast`, `has_query_param_fast`, `is_valid_base64*`,
+`append_u*_be`).
 
 ### `core/io/`: Zero-Copy Buffers & Cursors
 
@@ -438,67 +361,20 @@ functions abort decompression immediately with
 `CompressError.OutputLimitExceeded` if uncompressed output exceeds
 `max_output_len`.
 
-### `core/math/`: Checked Arithmetic, Bit Manipulation & PRNG
+### `core/math/`: Non-Cryptographic Hashing & Flat SWAR Index
 
 ```goose
-// core/math/ct.goose & core/math/arithmetic.goose
-struct CheckedU64 { val: u64, overflow: bool }
-struct CheckedI64 { val: i64, overflow: bool }
-fn ct_is_zero_u32(x: u32) -> u32            fn ct_is_zero_u64(x: u64) -> u64
-fn ct_eq_u32(a: u32, b: u32) -> u32
-fn ct_lt_u32(a: u32, b: u32) -> u32         fn ct_lt_u64(a: u64, b: u64) -> u64
-fn ct_select_u32(mask: u32, a: u32, b: u32) -> u32
-fn ct_select_u64(mask: u64, a: u64, b: u64) -> u64
-fn ct_min_u64(a: u64, b: u64) -> u64        fn ct_max_u64(a: u64, b: u64) -> u64
-fn clamp_i64(val: i64, lo: i64, hi: i64) -> i64
-fn mul_wide_u64(a: u64, b: u64) -> u64, u64
-fn wymum(a: u64, b: u64) -> u64
-fn add_sat_u32(a: u32, b: u32) -> u32       fn add_sat_u64(a: u64, b: u64) -> u64
-fn sub_sat_u32(a: u32, b: u32) -> u32       fn sub_sat_u64(a: u64, b: u64) -> u64
-fn mul_sat_u32(a: u32, b: u32) -> u32       fn mul_sat_u64(a: u64, b: u64) -> u64
-fn add_checked_u64(a: u64, b: u64) -> CheckedU64
-fn mul_checked_i64(a: i64, b: i64) -> CheckedI64
-fn rem_euclid_i64(a: i64, b: i64) -> i64    fn div_euclid_i64(a: i64, b: i64) -> i64
-
-// core/math/bits.goose & core/math/hash.goose
-fn rotl32(x: u32, k: u32) -> u32            fn rotr32(x: u32, k: u32) -> u32
-fn rotl64(x: u64, k: u32) -> u64            fn rotr64(x: u64, k: u32) -> u64
-fn is_pow2_u64(x: u64) -> bool              fn next_pow2_u64(x: u64) -> u64
-fn read_be_u16(b: const u8[:], off: i64 = 0) -> u16
-fn read_be_u24(b: const u8[:], off: i64 = 0) -> u32
-fn read_be_u32(b: const u8[:], off: i64 = 0) -> u32
-fn read_be_u64(b: const u8[:], off: i64 = 0) -> u64
-fn write_be_u16_at(b: u8[:], off: i64, val: u16)
-fn write_be_u32_at(b: u8[:], off: i64, val: u32)
-fn write_be_u64_at(b: u8[:], off: i64, val: u64)
-fn read_le_u16(b: const u8[:], off: i64 = 0) -> u16
-fn read_le_u32(b: const u8[:], off: i64 = 0) -> u32
-fn read_le_u64(b: const u8[:], off: i64 = 0) -> u64
-fn write_le_u16<B>(out: B&, val: u16)
-fn write_le_u32<B>(out: B&, val: u32)
-fn write_le_u64<B>(out: B&, val: u64)
-fn swar_has_zero_byte(w: u64) -> bool
-fn swar_has_byte(w: u64, target: u8) -> bool
-fn swar_has_ctl_or_del(w: u64) -> bool
+// core/math/hash.goose
 fn fnv1a_32(data: const u8[:]) -> u32       fn fnv1a_64(data: const u8[:]) -> u64
 fn wyhash64(data: const u8[:], seed: u64 = 0) -> u64
 fn wyhash64_with_secret(data: const u8[:], seed: u64, secret: const u64[4]&) -> u64
 fn hash_combine_u64(seed: u64, val: u64) -> u64
-
-// core/math/random.goose
-struct WyRand { .. }
-fn splitmix64(state: u64&) -> u64
-fn new_wyrand(seed: u64) -> WyRand
-fn next_u64(rng: WyRand&) -> u64            fn next_u32(rng: WyRand&) -> u32
-fn fast_range_biased_u64(random_word: u64, range: u64) -> u64
-fn fast_range_unbiased_u32(rng: WyRand&, range: u32) -> u32
 ```
 
-Includes branchless integer masks (`core/math/ct.goose`), saturating and checked
-arithmetic (`core/math/arithmetic.goose`), big-endian and little-endian wire
-encoders and SWAR word predicates (`core/math/bits.goose`), FNV-1a and WyHash64
-non-cryptographic hashes (`core/math/hash.goose`), and SplitMix64, WyRand, and
-Lemire divisionless range reduction (`core/math/random.goose`).
+Includes FNV-1a and WyHash64 non-cryptographic hashes (`core/math/hash.goose`)
+and the SWAR flat hash index (`core/math/flat_index.goose`). Checked/saturating
+arithmetic, endian codecs, bit helpers, and `WyRand` live in
+`Lemon4ksan/goose-core@v0.1.0`.
 
 ### `core/time/`: Clocks, Durations & RFC Date Formatting
 
@@ -549,45 +425,6 @@ calendar algorithms (`core/time/calendar.goose`), UTC wall-clock timestamps
 (`core/time/time.goose`), and RFC 3339 and RFC 9110 §5.6.7 HTTP date
 (`IMF-fixdate`, `rfc850-date`, `asctime-date`) parsers and formatters
 (`core/time/format.goose`).
-
-### `core/url/`: WHATWG URL & Origin Parsing
-
-```goose
-// core/url/types.goose & core/url/parser.goose
-enum UrlParseError { .. }                   enum OriginKind { .. }
-struct Url { .. }                           struct UrlView { .. }
-struct Origin { .. }                        struct RegistrableSite { .. }
-fn parse_url(raw: const u8[:]) -> Url, bool
-fn parse_url_with_base(raw: const u8[:], base: const Url&) -> Url, bool
-fn effective_port(u: const Url&) -> u16
-fn is_http_or_https(u: const Url&) -> bool
-fn is_secure_scheme(u: const Url&) -> bool
-fn normalize_http_target_uri<B>(raw_path: const u8[:], out: B&)
-fn parse_url_view(raw: const u8[:]) -> UrlView, bool
-fn validate_host_punycode_labels(host: const u8[:]) -> bool
-
-// core/url/path.goose, core/url/origin.goose & core/url/query.goose
-fn percent_decode<B>(src: const u8[:], out: B&) -> bool
-fn is_file_url(u: const Url&) -> bool
-fn resolve_endpoint(base_url: const Url&, ref_str: const u8[:]) -> Url, bool
-fn parse_endpoint(raw: const u8[:]) -> Url, bool
-fn strip_ipv6_zone_id(host: const u8[:]) -> const u8[:]
-fn origin_from_url(u: const Url&) -> Origin
-fn extract_etld_plus_one(host: const u8[:]) -> const u8[:]
-fn is_same_origin(a: const Origin&, b: const Origin&) -> bool
-fn is_same_origin_url(a: const Url&, b: const Url&) -> bool
-fn serialize_origin<B>(orig: const Origin&, out: B&)
-enum QueryParamMatch { Missing, Valueless, Value }
-fn get_query_param_fast<B>(raw_query: const u8[:], key: const u8[:], out: B&) -> QueryParamMatch
-fn has_query_param_fast(raw_query: const u8[:], key: const u8[:]) -> bool
-fn append_query_component<B>(raw: const u8[:], out: B&) -> bool
-```
-
-Implements owned (`Url`) and borrowed (`UrlView`) URL parsing and IDNA Punycode
-label validation (`core/url/types.goose`, `core/url/parser.goose`), endpoint
-resolution and percent-encoding (`core/url/path.goose`), RFC 6454 origin
-comparison and public suffix (`eTLD+1`) extraction (`core/url/origin.goose`),
-and zero-copy query string lookup (`core/url/query.goose`).
 
 ## Public API
 

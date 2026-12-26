@@ -7,6 +7,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -291,7 +293,7 @@ fn test_jwe_introspection_and_device(t: lit::T&) {
     t.run("OAuth2 Introspection & Device Grant RFC 7662 / 7617 / 8628") { sub =>
         var form: u8[..256] = [];
         sub.assert_true(auth::encode_token_endpoint_form("tok+1/2=3", auth::TokenTypeHint.AccessToken, form), "encode access_token form");
-        sub.assert_true(core::contains(form[..], "token_type_hint=access_token"), "hint=access_token");
+        sub.assert_true(goose_core::contains(form[..], "token_type_hint=access_token"), "hint=access_token");
         sub.assert_true(auth::encode_token_endpoint_form("ref1", auth::TokenTypeHint.RefreshToken, form), "encode refresh_token form");
         sub.assert_true(auth::encode_token_endpoint_form("t2", auth::TokenTypeHint.None, form), "encode hint None");
         sub.assert_false(auth::encode_token_endpoint_form("", auth::TokenTypeHint.None, form), "empty token rejected");

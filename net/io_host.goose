@@ -19,6 +19,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import net.driver;
 import .tcp;
@@ -332,14 +333,14 @@ fn send_accel_slab_tx2(
         host.links[slot].want_write = true;
         return 0, core::IoError.WouldBlock;
     }
-    let total_len = core::add_sat_i64(head.len, tail.len);
+    let total_len = goose_core::add_sat_i64(head.len, tail.len);
     let chunk_len = min(total_len, net_internal::NET_HOST_ACCEL_CHUNK);
     let h_copy = min(head.len, chunk_len);
-    let t_copy = core::sub_sat_i64(chunk_len, h_copy);
+    let t_copy = goose_core::sub_sat_i64(chunk_len, h_copy);
     let tx_off_u32 = net_internal::host_rio_tx_offset(slot);
     let tx_off = tx_off_u32 as i64;
-    let tx_mid = core::add_sat_i64(tx_off, h_copy);
-    let tx_end = core::add_sat_i64(tx_mid, t_copy);
+    let tx_mid = goose_core::add_sat_i64(tx_off, h_copy);
+    let tx_end = goose_core::add_sat_i64(tx_mid, t_copy);
     guard tx_off >= 0 && tx_off <= tx_mid && tx_mid <= tx_end && tx_end <= host.accel_slab.len &&
           h_copy >= 0 && h_copy <= head.len && t_copy >= 0 && t_copy <= tail.len else {
         return 0, core::IoError.BufferFull;
@@ -395,13 +396,13 @@ fn send_virtual_link2(
     let n_t, err_t = core::translate_send_result(rc_t, tail.len);
     if err_t == core::IoError.WouldBlock || err_t == core::IoError.ShortWrite {
         host.links[slot].want_write = true;
-        let sum = core::add_sat_i64(n_h, n_t) as i32;
+        let sum = goose_core::add_sat_i64(n_h, n_t) as i32;
         return sum, if sum > 0 { core::IoError.ShortWrite } else { err_t };
     }
     if err_t != core::IoError.None {
         return n_h, if n_h > 0 { core::IoError.ShortWrite } else { err_t };
     }
-    return core::add_sat_i64(n_h, n_t) as i32, core::IoError.None;
+    return goose_core::add_sat_i64(n_h, n_t) as i32, core::IoError.None;
 }
 
 // Writes `head` followed by `tail` in a single atomic submission on `link`.
@@ -431,7 +432,7 @@ fn link_send2(
         return send_accel_slab_tx2(host, slot, head, tail);
     }
     let rc = tcp_send2(host.links[slot].fd, head, tail);
-    let n, err = core::translate_send_result(rc, core::add_sat_i64(head.len, tail.len));
+    let n, err = core::translate_send_result(rc, goose_core::add_sat_i64(head.len, tail.len));
     if err == core::IoError.WouldBlock || err == core::IoError.ShortWrite {
         guard slot >= 0 && slot < host.links.len else { return n, err; }
         host.links[slot].want_write = true;
@@ -505,8 +506,8 @@ fn link_add_timer(
     now_ns:   u64,
 ) -> bool {
     guard host.is_open && timer_id != 0 && owner != 0 else { return false; }
-    let deadline = core::add_sat_u64(now_ns, core::mul_sat_u64(delay_ms, net_internal::NET_HOST_NANOS_MS));
-    let interval = if periodic { core::mul_sat_u64(delay_ms, net_internal::NET_HOST_NANOS_MS) } else { 0 };
+    let deadline = goose_core::add_sat_u64(now_ns, goose_core::mul_sat_u64(delay_ms, net_internal::NET_HOST_NANOS_MS));
+    let interval = if periodic { goose_core::mul_sat_u64(delay_ms, net_internal::NET_HOST_NANOS_MS) } else { 0 };
     if host.active_timers > 0 {
         for i in host.timers.len {
             if host.timers[i].active && host.timers[i].timer_id == timer_id {
@@ -537,7 +538,7 @@ fn link_add_timer(
         owner:       owner,
         active:      true,
     };
-    host.active_timers = core::add_sat_i64(host.active_timers, 1);
+    host.active_timers = goose_core::add_sat_i64(host.active_timers, 1);
     return true;
 }
 
@@ -562,7 +563,7 @@ fn link_cancel_timer(host: Host&, timer_id: u64) -> bool {
 // Returns the earliest active timer deadline on `host` in nanoseconds, or `(0, false)`.
 fn host_next_timer_ns(host: const Host&) -> u64, bool {
     guard host.is_open && host.active_timers > 0 else { return 0, false; }
-    var earliest = core::U64_MAX;
+    var earliest = goose_core::U64_MAX;
     var found: bool = false;
     for i in host.timers.len {
         if host.timers[i].active {

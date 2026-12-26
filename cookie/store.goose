@@ -17,6 +17,7 @@
 namespace wing_cookie;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import json;
 import .constants;
@@ -171,7 +172,7 @@ fn flush<B>(batcher: WriteBackBatcher&, now_ms: i64, out_sql: B&) -> i64, bool {
         guard ok else { return 0, false; }
     }
     committed = true;
-    batcher.total_committed_ops = core::add_sat_i64(batcher.total_committed_ops, op_count);
+    batcher.total_committed_ops = goose_core::add_sat_i64(batcher.total_committed_ops, op_count);
     batcher.last_commit_ms = now_ms;
     batcher.ops.clear();
     return op_count, true;
@@ -188,7 +189,7 @@ fn drain<C>(batcher: WriteBackBatcher&, now_ms: i64, out_ops: C&) -> i64, bool {
         guard out_ops.try_push(op) else { return 0, false; }
     }
     committed = true;
-    batcher.total_committed_ops = core::add_sat_i64(batcher.total_committed_ops, op_count);
+    batcher.total_committed_ops = goose_core::add_sat_i64(batcher.total_committed_ops, op_count);
     batcher.last_commit_ms = now_ms;
     batcher.ops.clear();
     return op_count, true;
@@ -208,9 +209,9 @@ fn wing_cookie_internal::try_append_cookie_pair<B>(
     }
     let delim_len: i64 = if with_delim { 2 } else { 0 };
     let eq_len:    i64 = if cookie_val.name.len > 0 { 1 } else { 0 };
-    let pair_len = core::add_sat_i64(cookie_val.name.len, core::add_sat_i64(eq_len, cookie_val.value.len));
-    let needed = core::add_sat_i64(delim_len, pair_len);
-    guard core::add_sat_i64(out.len, needed) <= cookie_internal::MAX_COOKIE_HEADER_LEN else {
+    let pair_len = goose_core::add_sat_i64(cookie_val.name.len, goose_core::add_sat_i64(eq_len, cookie_val.value.len));
+    let needed = goose_core::add_sat_i64(delim_len, pair_len);
+    guard goose_core::add_sat_i64(out.len, needed) <= cookie_internal::MAX_COOKIE_HEADER_LEN else {
         return false;
     }
 
@@ -269,9 +270,9 @@ fn parse_server_cookie_header<C>(
 ) {
     guard raw_header.len > 0 else { return; }
 
-    var tok = core::make_byte_tokenizer(raw_header, ';');
+    var tok = goose_core::make_byte_tokenizer(raw_header, ';');
     loop {
-        let pair_slice, ok = core::token_next(tok);
+        let pair_slice, ok = goose_core::token_next(tok);
         guard ok && out.len < max_cookies else { break; }
         guard cookie_internal::parse_single_server_cookie_pair(pair_slice, now_us, out) else { break; }
     }
@@ -409,11 +410,11 @@ inline fn wing_cookie_internal::try_import_netscape_cookie(
 fn wing_cookie_internal::next_netscape_line(content: const u8[:], pos: i64&) -> const u8[:], bool {
     let start_pos = pos;
     guard start_pos >= 0 && start_pos < content.len else { return "", false; }
-    let skip = core::find_not_byteset(content[start_pos..], "\r\n");
+    let skip = goose_core::find_not_byteset(content[start_pos..], "\r\n");
     guard skip >= 0 else { return "", false; }
     let line_start = start_pos + skip;
     guard line_start >= 0 && line_start < content.len else { return "", false; }
-    let eol_rel = core::find_byteset(content[line_start..], "\r\n");
+    let eol_rel = goose_core::find_byteset(content[line_start..], "\r\n");
     let line_end = if eol_rel >= 0 { line_start + eol_rel } else { content.len };
     guard line_end >= line_start && line_end <= content.len else { return "", false; }
     pos = line_end;
@@ -500,7 +501,7 @@ fn try_parse_netscape_cookie_line(raw_line: const u8[:]) -> CanonicalCookie, boo
     cookie_internal::populate_netscape_cookie_fields(
         result, subdom_part, p_part, sec_part, exp_part, is_httponly,
     );
-    core::make_ascii_lowercase(result.domain[..]);
+    goose_core::make_ascii_lowercase(result.domain[..]);
 
     let psl_check_dom, _ = result.domain[..].strip_prefix(".");
     if !result.host_only && is_public_suffix_domain(psl_check_dom) {
@@ -516,7 +517,7 @@ inline fn wing_cookie_internal::append_json_bool_field<B>(out: B&, key: const u8
     var committed = false;
     defer if !committed { out.resize(saved_len); };
     let lit: const u8[:] = if val { "true," } else { "false," };
-    guard core::try_format_json_key(out, key) && out.try_append(lit) else {
+    guard goose_core::try_format_json_key(out, key) && out.try_append(lit) else {
         return false;
     }
     committed = true;
@@ -527,8 +528,8 @@ inline fn wing_cookie_internal::append_json_str_field<B>(out: B&, key: const u8[
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    guard core::try_format_json_key(out, key)
-        && core::try_format_json_string(out, val)
+    guard goose_core::try_format_json_key(out, key)
+        && goose_core::try_format_json_string(out, val)
         && out.try_push(',') else {
         return false;
     }
@@ -540,7 +541,7 @@ inline fn wing_cookie_internal::append_json_i64_field<B>(out: B&, key: const u8[
     let saved_len = out.len;
     var committed = false;
     defer if !committed { out.resize(saved_len); };
-    guard core::try_format_json_key(out, key)
+    guard goose_core::try_format_json_key(out, key)
         && cookie_internal::try_append_i64_dec(val, out)
         && out.try_push(',') else {
         return false;
@@ -587,7 +588,7 @@ fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::
         && cookie_internal::append_json_str_field(
             out, "source_scheme", cookie_internal::source_scheme_to_string(cookie_val.source_scheme),
         )
-        && core::try_format_json_key(out, "source_port")
+        && goose_core::try_format_json_key(out, "source_port")
         && cookie_internal::try_append_i64_dec(cookie_val.source_port as i64, out)
         && out.try_push('}') else {
         return false;
@@ -715,7 +716,7 @@ inline fn wing_cookie_internal::append_sqlite_encrypted_value<B>(enc: const u8[:
     guard out.try_append("X'") else { return false; }
     for b in enc {
         var hex_pair: u8[..4] = [];
-        core::format_u8_hex(b, hex_pair, false);
+        goose_core::format_u8_hex(b, hex_pair, false);
         if hex_pair.len < 2 {
             guard out.try_push('0') else { return false; }
         }
@@ -790,7 +791,7 @@ fn wing_cookie_internal::coalesce_store_mutation(
         if existing_op == cookie::StoreOpType.InsertOrUpdate {
             cookie_internal::remove_ordered_at(batcher.ops, op_idx);
         }
-        batcher.total_coalesced_ops = core::add_sat_i64(batcher.total_coalesced_ops, 1);
+        batcher.total_coalesced_ops = goose_core::add_sat_i64(batcher.total_coalesced_ops, 1);
         return true;
     }
     let slot .= batcher.ops[op_idx];
@@ -802,7 +803,7 @@ fn wing_cookie_internal::coalesce_store_mutation(
         slot.cookie.creation_seq = orig_seq;
     }
     slot.op_type = cookie::StoreOpType.InsertOrUpdate;
-    batcher.total_coalesced_ops = core::add_sat_i64(batcher.total_coalesced_ops, 1);
+    batcher.total_coalesced_ops = goose_core::add_sat_i64(batcher.total_coalesced_ops, 1);
     return true;
 }
 
@@ -905,7 +906,7 @@ fn wing_cookie_internal::populate_netscape_cookie_fields(
     let expires_sec, parse_ok = expires_str.parse_i64_dec();
     if parse_ok && expires_sec > 0 {
         let safe_sec = min(expires_sec, 9000000000000);
-        cookie_ref.expires_utc = core::mul_sat_i64(safe_sec, 1000000);
+        cookie_ref.expires_utc = goose_core::mul_sat_i64(safe_sec, 1000000);
         cookie_ref.persistent = true;
     }
 }
@@ -916,8 +917,8 @@ fn wing_cookie_internal::peek_json_byte(r: json::Reader&) -> u8 {
         r.pos = r.text.len;
         return 0;
     }
-    let skip = core::find_not_byteset(r.text[cur..], " \t\r\n");
-    let pos = if skip >= 0 { core::add_sat_i64(cur, skip) } else { r.text.len };
+    let skip = goose_core::find_not_byteset(r.text[cur..], " \t\r\n");
+    let pos = if skip >= 0 { goose_core::add_sat_i64(cur, skip) } else { r.text.len };
     guard pos >= 0 && pos < r.text.len else {
         r.pos = r.text.len;
         return 0;
@@ -1011,40 +1012,40 @@ fn wing_cookie_internal::read_json_cookie_string_member(
     ok:           bool&,
 ) -> bool {
     if key == "name" {
-        if !core::read_json_string_into(json_reader, cookie_ref.name) { ok = false; }
+        if !goose_core::read_json_string_into(json_reader, cookie_ref.name) { ok = false; }
         return true;
     }
     if key == "value" {
-        if !core::read_json_string_into(json_reader, cookie_ref.value) { ok = false; }
+        if !goose_core::read_json_string_into(json_reader, cookie_ref.value) { ok = false; }
         return true;
     }
     if key == "encrypted_value_b64" {
         var b64_tmp: u8[..512] = [];
-        if !core::read_json_string_into(json_reader, b64_tmp) ||
+        if !goose_core::read_json_string_into(json_reader, b64_tmp) ||
             !core::base64_decode(b64_tmp[..], cookie_ref.encrypted_value) {
             ok = false;
         }
         return true;
     }
     if key == "encrypted_value" {
-        if !core::read_json_string_into(json_reader, cookie_ref.encrypted_value) { ok = false; }
+        if !goose_core::read_json_string_into(json_reader, cookie_ref.encrypted_value) { ok = false; }
         return true;
     }
     if key == "domain" {
-        if !core::read_json_string_into(json_reader, cookie_ref.domain) { ok = false; }
+        if !goose_core::read_json_string_into(json_reader, cookie_ref.domain) { ok = false; }
         return true;
     }
     if key == "path" {
-        if !core::read_json_string_into(json_reader, cookie_ref.path) { ok = false; return true; }
+        if !goose_core::read_json_string_into(json_reader, cookie_ref.path) { ok = false; return true; }
         if cookie_ref.path.len > 0 { cookie_ref.has_path_attr = true; }
         return true;
     }
     if key == "partition_key" {
-        if !core::read_json_string_into(json_reader, cookie_ref.partition_key) { ok = false; }
+        if !goose_core::read_json_string_into(json_reader, cookie_ref.partition_key) { ok = false; }
         return true;
     }
     if key == "same_site" {
-        guard core::read_json_string_into(json_reader, enum_scratch) else { ok = false; return true; }
+        guard goose_core::read_json_string_into(json_reader, enum_scratch) else { ok = false; return true; }
         cookie_ref.same_site = if enum_scratch[..].eq_ascii_fold("default") {
             cookie::SameSite.Default
         } else {
@@ -1053,12 +1054,12 @@ fn wing_cookie_internal::read_json_cookie_string_member(
         return true;
     }
     if key == "priority" {
-        guard core::read_json_string_into(json_reader, enum_scratch) else { ok = false; return true; }
+        guard goose_core::read_json_string_into(json_reader, enum_scratch) else { ok = false; return true; }
         cookie_ref.priority = cookie::parse_priority(enum_scratch[..]);
         return true;
     }
     if key == "source_scheme" {
-        guard core::read_json_string_into(json_reader, enum_scratch) else { ok = false; return true; }
+        guard goose_core::read_json_string_into(json_reader, enum_scratch) else { ok = false; return true; }
         cookie_ref.source_scheme = cookie_internal::parse_source_scheme(enum_scratch[..]);
         return true;
     }

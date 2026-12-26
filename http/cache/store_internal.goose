@@ -14,6 +14,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.cache.cache_control;
@@ -46,7 +48,7 @@ inline fn resolve_cache_now_ms(cur_now_sec: i64, cur_mono_ns: u64) -> i64 {
         return min(ms_u, MAX_CACHE_I64_U64) as i64;
     }
     guard cur_now_sec > 0 else { return 0; }
-    let ms_u = core::mul_sat_u64(cur_now_sec as u64, 1000);
+    let ms_u = goose_core::mul_sat_u64(cur_now_sec as u64, 1000);
     return min(ms_u, MAX_CACHE_I64_U64) as i64;
 }
 
@@ -218,7 +220,7 @@ fn evaluate_matched_cache_entry(
         dec.revalidate_in_background = metrics.stale_while_revalidate_allowed;
         let cs_entry = http::CacheStatusEntry {
             hit: true,
-            ttl: max(0, core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec)),
+            ttl: max(0, goose_core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec)),
             ..
         };
         attach_cache_status_header(options, cs_entry, dec.cached_response);
@@ -375,7 +377,7 @@ fn upsert_cache_entry(
     }
 
     if cache.entries.try_push(entry) {
-        let new_idx = core::sub_sat_i64(cache.entries.len, 1) as i32;
+        let new_idx = goose_core::sub_sat_i64(cache.entries.len, 1) as i32;
         lru_push_front(cache, new_idx);
         return new_idx;
     }
@@ -506,7 +508,7 @@ fn store_cacheable_response(
     }
 
     let store_idx = upsert_cache_entry(cache, entry, req.headers);
-    cache.total_stores = core::add_sat_i64(cache.total_stores, 1);
+    cache.total_stores = goose_core::add_sat_i64(cache.total_stores, 1);
     var cs_store = http::CacheStatusEntry {
         stored:     true,
         fwd_status: resp.status_code,
@@ -523,8 +525,8 @@ fn store_cacheable_response(
 fn invalidate_target_if_same_origin(
     cache:       http::Cache&,
     header_raw:  const u8[:],
-    base_url:    const core::Url&,
-    base_orig:   const core::Origin&,
+    base_url:    const url::Url&,
+    base_orig:   const url::Origin&,
     base_is_rel: bool = false,
 ) -> i64 {
     var inv_key: u8[..2048] = [];
@@ -691,7 +693,7 @@ fn invalidate_scalable_group(
     guard base_url.len > 0 else { return 0; }
     let parsed_base, base_is_rel, ok_base = parse_cache_url_for_origin(base_url);
     guard ok_base else { return 0; }
-    let base_orig = core::origin_from_url(parsed_base);
+    let base_orig = url::origin(parsed_base);
     guard base_orig.scheme.len > 0 else { return 0; }
 
     var count: i64 = 0;
@@ -720,7 +722,7 @@ fn invalidate_scalable_on_unsafe(
     var count = invalidate_scalable_matching_url(cache, target_url);
     let base_url, base_is_rel, ok_b = parse_cache_url_for_origin(target_url);
     guard ok_b else { return count; }
-    let base_orig = core::origin_from_url(base_url);
+    let base_orig = url::origin(base_url);
     var inv_key: u8[..2048] = [];
     if resolve_same_origin_invalidation_key(resp.header("Location"), base_url, base_orig, base_is_rel, inv_key) {
         count += invalidate_scalable_matching_url(cache, inv_key[..]);
@@ -951,7 +953,7 @@ fn store_scalable_response_with_ts(
 
     let store_idx = upsert_scalable_cache_entry(cache, entry, req.headers);
     guard store_idx >= 0 else { return false; }
-    cache.total_stores = core::add_sat_i64(cache.total_stores, 1);
+    cache.total_stores = goose_core::add_sat_i64(cache.total_stores, 1);
     var cs_store = http::CacheStatusEntry {
         stored:     true,
         fwd_status: resp.status_code,

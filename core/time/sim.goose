@@ -6,18 +6,17 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import os;
-import core.math.arithmetic;
-import core.math.random;
 
 const SIM_RNG_DOMAIN_MIX: u64 = 0x517cc1b727220a95;
 
 struct SimControlState {
-    clock_active: bool   = false,
-    clock_ns:     i64    = 0,
-    rng_active:   bool   = false,
-    rng_epoch:    u64    = 0,
-    rng_state:    WyRand = WyRand { state: 0x9e3779b97f4a7c15 },
+    clock_active: bool               = false,
+    clock_ns:     i64                = 0,
+    rng_active:   bool               = false,
+    rng_epoch:    u64                = 0,
+    rng_state:    goose_core::WyRand = goose_core::WyRand { state: 0x9e3779b97f4a7c15 },
 }
 
 var g_sim: SimControlState = SimControlState { .. };
@@ -46,7 +45,7 @@ fn sim_clock_set(now_ns: i64) {
 // Advances the deterministic virtual clock forward by `delta_ns` nanoseconds.
 fn sim_clock_advance(delta_ns: i64) -> i64 {
     if delta_ns > 0 {
-        g_sim.clock_ns = add_sat_i64(g_sim.clock_ns, delta_ns);
+        g_sim.clock_ns = goose_core::add_sat_i64(g_sim.clock_ns, delta_ns);
     }
     return g_sim.clock_ns;
 }
@@ -62,9 +61,9 @@ inline fn sim_now_ns() -> i64 {
 // Enables deterministic simulation entropy derived solely from `seed`.
 fn sim_rng_enable(seed: u64) {
     var sm = seed ^ SIM_RNG_DOMAIN_MIX;
-    let mixed = splitmix64(sm);
-    g_sim.rng_state = new_wyrand(mixed);
-    g_sim.rng_epoch = add_sat_u64(g_sim.rng_epoch, 1);
+    let mixed = goose_core::splitmix64(sm);
+    g_sim.rng_state = goose_core::new_wyrand(mixed);
+    g_sim.rng_epoch = goose_core::add_sat_u64(g_sim.rng_epoch, 1);
     g_sim.rng_active = true;
 }
 
@@ -85,7 +84,7 @@ inline fn sim_rng_epoch() -> u64 {
 
 // Draws the next 64-bit deterministic word from the active simulation PRNG stream.
 inline fn sim_rng_next_u64() -> u64 {
-    return next_u64(g_sim.rng_state);
+    return goose_core::next_u64(g_sim.rng_state);
 }
 
 // Fills `dst` with deterministic pseudo-random bytes when simulation entropy is active.
@@ -97,7 +96,7 @@ fn sim_rng_fill(dst: u8[:]) -> bool {
         let pos = blk * 8;
         let end = min(pos + 8, dst.len);
         guard pos >= 0 && end >= pos && end <= dst.len else { break; }
-        var word = next_u64(g_sim.rng_state);
+        var word = goose_core::next_u64(g_sim.rng_state);
         let chunk = dst[pos..end];
         for &b in chunk {
             b = (word & 0xFF) as u8;
@@ -110,7 +109,7 @@ fn sim_rng_fill(dst: u8[:]) -> bool {
 // Draws a 64-bit entropy seed from the simulation PRNG when active, or `sim_now_ns()`.
 inline fn sim_entropy_u64() -> u64 {
     if g_sim.rng_active {
-        return next_u64(g_sim.rng_state);
+        return goose_core::next_u64(g_sim.rng_state);
     }
     return sim_now_ns() as u64;
 }

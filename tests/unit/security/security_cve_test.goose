@@ -15,6 +15,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -27,7 +29,6 @@ namespace http3 = wing_http3;
 namespace net = wing_net;
 namespace realtime = wing_realtime;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
 namespace server = wing_server;
 namespace server_internal = wing_server_internal;
 namespace tls = wing_tls;
@@ -689,7 +690,7 @@ fn test_rfc6055_fqdn_trailing_dot_cookie_matching(t: lit::T&) {
 fn append_numbered_headers<B>(dst: B&, count: i64) {
     for i in count {
         dst.append("X-N");
-        core::format_u64_dec(i as u64, dst);
+        goose_core::format_u64_dec(i as u64, dst);
         dst.append(": v\r\n");
     }
 }
@@ -1029,21 +1030,21 @@ fn test_adversarial_cookie_url(t: lit::T&) {
     };
 
     t.run("AW-URL-01: double :: in IPv6 rejected") { sub =>
-        let view, err = core::parse_url_view("http://[2001::db8::1]/");
+        let view, err = url::parse_view("http://[2001::db8::1]/");
         sub.assert_false(view.valid, "double :: IPv6 host must not parse");
-        sub.assert_true(err == core::UrlParseError.InvalidIpv6, "double :: yields InvalidIpv6");
+        sub.assert_true(err == url::ParseError.InvalidIpv6, "double :: yields InvalidIpv6");
     };
 
     t.run("AW-URL-02: non-hex IPv6 group rejected") { sub =>
-        let view, err = core::parse_url_view("http://[2001:db8:zzzz::1]/");
+        let view, err = url::parse_view("http://[2001:db8:zzzz::1]/");
         sub.assert_false(view.valid, "non-hex IPv6 group must not parse");
-        sub.assert_true(err == core::UrlParseError.InvalidIpv6, "non-hex group yields InvalidIpv6");
+        sub.assert_true(err == url::ParseError.InvalidIpv6, "non-hex group yields InvalidIpv6");
     };
 
     t.run("AW-URL-03: unclosed bracket rejected") { sub =>
-        let view, err = core::parse_url_view("http://[2001:db8::1/");
+        let view, err = url::parse_view("http://[2001:db8::1/");
         sub.assert_false(view.valid, "unclosed IPv6 bracket must not parse");
-        sub.assert_true(err == core::UrlParseError.InvalidIpv6, "unclosed bracket yields InvalidIpv6");
+        sub.assert_true(err == url::ParseError.InvalidIpv6, "unclosed bracket yields InvalidIpv6");
     };
 }
 
@@ -1163,12 +1164,12 @@ fn test_chunked_cve_2019_16276(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_ipv6_mapped_ipv4_ssrf_cve_2024_24790(t: lit::T&) {
     // CVE-2024-24790: IPv4-mapped IPv6 loopback & private addresses must be detected
-    t.assert_true(security::is_private_or_reserved_ip("::ffff:127.0.0.1"), "::ffff:127.0.0.1 must be private");
-    t.assert_true(security::is_private_or_reserved_ip("0:0:0:0:0:ffff:10.0.0.1"), "0:0:0:0:0:ffff:10.0.0.1 must be private");
-    t.assert_true(security::is_private_or_reserved_ip("::ffff:192.168.1.1"), "::ffff:192.168.1.1 must be private");
-    t.assert_true(security::is_private_or_reserved_ip("::ffff:169.254.169.254"), "::ffff:169.254.169.254 must be private");
+    t.assert_true(url::is_private_or_reserved_ip("::ffff:127.0.0.1"), "::ffff:127.0.0.1 must be private");
+    t.assert_true(url::is_private_or_reserved_ip("0:0:0:0:0:ffff:10.0.0.1"), "0:0:0:0:0:ffff:10.0.0.1 must be private");
+    t.assert_true(url::is_private_or_reserved_ip("::ffff:192.168.1.1"), "::ffff:192.168.1.1 must be private");
+    t.assert_true(url::is_private_or_reserved_ip("::ffff:169.254.169.254"), "::ffff:169.254.169.254 must be private");
     // Public IP must not be flagged
-    t.assert_false(security::is_private_or_reserved_ip("::ffff:8.8.8.8"), "::ffff:8.8.8.8 is public");
+    t.assert_false(url::is_private_or_reserved_ip("::ffff:8.8.8.8"), "::ffff:8.8.8.8 is public");
 }
 
 // ----------------------------------------------------------------------------
@@ -1200,12 +1201,12 @@ fn test_http2_initial_window_flood_cve_2026_78669(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_punycode_validation_cve_2026_39821_and_97044(t: lit::T&) {
     // CVE-2026-39821: Pure ASCII Punycode label (e.g. xn--test-) must be rejected
-    t.assert_false(core::validate_punycode_label("xn--test-"), "Pure ASCII xn--test- must be rejected");
-    t.assert_true(core::validate_punycode_label("xn--fsqu00a"), "Valid Punycode label must pass");
+    t.assert_false(url::validate_punycode_label("xn--test-"), "Pure ASCII xn--test- must be rejected");
+    t.assert_true(url::validate_punycode_label("xn--fsqu00a"), "Valid Punycode label must pass");
 
     // CVE-2026-97044: IDNA domain bounds validation
-    t.assert_true(core::validate_idna_domain_bounds("example.com"), "Standard domain passes");
-    t.assert_false(core::validate_idna_domain_bounds("xn--test-.com"), "Domain with pure ASCII Punycode rejected");
+    t.assert_true(url::validate_idna_domain_bounds("example.com"), "Standard domain passes");
+    t.assert_false(url::validate_idna_domain_bounds("xn--test-.com"), "Domain with pure ASCII Punycode rejected");
 }
 
 // ----------------------------------------------------------------------------
@@ -1225,15 +1226,15 @@ fn test_error_sanitization_cve_2026_42507(t: lit::T&) {
     let untrusted: const u8[:] = "Bad\r\nSet-Cookie: evil\x00";
     var clean_buf: u8[..64] = [];
     http::sanitize_untrusted_for_error(untrusted, clean_buf);
-    t.assert_false(core::contains_byte(clean_buf[..], '\r'), "CR must be removed/replaced");
-    t.assert_false(core::contains_byte(clean_buf[..], '\n'), "LF must be removed/replaced");
-    t.assert_false(core::contains_byte(clean_buf[..], 0), "NUL must be removed/replaced");
+    t.assert_false(goose_core::contains_byte(clean_buf[..], '\r'), "CR must be removed/replaced");
+    t.assert_false(goose_core::contains_byte(clean_buf[..], '\n'), "LF must be removed/replaced");
+    t.assert_false(goose_core::contains_byte(clean_buf[..], 0), "NUL must be removed/replaced");
 }
 
 fn main() {
     let _ = net::tcp_init();
     var dummy: u8[4] = [0, 0, 0, 0];
-    core::make_ascii_lowercase(dummy[..]);
+    goose_core::make_ascii_lowercase(dummy[..]);
 
     var runner = lit::new_runner("CVE Regression Suite", lit::Verbosity.Verbose);
 

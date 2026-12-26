@@ -28,9 +28,9 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 import core.io.reactor;
 import core.io.cursor;
 import core.io.nest;
-import core.url.ip;
 import core.ufcs_base;

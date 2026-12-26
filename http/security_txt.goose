@@ -14,6 +14,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.meta_internal;
 
@@ -66,7 +67,7 @@ fn is_security_txt_path(path: const u8[:]) -> bool {
 //   returns: sec with status=SEC_TXT_OK, is_valid=true
 fn parse_security_txt(content: const u8[:], now_epoch: i64 = 0) -> SecurityTxt {
     var sec = SecurityTxt { .. };
-    var tok = core::make_byte_tokenizer(content, '\n');
+    var tok = goose_core::make_byte_tokenizer(content, '\n');
 
     loop {
         let line, ok = tok.token_next();

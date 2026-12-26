@@ -20,6 +20,7 @@
 namespace wing_fingerprint;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.tls;
 import rfc.h2;
@@ -394,7 +395,7 @@ fn try_rotate_profile_grease(profile: ClientProfile&, seed: u64) -> bool {
     defer if !committed { profile.tls = saved_tls; };
 
     var buf: u8[9] = [0; 9];
-    core::write_le_u64_at(buf[..], 0, seed);
+    goose_core::write_le_u64_at(buf[..], 0, seed);
     let i0 = core::fnv1a_64(buf[..]) % 16;
     buf[8] = 1;
     let i1 = (i0 + 1 + (core::fnv1a_64(buf[..]) % 15)) % 16;

@@ -17,6 +17,7 @@
 namespace wing_grpc;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.grpc;
 import http.headers;
@@ -99,12 +100,12 @@ fn decode_lpm_slice(wire: const u8[:], offset: u32) -> const u8[:], bool, u32, b
     guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else { return "", false, 0, false; }
     let is_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-    let len_val = core::read_be_u32(rem, 1);
+    let len_val = goose_core::read_be_u32(rem, 1);
     let body = rem[rfc::GRPC_LPM_HEADER_LEN..];
     guard len_val <= 0xFFFFFFFA && len_val <= body.len else {
         return "", false, 0, false;
     }
-    let total_consumed = core::add_sat_u64(rfc::GRPC_LPM_HEADER_LEN, len_val) as u32;
+    let total_consumed = goose_core::add_sat_u64(rfc::GRPC_LPM_HEADER_LEN, len_val) as u32;
     return body[..(len_val as i64)], is_compressed, total_consumed, true;
 }
 
@@ -149,10 +150,10 @@ fn reset(p: StreamParser&) {
 
 fn feed(p: StreamParser&, chunk: const u8[:]) -> bool {
     guard !p.has_error else { return false; }
-    let unread_len = core::sub_sat_i64(p.buf.len, p.read_pos) as u64;
-    let cur_total = core::add_sat_u64(unread_len, chunk.len as u64);
-    let max_wire = core::add_sat_u64(p.max_size, rfc::GRPC_LPM_HEADER_LEN);
-    let max_buf_wire = max(core::mul_sat_u64(max_wire, 4), 65536);
+    let unread_len = goose_core::sub_sat_i64(p.buf.len, p.read_pos) as u64;
+    let cur_total = goose_core::add_sat_u64(unread_len, chunk.len as u64);
+    let max_wire = goose_core::add_sat_u64(p.max_size, rfc::GRPC_LPM_HEADER_LEN);
+    let max_buf_wire = max(goose_core::mul_sat_u64(max_wire, 4), 65536);
     guard cur_total <= max_buf_wire else {
         p.has_error = true;
         return false;
@@ -161,7 +162,7 @@ fn feed(p: StreamParser&, chunk: const u8[:]) -> bool {
         if p.read_pos >= p.buf.len {
             p.buf.clear();
             p.read_pos = 0;
-        } else if core::add_sat_u64(p.buf.len as u64, chunk.len as u64) > max_wire {
+        } else if goose_core::add_sat_u64(p.buf.len as u64, chunk.len as u64) > max_wire {
             p.buf.compact_wire_buffer(p.read_pos);
             p.read_pos = 0;
         }
@@ -185,7 +186,7 @@ fn next_message<B>(p: StreamParser&, out: B&, out_compressed: bool&) -> bool {
         return false;
     }
 
-    let len_val = core::read_be_u32(tail, 1);
+    let len_val = goose_core::read_be_u32(tail, 1);
     let eff_max = if p.max_size > 0 { p.max_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
     guard len_val <= eff_max else {
         p.has_error = true;
@@ -197,7 +198,7 @@ fn next_message<B>(p: StreamParser&, out: B&, out_compressed: bool&) -> bool {
 
     guard out.try_set(body[..len_i64]) else { return false; }
     out_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
-    p.read_pos = core::add_sat_i64(p.read_pos, core::add_sat_i64(rfc::GRPC_LPM_HEADER_LEN, len_i64));
+    p.read_pos = goose_core::add_sat_i64(p.read_pos, goose_core::add_sat_i64(rfc::GRPC_LPM_HEADER_LEN, len_i64));
     if p.read_pos >= p.buf.len {
         p.buf.clear();
         p.read_pos = 0;
@@ -223,7 +224,7 @@ fn encode_web_trailers_full<B>(
     trailer_body.append("\r\n");
 
     if message.len > 0 {
-        let cap_limit = core::sub_sat_i64(core::sub_sat_i64(trailer_body.cap, trailer_body.len), 18);
+        let cap_limit = goose_core::sub_sat_i64(goose_core::sub_sat_i64(trailer_body.cap, trailer_body.len), 18);
         if cap_limit > 0 {
             var enc_msg: u8[..8192] = [];
             encode_message(message, enc_msg, cap_limit);
@@ -309,14 +310,14 @@ fn decode_web_frame<B>(
     let flag = rem[0];
     guard (flag & ~(rfc::GRPC_FLAG_COMPRESSED | rfc::GRPC_WEB_FLAG_TRAILERS)) == 0 else { return 0, false; }
 
-    let len_val = core::read_be_u32(rem, 1);
+    let len_val = goose_core::read_be_u32(rem, 1);
     let body = rem[5..];
     guard len_val <= 0xFFFFFFFA && body.len >= (len_val as i64) else { return 0, false; }
     guard out.try_set(body[..(len_val as i64)]) else { return 0, false; }
     out_is_trailers = (flag & rfc::GRPC_WEB_FLAG_TRAILERS) != 0;
     out_compressed = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-    return core::add_sat_u64(5, len_val) as u32, true;
+    return goose_core::add_sat_u64(5, len_val) as u32, true;
 }
 
 // Parses gRPC-Web body trailers block (HTTP/1-style headers) into status, message,
@@ -486,7 +487,7 @@ fn pb_write_varint<B>(val: u64, out: B&) -> bool {
 //   wire = [0x03, 'a', 'b', 'c'], idx = 0, wire_type = 2
 //   returns: true, idx = 4
 fn pb_skip_field(wire: const u8[:], idx: i64&, wire_type: u32) -> bool {
-    let rem = core::sub_sat_i64(wire.len, idx);
+    let rem = goose_core::sub_sat_i64(wire.len, idx);
     guard idx >= 0 && rem > 0 else { return false; }
     if wire_type == PB_WIRE_VARINT {
         var cur = idx;
@@ -496,20 +497,20 @@ fn pb_skip_field(wire: const u8[:], idx: i64&, wire_type: u32) -> bool {
     }
     if wire_type == PB_WIRE_I64 {
         guard rem >= 8 else { return false; }
-        idx = core::add_sat_i64(idx, 8);
+        idx = goose_core::add_sat_i64(idx, 8);
         return true;
     }
     if wire_type == PB_WIRE_LEN {
         var cur = idx;
         let len_u64, ok = pb_read_varint(wire, cur);
-        let tail = core::sub_sat_i64(wire.len, cur);
+        let tail = goose_core::sub_sat_i64(wire.len, cur);
         guard ok && len_u64 <= (tail as u64) else { return false; }
-        idx = core::add_sat_i64(cur, len_u64 as i64);
+        idx = goose_core::add_sat_i64(cur, len_u64 as i64);
         return true;
     }
     if wire_type == PB_WIRE_I32 {
         guard rem >= 4 else { return false; }
-        idx = core::add_sat_i64(idx, 4);
+        idx = goose_core::add_sat_i64(idx, 4);
         return true;
     }
     return false;
@@ -550,12 +551,12 @@ fn pb_read_varint_field(wire: const u8[:], field_num: u32) -> u64, bool {
 // Encodes a Protobuf varint field (`wire_type = 0`) for `field_num` into `out`.
 fn pb_write_varint_field<B>(field_num: u32, val: u64, out: B&) -> bool {
     guard field_num >= 1 && field_num <= PB_MAX_FIELD_NUM else { return false; }
-    let tag = core::shl_sat_u64(field_num, 3) | (PB_WIRE_VARINT as u64);
-    let total_len = core::add_sat_u64(
+    let tag = goose_core::shl_sat_u64(field_num, 3) | (PB_WIRE_VARINT as u64);
+    let total_len = goose_core::add_sat_u64(
         grpc_internal::protowire_varint_len(tag),
         grpc_internal::protowire_varint_len(val),
     ) as i64;
-    let needed = core::add_sat_i64(out.len, total_len);
+    let needed = goose_core::add_sat_i64(out.len, total_len);
     guard needed <= out.cap else { return false; }
     let _ = pb_write_varint(tag, out);
     return pb_write_varint(val, out);
@@ -601,7 +602,7 @@ fn pb_read_bytes_field(wire: const u8[:], field_num: u32) -> const u8[:], bool {
 fn pb_write_bytes_field<B>(field_num: u32, payload: const u8[:], out: B&) -> bool {
     guard field_num >= 1 && field_num <= PB_MAX_FIELD_NUM else { return false; }
     var hdr_tmp: u8[..32] = [];
-    let tag = core::shl_sat_u64(field_num, 3) | (PB_WIRE_LEN as u64);
+    let tag = goose_core::shl_sat_u64(field_num, 3) | (PB_WIRE_LEN as u64);
     let _ = pb_write_varint(tag, hdr_tmp);
     let _ = pb_write_varint(payload.len as u64, hdr_tmp);
     return grpc_internal::append_pb_header_and_payload(hdr_tmp[..], payload, out);

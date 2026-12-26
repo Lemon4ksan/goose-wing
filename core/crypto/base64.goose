@@ -6,6 +6,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.math;
 
 namespace core = wing_core;
@@ -89,7 +90,7 @@ fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool
     defer secure_zeroize_slice(chunk[..]);
     let groups = data.len / 3;
     for g in groups {
-        let n = core::read_be_u24(data, g * 3);
+        let n = goose_core::read_be_u24(data, g * 3);
         chunk[0] = base64_encode_common_sextet(n >> 18, ch62, ch63);
         chunk[1] = base64_encode_common_sextet(n >> 12, ch62, ch63);
         chunk[2] = base64_encode_common_sextet(n >> 6, ch62, ch63);

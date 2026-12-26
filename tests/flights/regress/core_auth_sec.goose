@@ -11,6 +11,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace cookie = wing_cookie;
@@ -70,7 +72,7 @@ fn test_psl_full_coverage_and_unification(t: lit::T&) {
             var host: u8[..128] = "app.shop.";
             host.append(sfx);
             var etld_core: u8[..128] = [];
-            core::extract_etld_plus_one(host[..], etld_core);
+            url::extract_etld_plus_one(host[..], etld_core);
             var expected: u8[..128] = "shop.";
             expected.append(sfx);
             sub.assert_bytes_eq(etld_core[..], expected[..], "core::extract_etld_plus_one matches");
@@ -84,7 +86,7 @@ fn test_psl_full_coverage_and_unification(t: lit::T&) {
             sub.assert_eq(bare_cookie.len, 0, "cookie::extract_etld_plus_one returns empty on bare suffix");
 
             var bare_core: u8[..128] = [];
-            core::extract_etld_plus_one(sfx, bare_core);
+            url::extract_etld_plus_one(sfx, bare_core);
             sub.assert_eq(bare_core.len, 0, "core::extract_etld_plus_one returns empty on bare suffix");
         }
     };
@@ -107,16 +109,16 @@ fn test_psl_full_coverage_and_unification(t: lit::T&) {
 
 fn test_url_idna_base64_hpke_secret(t: lit::T&) {
     t.run("IDNA-UNCUT-01: parse_url encodes non-ASCII & UTS #46 separators") { sub =>
-        let u1, err1 = core::parse_url("https://Bücher.example/Path");
-        sub.assert_true(err1 == core::UrlParseError.None && u1.valid, "UTF-8 IDN parses cleanly");
+        let u1, err1 = url::parse("https://Bücher.example/Path");
+        sub.assert_true(err1 == url::ParseError.None && u1.valid, "UTF-8 IDN parses cleanly");
         sub.assert_bytes_eq(u1.hostname(), "xn--bcher-kva.example", "IDN folded and punycoded");
 
-        let u2, err2 = core::parse_url("https://foo\xE3\x80\x82bar\xEF\xBC\x8Eexample/x");
-        sub.assert_true(err2 == core::UrlParseError.None && u2.valid, "U+3002 and U+FF0E mapped");
+        let u2, err2 = url::parse("https://foo\xE3\x80\x82bar\xEF\xBC\x8Eexample/x");
+        sub.assert_true(err2 == url::ParseError.None && u2.valid, "U+3002 and U+FF0E mapped");
         sub.assert_bytes_eq(u2.hostname(), "foo.bar.example", "UTS #46 separators mapped to '.'");
 
         var cyr_ace: u8[..256] = [];
-        sub.assert_true(core::uts46_to_ascii_domain("ТЕСТ-1\xEF\xBD\xA1РФ", cyr_ace), "Cyrillic uppercase + U+FF61");
+        sub.assert_true(url::to_ascii_domain("ТЕСТ-1\xEF\xBD\xA1РФ", cyr_ace), "Cyrillic uppercase + U+FF61");
         sub.assert_bytes_eq(cyr_ace[..], "xn---1-jtb3d1b.xn--p1ai", "Cyrillic case-folding matches");
     };
 
@@ -445,20 +447,20 @@ fn test_security_uncut_fixes(t: lit::T&) {
     };
 
     t.run("SEC-UNCUT-02: SSRF binary IPv6, IMDS hosts, and internal service ports") { sub =>
-        sub.assert_false(security::is_private_or_reserved_ip("00fc::1"), "00fc::1 is public IPv6");
-        sub.assert_false(security::is_private_or_reserved_ip("00ff::1"), "00ff::1 is public IPv6");
-        sub.assert_true(security::is_private_or_reserved_ip("fc00::1"), "fc00::1 is ULA");
-        sub.assert_true(security::is_private_or_reserved_ip("ff02::1"), "ff02::1 is multicast");
-        sub.assert_true(security::is_cloud_metadata_or_reserved_ip("100.100.100.200"), "Alibaba IMDS blocked");
-        sub.assert_true(security::is_cloud_metadata_or_reserved_ip("metadata.goog"), "metadata.goog blocked");
+        sub.assert_false(url::is_private_or_reserved_ip("00fc::1"), "00fc::1 is public IPv6");
+        sub.assert_false(url::is_private_or_reserved_ip("00ff::1"), "00ff::1 is public IPv6");
+        sub.assert_true(url::is_private_or_reserved_ip("fc00::1"), "fc00::1 is ULA");
+        sub.assert_true(url::is_private_or_reserved_ip("ff02::1"), "ff02::1 is multicast");
+        sub.assert_true(url::is_cloud_metadata_or_reserved_ip("100.100.100.200"), "Alibaba IMDS blocked");
+        sub.assert_true(url::is_cloud_metadata_or_reserved_ip("metadata.goog"), "metadata.goog blocked");
         sub.assert_true(
-            security::is_cloud_metadata_or_reserved_ip("metadata.azure.internal"),
+            url::is_cloud_metadata_or_reserved_ip("metadata.azure.internal"),
             "metadata.azure.internal blocked",
         );
 
         let ports: const i32[8] = [53, 111, 445, 1433, 1521, 6443, 9200, 10250];
         for p in ports {
-            sub.assert_true(security::is_dangerous_service_port(p), "internal service port blocked");
+            sub.assert_true(url::is_dangerous_service_port(p), "internal service port blocked");
         }
     };
 
@@ -752,7 +754,7 @@ fn test_auth_digest_acme_device_layer(t: lit::T&) {
         // Device grant builders + poll responses
         var form: u8[..512] = [];
         sub.assert_true(auth::build_device_auth_request_form("cid 1", form, "read write"));
-        sub.assert_true(core::contains(form[..], "client_id=cid%201"));
+        sub.assert_true(goose_core::contains(form[..], "client_id=cid%201"));
         sub.assert_true(auth::build_device_token_poll_form("cid1", "dev123", form));
         let p1, ok_p1 = auth::parse_device_poll_response("{\"error\":\"authorization_pending\"}");
         let p2, ok_p2 = auth::parse_device_poll_response("{\"error\":\"slow_down\"}");

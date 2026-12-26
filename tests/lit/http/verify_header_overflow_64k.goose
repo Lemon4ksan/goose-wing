@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client_internal = wing_client_internal;
 namespace core = wing_core;
@@ -267,10 +269,10 @@ fn test_proxy_64k_spill() {
     assert(proxy::serialize_upstream_request_spill(
         "POST", "/big-upload", out_map, out_arena, "payload", wire_req,
     ));
-    assert(core::starts_with(wire_req[..], "POST /big-upload HTTP/1.1\r\n"));
-    assert(core::contains(wire_req[..], "X-Meta-139: val-139\r\n"));
-    assert(core::contains(wire_req[..], "Content-Length: 7\r\n"));
-    assert(core::ends_with(wire_req[..], "\r\n\r\npayload"));
+    assert(goose_core::starts_with(wire_req[..], "POST /big-upload HTTP/1.1\r\n"));
+    assert(goose_core::contains(wire_req[..], "X-Meta-139: val-139\r\n"));
+    assert(goose_core::contains(wire_req[..], "Content-Length: 7\r\n"));
+    assert(goose_core::ends_with(wire_req[..], "\r\n\r\npayload"));
     assert(wire_req.len > 36000);
 
     var head_wire: u8[>..] = [];
@@ -278,9 +280,9 @@ fn test_proxy_64k_spill() {
         rp, "GET", "/stream", in_map, in_arena, "192.0.2.55", "https", "rk1", head_wire, 1000,
     );
     assert(ok_head && t_idx == 0);
-    assert(core::starts_with(head_wire[..], "GET /stream HTTP/1.1\r\n"));
-    assert(core::contains(head_wire[..], "X-Meta-139: val-139\r\n"));
-    assert(!core::contains(head_wire[..], "X-Private-Hop"));
+    assert(goose_core::starts_with(head_wire[..], "GET /stream HTTP/1.1\r\n"));
+    assert(goose_core::contains(head_wire[..], "X-Meta-139: val-139\r\n"));
+    assert(!goose_core::contains(head_wire[..], "X-Private-Hop"));
     assert(head_wire.len > 36000);
 
     print("PROXY_64K_SPILL: OK\n");

@@ -18,6 +18,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .transport;
 import .io_host;
@@ -173,7 +174,7 @@ root struct DstWorld {
     wall_ns:       i64                                 = 0,
     next_seq:      u64                                 = 1,
     trace_digest:  u64                                 = core::FNV1A_64_OFFSET,
-    rng:           core::WyRand                        = core::WyRand { .. },
+    rng:           goose_core::WyRand                  = goose_core::WyRand { .. },
     stats:         DstStats                            = DstStats { .. },
     endpoints:     DstEndpoint[>..]                    = [],
     tcp_links:     DstTcpLink[>..]                     = [],
@@ -243,7 +244,7 @@ fn dst_init(world: DstWorld&, seed: u64, start_ns: u64 = 1000000000) {
     world.wall_ns = min(start_ns, 0x7FFFFFFFFFFFFFFF) as i64;
     world.next_seq = 1;
     world.trace_digest = core::FNV1A_64_OFFSET ^ seed;
-    world.rng = core::new_wyrand(seed);
+    world.rng = goose_core::new_wyrand(seed);
     world.stats = DstStats { .. };
     world.endpoints.clear();
     world.tcp_links.clear();
@@ -306,10 +307,10 @@ fn dst_endpoint_now_ns(world: const DstWorld&, ep_id: u16) -> u64 {
     }
     let skew = world.endpoints[idx].clock_skew_ns;
     if skew >= 0 {
-        return core::add_sat_u64(world.now_ns, skew as u64);
+        return goose_core::add_sat_u64(world.now_ns, skew as u64);
     }
-    let neg_mag = core::sub_sat_i64(0, skew) as u64;
-    return core::sub_sat_u64(world.now_ns, neg_mag);
+    let neg_mag = goose_core::sub_sat_i64(0, skew) as u64;
+    return goose_core::sub_sat_u64(world.now_ns, neg_mag);
 }
 
 // Computes the endpoint's local virtual clock in whole seconds.
@@ -321,17 +322,17 @@ fn dst_endpoint_now_sec(world: const DstWorld&, ep_id: u16) -> i64 {
 // Instantly jumps the global virtual clock forward by `delta_ns` nanoseconds.
 fn dst_jump_clock(world: DstWorld&, delta_ns: u64) {
     guard world.active && delta_ns > 0 else { return; }
-    let next_ns = core::add_sat_u64(world.now_ns, delta_ns);
+    let next_ns = goose_core::add_sat_u64(world.now_ns, delta_ns);
     net_internal::dst_sync_clock(world, next_ns);
-    world.stats.clock_jumps = core::add_sat_u64(world.stats.clock_jumps, 1);
+    world.stats.clock_jumps = goose_core::add_sat_u64(world.stats.clock_jumps, 1);
     net_internal::dst_mix_event(world, net_internal::DST_DIGEST_CLOCK_JUMP, 0, DstDir.AToB, next_ns, "");
 }
 
 // Adjusts the simulated wall clock by signed `delta_ns` (including backward jumps) without moving `now_ns`.
 fn dst_step_wall_clock(world: DstWorld&, delta_ns: i64) {
     guard world.active && delta_ns != 0 else { return; }
-    world.wall_ns = core::add_sat_i64(world.wall_ns, delta_ns);
-    world.stats.clock_jumps = core::add_sat_u64(world.stats.clock_jumps, 1);
+    world.wall_ns = goose_core::add_sat_i64(world.wall_ns, delta_ns);
+    world.stats.clock_jumps = goose_core::add_sat_u64(world.stats.clock_jumps, 1);
     net_internal::dst_mix_event(
         world, net_internal::DST_DIGEST_WALL_JUMP, 0, DstDir.BToA, world.wall_ns as! u64, "",
     );
@@ -340,9 +341,9 @@ fn dst_step_wall_clock(world: DstWorld&, delta_ns: i64) {
 // Positions the virtual monotonic clock `ticks_before_wrap` nanoseconds below `u64` wraparound.
 fn dst_set_monotonic_near_wrap(world: DstWorld&, ticks_before_wrap: u64) {
     guard world.active else { return; }
-    let target_ns = core::sub_sat_u64(0xFFFFFFFFFFFFFFFF, ticks_before_wrap);
+    let target_ns = goose_core::sub_sat_u64(0xFFFFFFFFFFFFFFFF, ticks_before_wrap);
     net_internal::dst_sync_clock(world, target_ns);
-    world.stats.clock_jumps = core::add_sat_u64(world.stats.clock_jumps, 1);
+    world.stats.clock_jumps = goose_core::add_sat_u64(world.stats.clock_jumps, 1);
     net_internal::dst_mix_event(world, net_internal::DST_DIGEST_CLOCK_JUMP, 0, DstDir.AToB, target_ns, "");
 }
 
@@ -464,7 +465,7 @@ fn dst_tcp_short_result(world: DstWorld&, idx: i64, dir: DstDir, sent: i64) -> i
         world.tcp_links[idx].rst_sent_a_to_b
     };
     if rst_now { return sent, core::IoError.Closed; }
-    world.stats.tcp_backpressure_stalls = core::add_sat_u64(world.stats.tcp_backpressure_stalls, 1);
+    world.stats.tcp_backpressure_stalls = goose_core::add_sat_u64(world.stats.tcp_backpressure_stalls, 1);
     return sent, if sent == 0 { core::IoError.BufferFull } else { core::IoError.ShortWrite };
 }
 
@@ -488,7 +489,7 @@ fn dst_tcp_send(
 
     let avail, unpaused = net_internal::dst_tcp_dir_avail_window(world.tcp_links[idx], dir);
     if !unpaused || avail <= 0 {
-        world.stats.tcp_backpressure_stalls = core::add_sat_u64(world.stats.tcp_backpressure_stalls, 1);
+        world.stats.tcp_backpressure_stalls = goose_core::add_sat_u64(world.stats.tcp_backpressure_stalls, 1);
         net_internal::dst_mix_event(world, net_internal::DST_DIGEST_STALL_TCP, link_id, dir, world.now_ns, "");
         return 0, core::IoError.WouldBlock;
     }
@@ -569,7 +570,7 @@ fn dst_tcp_shutdown_write(world: DstWorld&, link_id: u16, dir: DstDir) -> bool {
 // Schedules an explicit mid-stream TCP RST in direction `dir` after `delay_ns`.
 fn dst_tcp_inject_rst(world: DstWorld&, link_id: u16, dir: DstDir, delay_ns: u64 = 0) -> bool {
     guard world.active else { return false; }
-    let deliver_ns = core::add_sat_u64(world.now_ns, delay_ns);
+    let deliver_ns = goose_core::add_sat_u64(world.now_ns, delay_ns);
     return net_internal::dst_tcp_schedule_rst(world, link_id, dir, deliver_ns);
 }
 
@@ -605,7 +606,7 @@ fn dst_udp_rebind_endpoint_port(world: DstWorld&, ep_id: u16, new_port: u16) -> 
         return false;
     }
     world.endpoints[idx].port = new_port;
-    world.stats.udp_nat_rebinds = core::add_sat_u64(world.stats.udp_nat_rebinds, 1);
+    world.stats.udp_nat_rebinds = goose_core::add_sat_u64(world.stats.udp_nat_rebinds, 1);
     net_internal::dst_mix_event(world, net_internal::DST_DIGEST_UDP_REBIND, ep_id, DstDir.AToB, new_port, "");
     return true;
 }
@@ -613,12 +614,12 @@ fn dst_udp_rebind_endpoint_port(world: DstWorld&, ep_id: u16, new_port: u16) -> 
 inline fn dst_udp_deliver_delay_ns(world: DstWorld&, cfg: const DstFaultConfig&) -> u64 {
     var delay = net_internal::dst_sample_latency_ns(world.rng, cfg.min_latency_ns, cfg.max_latency_ns);
     if cfg.udp_reorder_spread_ns > 0 && net_internal::dst_roll_ppm(world.rng, cfg.udp_reorder_prob_ppm) {
-        let extra = core::add_sat_u64(
+        let extra = goose_core::add_sat_u64(
             1,
-            core::fast_range_biased_u64(core::next_u64(world.rng), cfg.udp_reorder_spread_ns),
+            goose_core::fast_range_biased_u64(goose_core::next_u64(world.rng), cfg.udp_reorder_spread_ns),
         );
-        delay = core::add_sat_u64(delay, extra);
-        world.stats.udp_packets_reordered = core::add_sat_u64(world.stats.udp_packets_reordered, 1);
+        delay = goose_core::add_sat_u64(delay, extra);
+        world.stats.udp_packets_reordered = goose_core::add_sat_u64(world.stats.udp_packets_reordered, 1);
     }
     return delay;
 }
@@ -636,11 +637,11 @@ inline fn dst_udp_maybe_dup(
 ) {
     guard net_internal::dst_roll_ppm(world.rng, cfg.udp_dup_prob_ppm) else { return; }
     let dup_extra = net_internal::dst_sample_latency_ns(world.rng, 100000, max(100000, cfg.max_latency_ns));
-    let dup_ns = core::add_sat_u64(deliver_ns, dup_extra);
+    let dup_ns = goose_core::add_sat_u64(deliver_ns, dup_extra);
     if net_internal::dst_schedule_udp_copy(
         world, link_id, dir, src_ip4, src_port, dup_ns, data, cfg.udp_corrupt_prob_ppm, eff_ecn,
     ) {
-        world.stats.udp_packets_duplicated = core::add_sat_u64(world.stats.udp_packets_duplicated, 1);
+        world.stats.udp_packets_duplicated = goose_core::add_sat_u64(world.stats.udp_packets_duplicated, 1);
     }
 }
 
@@ -663,19 +664,19 @@ fn dst_udp_send_ecn(
     let ep_idx = src_ep as i64;
     guard ep_idx >= 0 && ep_idx < world.endpoints.len else { return false; }
 
-    world.stats.udp_packets_sent = core::add_sat_u64(world.stats.udp_packets_sent, 1);
+    world.stats.udp_packets_sent = goose_core::add_sat_u64(world.stats.udp_packets_sent, 1);
     net_internal::dst_maybe_rebind_udp_port(world, src_ep, cfg.udp_nat_rebind_prob_ppm);
     let src_ip4 = world.endpoints[ep_idx].ip4;
     let src_port = world.endpoints[ep_idx].port;
 
     if (cfg.mtu_blackhole_bytes > 0 && data.len > cfg.mtu_blackhole_bytes) ||
        net_internal::dst_roll_ppm(world.rng, cfg.udp_drop_prob_ppm) {
-        world.stats.udp_packets_dropped = core::add_sat_u64(world.stats.udp_packets_dropped, 1);
+        world.stats.udp_packets_dropped = goose_core::add_sat_u64(world.stats.udp_packets_dropped, 1);
         net_internal::dst_mix_event(world, net_internal::DST_DIGEST_UDP_DROP, link_id, dir, world.now_ns, data);
         return true;
     }
     let eff_ecn = net_internal::dst_apply_ecn_fault(world, cfg, ecn_in);
-    let deliver_ns = core::add_sat_u64(world.now_ns, dst_udp_deliver_delay_ns(world, cfg));
+    let deliver_ns = goose_core::add_sat_u64(world.now_ns, dst_udp_deliver_delay_ns(world, cfg));
     guard net_internal::dst_schedule_udp_copy(
         world, link_id, dir, src_ip4, src_port, deliver_ns, data, cfg.udp_corrupt_prob_ppm, eff_ecn,
     ) else { return false; }
@@ -752,7 +753,7 @@ fn dst_schedule_timer(
 ) -> bool {
     guard world.active && timer_id != 0 else { return false; }
     let ev = net_internal::DstEvent {
-        deliver_ns: core::add_sat_u64(world.now_ns, delay_ns),
+        deliver_ns: goose_core::add_sat_u64(world.now_ns, delay_ns),
         timer_id:   timer_id,
         tag:        tag,
         owner:      owner,
@@ -798,7 +799,7 @@ fn dst_step(world: DstWorld&) -> DstStepResult {
     guard ok else { return DstStepResult { now_ns: world.now_ns, .. }; }
 
     net_internal::dst_sync_clock(world, ev.deliver_ns);
-    world.stats.events_dispatched = core::add_sat_u64(world.stats.events_dispatched, 1);
+    world.stats.events_dispatched = goose_core::add_sat_u64(world.stats.events_dispatched, 1);
 
     var delivered_bytes: i32 = 0;
     if ev.kind == DstEventKind.TcpData {
@@ -810,7 +811,7 @@ fn dst_step(world: DstWorld&) -> DstStepResult {
     } else if ev.kind == DstEventKind.UdpDatagram {
         delivered_bytes = net_internal::dst_dispatch_udp_dgram(world, ev);
     } else if ev.kind == DstEventKind.Timer {
-        world.stats.timers_fired = core::add_sat_u64(world.stats.timers_fired, 1);
+        world.stats.timers_fired = goose_core::add_sat_u64(world.stats.timers_fired, 1);
         net_internal::dst_mix_event(world, net_internal::DST_DIGEST_TIMER, ev.owner, DstDir.AToB, ev.timer_id, "");
     }
     net_internal::dst_maybe_reclaim_arena(world);

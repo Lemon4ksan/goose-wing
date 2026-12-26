@@ -16,6 +16,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -66,7 +67,7 @@ fn parse_asn1_serial_u64(serial_bytes: const u8[:]) -> u64, bool {
         return val as u64, true;
     }
     let h = core::sha256(sig_bytes);
-    return core::read_be_u64(h[..], 0) | 0x8000000000000000, true;
+    return goose_core::read_be_u64(h[..], 0) | 0x8000000000000000, true;
 }
 
 // Parses an X.509 CertificateList (CRL) in ASN.1 DER format (RFC 5280 Section 5.1).
@@ -94,7 +95,7 @@ fn parse_x509_crl(raw_crl: const u8[:], out: ParsedCrl&) -> bool {
     guard get_asn1_element(crl_seq, rfc::ASN1_TAG_SEQUENCE, tbs_cert_list) else {
         return false;
     }
-    let tbs_tlv_len = core::sub_sat_i64(tbs_raw_start.len, crl_seq.buf.len);
+    let tbs_tlv_len = goose_core::sub_sat_i64(tbs_raw_start.len, crl_seq.buf.len);
     out.tbs_raw = span_from_end(crl_seq_end, crl_seq.cursor_len(), tbs_tlv_len);
 
     var is_v2 = false;

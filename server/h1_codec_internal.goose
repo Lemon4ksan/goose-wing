@@ -15,6 +15,8 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -39,7 +41,7 @@ namespace server_prof = wing_server_prof;
 // Appends transfer-encoding header value with comma delimiter.
 fn append_te_header_value<B>(te_buf: B&, val: const u8[:]) -> bool {
     if te_buf.len > 0 {
-        let needed = core::add_sat_i64(core::add_sat_i64(te_buf.len, 2), val.len);
+        let needed = goose_core::add_sat_i64(goose_core::add_sat_i64(te_buf.len, 2), val.len);
         guard needed <= te_buf.cap else { return false; }
         te_buf.append(", ");
         te_buf.append(val);
@@ -83,8 +85,8 @@ checkfree fn validate_request_target_chars(path_slice: const u8[:]) -> bool {
         guard b >= 0x21 && b <= 0x7E && b != '#' && b != '\\' else { return false; }
         if b == '%' {
             guard i + 2 < n
-                && core::is_ascii_hexdigit(path_slice[i + 1])
-                && core::is_ascii_hexdigit(path_slice[i + 2]) else {
+                && goose_core::is_ascii_hexdigit(path_slice[i + 1])
+                && goose_core::is_ascii_hexdigit(path_slice[i + 2]) else {
                 return false;
             }
             i += 3;
@@ -139,26 +141,26 @@ inline fn validate_connect_authority(target: const u8[:]) -> bool {
     guard target.len >= 3 else { return false; }
     if target[0] == '[' {
         let close_idx = target.index_of_byte(']');
-        let colon_idx = core::add_sat_i64(close_idx, 1);
-        let port_idx = core::add_sat_i64(close_idx, 2);
+        let colon_idx = goose_core::add_sat_i64(close_idx, 1);
+        let port_idx = goose_core::add_sat_i64(close_idx, 2);
         guard close_idx > 1 && close_idx < target.len && colon_idx >= 0 && colon_idx < target.len &&
             port_idx >= 0 && port_idx < target.len && target[colon_idx] == ':' else {
             return false;
         }
         var comp_buf: u8[..64] = [];
-        guard core::parse_and_compress_ipv6(target[1..close_idx], comp_buf) else {
+        guard url::parse_and_compress_ipv6(target[1..close_idx], comp_buf) else {
             return false;
         }
-        let port_num, port_ok = core::parse_port_number(target[port_idx..]);
+        let port_num, port_ok = url::parse_port_number(target[port_idx..]);
         return port_ok && port_num > 0;
     }
     let col = target.index_of_byte(':');
-    let port_idx = core::add_sat_i64(col, 1);
+    let port_idx = goose_core::add_sat_i64(col, 1);
     guard col > 0 && col < target.len && port_idx >= 0 && port_idx < target.len else { return false; }
     guard validate_host_header_chars(target[..col]) && server::validate_host_header_structure(target) else {
         return false;
     }
-    let port_num, port_ok = core::parse_port_number(target[port_idx..]);
+    let port_num, port_ok = url::parse_port_number(target[port_idx..]);
     return port_ok && port_num > 0;
 }
 
@@ -206,8 +208,8 @@ checkfree fn validate_host_regname_fast(host_val: const u8[:]) -> bool {
         guard cls != 0 else { return false; }
         if cls == 3 {
             guard i + 2 < host_val.len
-                && core::is_ascii_hexdigit(host_val[i + 1])
-                && core::is_ascii_hexdigit(host_val[i + 2]) else {
+                && goose_core::is_ascii_hexdigit(host_val[i + 1])
+                && goose_core::is_ascii_hexdigit(host_val[i + 2]) else {
                 return false;
             }
         } else if cls == 2 {
@@ -239,8 +241,8 @@ checkfree fn validate_host_header_chars(host_val: const u8[:]) -> bool {
         if b == '%' {
             let rem = host_val[i..];
             guard rem.len >= 3
-                && core::is_ascii_hexdigit(rem[1])
-                && core::is_ascii_hexdigit(rem[2]) else {
+                && goose_core::is_ascii_hexdigit(rem[1])
+                && goose_core::is_ascii_hexdigit(rem[2]) else {
                 return false;
             }
         }
@@ -518,7 +520,7 @@ fn parse_http1_request_preamble<Req>(
 
     // Find end of headers (\r\n\r\n) via AVX2 / 32-bit fast scanner
     let _pf = server_prof::lit_prof_enter("http1.framing");
-    let hdr_end = core::fast_find_crlfcrlf(active_wire);
+    let hdr_end = goose_core::fast_find_crlfcrlf(active_wire);
     server_prof::lit_prof_leave(_pf);
     // RFC 9112 Section 2.1: Total header block must not exceed configured limit
     if hdr_end > eff_hdr_limit || (hdr_end < 0 && active_wire.len > eff_hdr_limit) {
@@ -530,8 +532,8 @@ fn parse_http1_request_preamble<Req>(
     let header_bytes = active_wire[..header_end_idx];
 
     // Find end of request line
-    let line_end = core::find_crlf(header_bytes);
-    let rest_start = core::add_sat_i64(line_end, 2);
+    let line_end = goose_core::find_crlf(header_bytes);
+    let rest_start = goose_core::add_sat_i64(line_end, 2);
     guard line_end > 0 && line_end <= header_bytes.len && rest_start >= 2 && rest_start <= header_bytes.len else {
         return "", 0, false;
     }
@@ -668,19 +670,19 @@ fn scan_h1_framing_probe(
             return H1FramingProbe { .. };
         }
     }
-    let active_hdr_end = if req_off == 0 { hdr_end } else { core::fast_find_crlfcrlf(wire[req_off..]) };
-    let head_end = core::add_sat_i64(req_off, core::add_sat_i64(active_hdr_end, 4));
+    let active_hdr_end = if req_off == 0 { hdr_end } else { goose_core::fast_find_crlfcrlf(wire[req_off..]) };
+    let head_end = goose_core::add_sat_i64(req_off, goose_core::add_sat_i64(active_hdr_end, 4));
     guard active_hdr_end >= 0 && head_end > req_off && head_end <= wire.len && active_hdr_end + 4 <= eff_hdr else {
         return H1FramingProbe { .. };
     }
     let header_bytes = wire[req_off..head_end];
-    let line_end = core::find_crlf(header_bytes);
+    let line_end = goose_core::find_crlf(header_bytes);
     guard line_end >= 10 && line_end + 2 <= header_bytes.len else { return H1FramingProbe { .. }; }
     let sp_idx = line_end - 9;
     guard sp_idx >= 0 && sp_idx < header_bytes.len && header_bytes[sp_idx] == ' ' else {
         return H1FramingProbe { .. };
     }
-    let ver_u64 = core::read_le_u64(header_bytes, line_end - 8);
+    let ver_u64 = goose_core::read_le_u64(header_bytes, line_end - 8);
     guard ver_u64 == rfc::HTTP_VERSION_1_1_U64 || ver_u64 == rfc::HTTP_VERSION_1_0_U64 else {
         return H1FramingProbe { .. };
     }
@@ -892,7 +894,7 @@ inline fn validate_http1_request_target_for_mode(
     guard target_mode == server::RequestTargetMode.AllowAbsoluteForm && verb != server::RequestTargetVerb.Options else {
         return false;
     }
-    let uv, _ = core::parse_url_view(path_slice);
+    let uv, _ = url::parse_view(path_slice);
     return uv.valid && uv.host.len > 0 &&
         (uv.scheme.eq_ascii_fold("http") || uv.scheme.eq_ascii_fold("https"));
 }
@@ -931,13 +933,13 @@ fn scan_crlfcrlf_incremental(active_wire: const u8[:], hdr_scan_cursor: i64&) ->
     let clamped_cursor = min(max(cur_val, 0), active_wire.len);
     let scan_start = if clamped_cursor > 3 { clamped_cursor - 3 } else { 0 };
     guard scan_start >= 0 && scan_start <= active_wire.len else { return -1; }
-    let rel_idx = core::fast_find_crlfcrlf(active_wire[scan_start..]);
+    let rel_idx = goose_core::fast_find_crlfcrlf(active_wire[scan_start..]);
     if rel_idx < 0 {
         hdr_scan_cursor = active_wire.len;
         return -1;
     }
     hdr_scan_cursor = 0;
-    return core::add_sat_i64(scan_start, rel_idx);
+    return goose_core::add_sat_i64(scan_start, rel_idx);
 }
 
 fn strip_leading_h1_wire_crlf(wire: const u8[:]) -> const u8[:], server::H1WireParseStatus {
@@ -966,8 +968,8 @@ fn inspect_h1_wire_header_limit(wire: const u8[:], max_header_bytes: i64) -> ser
     let active, pre_st = strip_leading_h1_wire_crlf(wire);
     guard pre_st == server::H1WireParseStatus.Ok else { return pre_st; }
     let eff_limit = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
-    let hdr_end = core::fast_find_crlfcrlf(active);
-    let measured = if hdr_end >= 0 { core::add_sat_i64(hdr_end, 4) } else { active.len };
+    let hdr_end = goose_core::fast_find_crlfcrlf(active);
+    let measured = if hdr_end >= 0 { goose_core::add_sat_i64(hdr_end, 4) } else { active.len };
     if measured > eff_limit {
         return server::H1WireParseStatus.HeadersTooLarge;
     }
@@ -1054,5 +1056,5 @@ fn parse_http1_wire_chunked_body_with_limit<Req>(
         clear_request_headers_state(out_req);
         return server::H1WireParseStatus.BadRequest, 0;
     }
-    return server::H1WireParseStatus.Ok, core::add_sat_i64(body_start_idx, chunked_consumed);
+    return server::H1WireParseStatus.Ok, goose_core::add_sat_i64(body_start_idx, chunked_consumed);
 }

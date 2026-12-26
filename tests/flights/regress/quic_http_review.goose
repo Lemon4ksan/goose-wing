@@ -10,6 +10,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -486,14 +488,14 @@ fn test_client_auth_ech_coalesce_and_proxy_auth(t: lit::T&) {
         let _ = sess.creds.last_digest.nonce.try_set("old-nonce");
         var ctx = client_internal::RequestExecutionContext { .. };
         let _ = ctx.current_method.try_set("GET");
-        let u_dig = core::new_url("https://api.example/v1");
+        let u_dig, _ = url::parse("https://api.example/v1");
         var auth_out: u8[..512] = [];
         let ok_d = client_internal::compute_401_digest_header(
             sess, ctx, u_dig,
             "Digest realm=\"api\", nonce=\"fresh-nonce\", qop=\"auth\", algorithm=SHA-256",
             auth_out,
         );
-        sub.assert_true(ok_d && core::contains(auth_out[..], "nc=00000001"), "fresh non-stale challenge resets nc to 1");
+        sub.assert_true(ok_d && goose_core::contains(auth_out[..], "nc=00000001"), "fresh non-stale challenge resets nc to 1");
         sub.assert_eq(sess.creds.nonce_counter, 2 as u32, "nonce_counter increments from 1 to 2");
 
         sess.creds.nonce_counter = 0xFFFFFFFF;
@@ -624,8 +626,8 @@ fn test_dns_grpc_and_ws_live_fixes(t: lit::T&) {
         var enc_dt = http2::new_dynamic_table(4096);
         var gst = grpc::ClientStream { stream_id: 3, is_active: true, .. };
         var go_ok: u8[8] = [0; 8];
-        core::write_be_u32_at(go_ok[..], 0, 1);
-        core::write_be_u32_at(go_ok[..], 4, rfc::H2_ERR_NO_ERROR);
+        goose_core::write_be_u32_at(go_ok[..], 0, 1);
+        goose_core::write_be_u32_at(go_ok[..], 4, rfc::H2_ERR_NO_ERROR);
         let go_hdr = http2::FrameHeader { length: 8, frame_type: rfc::H2_FRAME_GOAWAY, flags: 0, stream_id: 0 };
         sub.assert_false(
             grpc::handle_client_h2_ctrl_frame(go_hdr, go_ok[..], conn, enc_dt, gst),
@@ -634,7 +636,7 @@ fn test_dns_grpc_and_ws_live_fixes(t: lit::T&) {
         sub.assert_true(gst.status == grpc::StatusCode.Unavailable, "graceful GOAWAY(NO_ERROR) maps to Unavailable");
 
         var gst2 = grpc::ClientStream { stream_id: 3, is_active: true, .. };
-        core::write_be_u32_at(go_ok[..], 4, rfc::H2_ERR_PROTOCOL_ERROR);
+        goose_core::write_be_u32_at(go_ok[..], 4, rfc::H2_ERR_PROTOCOL_ERROR);
         sub.assert_false(
             grpc::handle_client_h2_ctrl_frame(go_hdr, go_ok[..], conn, enc_dt, gst2),
             "GOAWAY(PROTOCOL_ERROR) aborts stream",

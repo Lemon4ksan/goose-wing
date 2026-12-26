@@ -36,6 +36,8 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import .headers.lexical;
@@ -249,16 +251,16 @@ fn reset_overflow_arena(arena: OverflowArena&) {
 // Example:
 //   raw_input = "https://example.com/long?token=...", arena = OverflowArena { .. }
 //   returns: view.host = "example.com", view.valid = true, err = None
-fn parse_url_with_overflow(raw_input: const u8[:], arena: OverflowArena&) -> core::UrlView, core::UrlParseError {
+fn parse_url_with_overflow(raw_input: const u8[:], arena: OverflowArena&) -> url::UrlView, url::ParseError {
     if arena.spill_url.len > 0 {
         core::secure_zeroize_slice(arena.spill_url[..]);
     }
     arena.spill_url.clear();
     guard raw_input.len <= MAX_OVERFLOW_URL_BYTES else {
-        return core::UrlView { .. }, core::UrlParseError.InputTooLong;
+        return url::UrlView { .. }, url::ParseError.InputTooLong;
     }
     arena.spill_url.append(raw_input);
-    return core::parse_url_view(arena.spill_url[..]);
+    return url::parse_view(arena.spill_url[..]);
 }
 
 const PERSIST_SANS_COOKIES:        u32 = 1;
@@ -876,7 +878,7 @@ checkfree inline fn find_line_end_idx(raw: const u8[:], start: i64) -> i64 {
     guard start < n else { return n; }
     var rest = if start > 0 { raw[start..] } else { raw };
     while rest.len >= 8 {
-        let w = core::read_le_u64(rest, 0);
+        let w = goose_core::read_le_u64(rest, 0);
         let xr = w ^ 0x0D0D0D0D0D0D0D0D;
         let xn = w ^ 0x0A0A0A0A0A0A0A0A;
         let mr = (xr - 0x0101010101010101) & (~xr) & 0x8080808080808080;
@@ -1152,7 +1154,7 @@ checkfree fn entry_value_spill(
 }
 
 checkfree fn header_count_spill(map: const HeaderMap&, arena: const OverflowArena&) -> i64 {
-    return core::add_sat_i64(map.entries.len, arena.spill_entries.len);
+    return goose_core::add_sat_i64(map.entries.len, arena.spill_entries.len);
 }
 
 checkfree fn header_entry_at_spill(
@@ -1165,7 +1167,7 @@ checkfree fn header_entry_at_spill(
     if idx < stack_len {
         return map.entries[idx], true;
     }
-    let spill_idx = core::sub_sat_i64(idx, stack_len);
+    let spill_idx = goose_core::sub_sat_i64(idx, stack_len);
     guard spill_idx >= 0 && spill_idx < arena.spill_entries.len else { return EMPTY_HEADER_ENTRY, false; }
     return arena.spill_entries[spill_idx], true;
 }
@@ -1406,8 +1408,8 @@ fn append_to_stack_raw(
 
 fn append_validated_header(map: HeaderMap&, name: const u8[:], trimmed: const u8[:]) -> bool {
     guard map.entries.len < 128 else { return false; }
-    let needed = core::add_sat_i64(name.len, trimmed.len);
-    guard core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else { return false; }
+    let needed = goose_core::add_sat_i64(name.len, trimmed.len);
+    guard goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else { return false; }
     append_to_stack_raw(map, "", name, trimmed, 0);
     return true;
 }
@@ -1419,15 +1421,15 @@ fn append_validated_header_spill(
     trimmed:     const u8[:],
     extra_flags: u8,
 ) -> bool {
-    let needed = core::add_sat_i64(name.len, trimmed.len);
+    let needed = goose_core::add_sat_i64(name.len, trimmed.len);
     let direct_spill = needed > 2048;
     if !direct_spill && arena.spill_entries.len == 0 && map.entries.len < 128 &&
-        core::add_sat_i64(map.raw_buf.len, needed) <= 8192 {
+        goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 {
         append_to_stack_raw(map, arena.spill_raw[..], name, trimmed, extra_flags);
         return true;
     }
 
-    guard core::add_sat_i64(arena.spill_raw.len, needed) <= MAX_OVERFLOW_RAW_BYTES else {
+    guard goose_core::add_sat_i64(arena.spill_raw.len, needed) <= MAX_OVERFLOW_RAW_BYTES else {
         return false;
     }
     let use_stack_entries = arena.spill_entries.len == 0 && map.entries.len < 128;
@@ -1476,8 +1478,8 @@ fn append_header(map: HeaderMap&, name: const u8[:], value: const u8[:]) -> bool
     let trimmed = value.trim_lws();
     guard valid_name && scan_hdr_val_and_comma(value, has_comma) else { return false; }
     guard map.entries.len < 128 else { return false; }
-    let needed = core::add_sat_i64(name.len, trimmed.len);
-    guard core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else { return false; }
+    let needed = goose_core::add_sat_i64(name.len, trimmed.len);
+    guard goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else { return false; }
     let slot = classify_well_known_slot(name);
     append_slot_to_stack_raw(map, "", slot, name, trimmed, 0, has_comma);
     return true;
@@ -1509,8 +1511,8 @@ fn append_known_pipeline_header(
     hname:          u32,
     contains_comma: bool,
 ) -> bool {
-    let needed = core::add_sat_i64(name.len, val.len);
-    guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+    let needed = goose_core::add_sat_i64(name.len, val.len);
+    guard map.entries.len < 128 && goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
         return false;
     }
     if slot < 64 && map.inline_slots[slot as i64] != 0xFF {
@@ -1558,7 +1560,7 @@ inline fn update_single_vary_value(map: HeaderMap&, new_val: const u8[:]) -> boo
     let v_idx = map.inline_slots[SLOT_VARY as i64] as i64;
     guard v_idx >= 0 && v_idx < map.entries.len && v_idx < map.header_contains_comma.len &&
         map.entries[v_idx].next_idx == 0xFF else { return false; }
-    guard core::add_sat_i64(map.raw_buf.len, new_val.len) <= 8192 else { return false; }
+    guard goose_core::add_sat_i64(map.raw_buf.len, new_val.len) <= 8192 else { return false; }
     map.header_contains_comma[v_idx] = true;
     let new_v_begin = map.raw_buf.len as u16;
     map.raw_buf.append(new_val);
@@ -1636,9 +1638,9 @@ fn replace_header_with_flags(map: HeaderMap&, name: const u8[:], value: const u8
     guard valid_name && scan_hdr_val_and_comma(value, has_comma) else { return false; }
     let trimmed = value.trim_lws();
     let slot = classify_well_known_slot(name);
-    let needed = core::add_sat_i64(name.len, trimmed.len);
+    let needed = goose_core::add_sat_i64(name.len, trimmed.len);
     if is_header_absent_fast(map, slot, name) {
-        guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+        guard map.entries.len < 128 && goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
             return false;
         }
         append_slot_to_stack_raw(map, "", slot, name, trimmed, extra_flags, has_comma);
@@ -1651,7 +1653,7 @@ fn replace_header_with_flags(map: HeaderMap&, name: const u8[:], value: const u8
     if map.has_header(name) {
         map.remove_header(name);
     }
-    guard map.entries.len < 128 && core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
+    guard map.entries.len < 128 && goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
         return false;
     }
     append_slot_to_stack_raw(map, "", slot, name, trimmed, extra_flags, has_comma);
@@ -1925,9 +1927,9 @@ fn remove_header_spill(map: HeaderMap&, arena: OverflowArena&, name: const u8[:]
 }
 
 fn entry_byte_cost(entry: const HeaderEntry&) -> i64 {
-    let n_len = core::sub_sat_i64(entry.name_end, entry.name_begin);
-    let v_len = core::sub_sat_i64(entry.values_end, entry.values_begin);
-    return core::add_sat_i64(n_len, v_len);
+    let n_len = goose_core::sub_sat_i64(entry.name_end, entry.name_begin);
+    let v_len = goose_core::sub_sat_i64(entry.values_end, entry.values_begin);
+    return goose_core::add_sat_i64(n_len, v_len);
 }
 
 fn accumulate_kept_slice(
@@ -1965,7 +1967,7 @@ fn set_or_replace_spill(
     let valid_name = is_valid_header_name(name) || is_valid_header_name_h2(name);
     guard valid_name && is_valid_header_value(value) else { return false; }
     let trimmed = value.trim_lws();
-    let needed = core::add_sat_i64(name.len, trimmed.len);
+    let needed = goose_core::add_sat_i64(name.len, trimmed.len);
 
     var has_match = false;
     var kept_map_cnt:   i64 = 0;
@@ -1984,8 +1986,8 @@ fn set_or_replace_spill(
     let can_stack = needed <= 2048
         && kept_spill_cnt == 0
         && kept_map_cnt < 128
-        && core::add_sat_i64(post_stack_raw, needed) <= 8192;
-    let can_spill = core::add_sat_i64(post_arena_raw, needed) <= MAX_OVERFLOW_RAW_BYTES
+        && goose_core::add_sat_i64(post_stack_raw, needed) <= 8192;
+    let can_spill = goose_core::add_sat_i64(post_arena_raw, needed) <= MAX_OVERFLOW_RAW_BYTES
         && (kept_spill_cnt == 0 && kept_map_cnt < 128 || kept_spill_cnt < MAX_OVERFLOW_SPILL_ENTRIES);
     guard can_stack || can_spill else { return false; }
 
@@ -2581,9 +2583,9 @@ fn collect_connection_tokens(src: const HeaderMap&, out_tokens: u8[..64][..32]&)
         guard name.eq_ascii_fold("connection") else { continue; }
 
         let val = entry_value(src, entry);
-        var tok = core::make_byte_tokenizer(val, ',');
+        var tok = goose_core::make_byte_tokenizer(val, ',');
         loop {
-            let raw_tok, ok = core::token_next(tok);
+            let raw_tok, ok = goose_core::token_next(tok);
             guard ok else { break; }
             let token = raw_tok.trim_lws();
             let is_valid_token = token.len > 0 &&
@@ -2669,7 +2671,7 @@ fn scan_http1_headers(raw: const u8[:], last_len: u32, cursor: i64&) -> i64, boo
     }
     let resume_pos: i64 = if last_len < 3 { 0 } else { last_len - 3 };
     let start_pos:  i64 = min(resume_pos, raw.len - 4);
-    let rel = core::fast_find_crlfcrlf(raw[start_pos..]);
+    let rel = goose_core::fast_find_crlfcrlf(raw[start_pos..]);
     if rel >= 0 {
         let end_offset = start_pos + rel + 4;
         cursor = end_offset;

@@ -17,6 +17,7 @@
 namespace wing_wire;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -315,7 +316,7 @@ fn add_ingress_stage(pipe: WirePipeline&, stage_id: u8) -> bool {
     if !pipe.ingress_stages[..].contains_byte(stage_id) {
         guard pipe.ingress_stages.try_push(stage_id) else { return false; }
     }
-    pipe.ingress_mask = pipe.ingress_mask | core::shl_sat_u64(1, stage_id);
+    pipe.ingress_mask = pipe.ingress_mask | goose_core::shl_sat_u64(1, stage_id);
     return true;
 }
 
@@ -327,7 +328,7 @@ fn add_egress_stage(pipe: WirePipeline&, stage_id: u8) -> bool {
     if !pipe.egress_stages[..].contains_byte(stage_id) {
         guard pipe.egress_stages.try_push(stage_id) else { return false; }
     }
-    pipe.egress_mask = pipe.egress_mask | core::shl_sat_u64(1, stage_id);
+    pipe.egress_mask = pipe.egress_mask | goose_core::shl_sat_u64(1, stage_id);
     return true;
 }
 
@@ -341,7 +342,7 @@ fn add_stage_binding(pipe: WirePipeline&, stage_id: u8, param_slot: u8 = 0) -> b
         return false;
     }
     pipe.has_custom_order = true;
-    pipe.ingress_mask = pipe.ingress_mask | core::shl_sat_u64(1, stage_id);
+    pipe.ingress_mask = pipe.ingress_mask | goose_core::shl_sat_u64(1, stage_id);
     return true;
 }
 
@@ -369,7 +370,7 @@ fn replace_ingress_bindings(pipe: WirePipeline&, bindings: const StageBinding[:]
     for &b in bindings {
         guard is_valid_stage_id(b.stage_id) && b.param_slot < 4 else { return false; }
         guard pipe.custom_bindings.try_push(b) else { return false; }
-        new_mask = new_mask | core::shl_sat_u64(1, b.stage_id);
+        new_mask = new_mask | goose_core::shl_sat_u64(1, b.stage_id);
     }
     pipe.ingress_mask = new_mask;
     pipe.has_custom_order = bindings.len > 0;
@@ -379,12 +380,12 @@ fn replace_ingress_bindings(pipe: WirePipeline&, bindings: const StageBinding[:]
 
 inline fn is_ingress_stage_enabled(pipe: const WirePipeline&, stage_id: u8) -> bool {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return false; }
-    return (pipe.ingress_mask & core::shl_sat_u64(1, stage_id)) != 0;
+    return (pipe.ingress_mask & goose_core::shl_sat_u64(1, stage_id)) != 0;
 }
 
 inline fn is_egress_stage_enabled(pipe: const WirePipeline&, stage_id: u8) -> bool {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return false; }
-    return (pipe.egress_mask & core::shl_sat_u64(1, stage_id)) != 0;
+    return (pipe.egress_mask & goose_core::shl_sat_u64(1, stage_id)) != 0;
 }
 
 inline fn enable_ingress_stage(pipe: WirePipeline&, mask_bit: u64) {
@@ -394,7 +395,7 @@ inline fn enable_ingress_stage(pipe: WirePipeline&, mask_bit: u64) {
 
 inline fn enable_ingress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
-    pipe.ingress_mask = pipe.ingress_mask | core::shl_sat_u64(1, stage_id);
+    pipe.ingress_mask = pipe.ingress_mask | goose_core::shl_sat_u64(1, stage_id);
 }
 
 inline fn disable_ingress_stage(pipe: WirePipeline&, mask_bit: u64) {
@@ -404,7 +405,7 @@ inline fn disable_ingress_stage(pipe: WirePipeline&, mask_bit: u64) {
 
 inline fn disable_ingress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
-    pipe.ingress_mask = pipe.ingress_mask & (~core::shl_sat_u64(1, stage_id));
+    pipe.ingress_mask = pipe.ingress_mask & (~goose_core::shl_sat_u64(1, stage_id));
 }
 
 inline fn enable_egress_stage(pipe: WirePipeline&, mask_bit: u64) {
@@ -414,7 +415,7 @@ inline fn enable_egress_stage(pipe: WirePipeline&, mask_bit: u64) {
 
 inline fn enable_egress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
-    pipe.egress_mask = pipe.egress_mask | core::shl_sat_u64(1, stage_id);
+    pipe.egress_mask = pipe.egress_mask | goose_core::shl_sat_u64(1, stage_id);
 }
 
 inline fn disable_egress_stage(pipe: WirePipeline&, mask_bit: u64) {
@@ -424,7 +425,7 @@ inline fn disable_egress_stage(pipe: WirePipeline&, mask_bit: u64) {
 
 inline fn disable_egress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
-    pipe.egress_mask = pipe.egress_mask & (~core::shl_sat_u64(1, stage_id));
+    pipe.egress_mask = pipe.egress_mask & (~goose_core::shl_sat_u64(1, stage_id));
 }
 
 // Constructs the default Client `WirePipeline` with standard pre-hop and post-hop stages.

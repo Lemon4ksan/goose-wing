@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -73,7 +74,7 @@ fn stream_flush_pending_ctrl(stream: server::ResponseStream&) -> server::StreamW
         stream.closed = true;
         return server::StreamWriteStatus.Error;
     }
-    stream.h1_pending_ctrl_pos = core::add_sat_i64(stream.h1_pending_ctrl_pos, sent);
+    stream.h1_pending_ctrl_pos = goose_core::add_sat_i64(stream.h1_pending_ctrl_pos, sent);
     if stream.h1_pending_ctrl_pos >= stream.h1_pending_ctrl.len {
         stream.h1_pending_ctrl.clear();
         stream.h1_pending_ctrl_pos = 0;
@@ -88,7 +89,7 @@ fn stream_emit_wire_parts(
     head:    const u8[:],
     payload: const u8[:],
 ) -> server::StreamWriteStatus {
-    let total = core::add_sat_i64(head.len, payload.len);
+    let total = goose_core::add_sat_i64(head.len, payload.len);
     guard total > 0 else { return server::StreamWriteStatus.Ok; }
     if stream.cork.sock_fd <= 0 {
         guard total <= stream.cork.buffer.cork_available() else { return server::StreamWriteStatus.WouldBlock; }
@@ -269,7 +270,7 @@ fn stream_begin_http3(stream: server::ResponseStream&, res: http::Response&) -> 
     guard http3::encode_frame_header(h3_hdr, rfc::H3_FRAME_HEADERS, qpack_block.len as u64) else {
         return server::StreamWriteStatus.Error;
     }
-    let hdr_wire_len = core::add_sat_u64(h3_hdr.len as u64, qpack_block.len as u64);
+    let hdr_wire_len = goose_core::add_sat_u64(h3_hdr.len as u64, qpack_block.len as u64);
     let conn_cr = quic::remaining_conn_credit(stream.quic_flow);
     let strm_cr = quic::remaining_stream_credit(stream.quic_stream);
     guard hdr_wire_len <= conn_cr && hdr_wire_len <= strm_cr else {
@@ -327,8 +328,8 @@ fn stream_h1_continue_partial_chunk(
         return 0, server::StreamWriteStatus.Error;
     }
     let sent_i64 = sent as i64;
-    stream.h1_in_chunk_rem = core::sub_sat_i64(stream.h1_in_chunk_rem, sent_i64);
-    stream.body_bytes_sent = core::add_sat_u64(stream.body_bytes_sent, sent_i64 as u64);
+    stream.h1_in_chunk_rem = goose_core::sub_sat_i64(stream.h1_in_chunk_rem, sent_i64);
+    stream.body_bytes_sent = goose_core::add_sat_u64(stream.body_bytes_sent, sent_i64 as u64);
     if stream.h1_in_chunk_rem > 0 {
         return sent_i64, server::StreamWriteStatus.WouldBlock;
     }
@@ -344,7 +345,7 @@ fn stream_h1_write_fixed(stream: server::ResponseStream&, chunk: const u8[:]) ->
     if stream.h1_content_length >= 0 {
         let already = stream.body_bytes_sent as i64;
         guard already <= stream.h1_content_length else { return 0, server::StreamWriteStatus.Error; }
-        let cl_rem = core::sub_sat_i64(stream.h1_content_length, already);
+        let cl_rem = goose_core::sub_sat_i64(stream.h1_content_length, already);
         guard chunk.len <= cl_rem else { return 0, server::StreamWriteStatus.Error; }
         rem_allowed = min(chunk.len, cl_rem);
     }
@@ -353,7 +354,7 @@ fn stream_h1_write_fixed(stream: server::ResponseStream&, chunk: const u8[:]) ->
         guard avail > 0 else { return 0, server::StreamWriteStatus.WouldBlock; }
         let take = min(rem_allowed, avail);
         let _ = stream.cork.buffer.cork_write(chunk[..take]);
-        stream.body_bytes_sent = core::add_sat_u64(stream.body_bytes_sent, take as u64);
+        stream.body_bytes_sent = goose_core::add_sat_u64(stream.body_bytes_sent, take as u64);
         return take, if take < rem_allowed {
             server::StreamWriteStatus.WouldBlock
         } else {
@@ -367,7 +368,7 @@ fn stream_h1_write_fixed(stream: server::ResponseStream&, chunk: const u8[:]) ->
         return 0, server::StreamWriteStatus.Error;
     }
     let w_i64 = w as i64;
-    stream.body_bytes_sent = core::add_sat_u64(stream.body_bytes_sent, w_i64 as u64);
+    stream.body_bytes_sent = goose_core::add_sat_u64(stream.body_bytes_sent, w_i64 as u64);
     return w_i64, if w_i64 < rem_allowed { server::StreamWriteStatus.WouldBlock } else { server::StreamWriteStatus.Ok };
 }
 
@@ -416,14 +417,14 @@ fn stream_h1_write_chunked_direct(
         stream.h1_pending_ctrl_pos = 0;
         stream.h1_in_chunk_rem = sub.len;
         stream.h1_need_chunk_crlf = true;
-        stream.frames_emitted = core::add_sat_u64(stream.frames_emitted, 1);
+        stream.frames_emitted = goose_core::add_sat_u64(stream.frames_emitted, 1);
         return 0, server::StreamWriteStatus.WouldBlock;
     }
-    let body_sent = core::sub_sat_i64(sent, chdr.len);
-    stream.body_bytes_sent = core::add_sat_u64(stream.body_bytes_sent, body_sent as u64);
-    stream.frames_emitted = core::add_sat_u64(stream.frames_emitted, 1);
+    let body_sent = goose_core::sub_sat_i64(sent, chdr.len);
+    stream.body_bytes_sent = goose_core::add_sat_u64(stream.body_bytes_sent, body_sent as u64);
+    stream.frames_emitted = goose_core::add_sat_u64(stream.frames_emitted, 1);
     if body_sent < sub.len {
-        stream.h1_in_chunk_rem = core::sub_sat_i64(sub.len, body_sent);
+        stream.h1_in_chunk_rem = goose_core::sub_sat_i64(sub.len, body_sent);
         stream.h1_need_chunk_crlf = true;
         return body_sent, server::StreamWriteStatus.WouldBlock;
     }
@@ -473,20 +474,20 @@ fn stream_write_http1(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
     var chdr: u8[..24] = [];
     (sub.len as u64).format_u64_hex(chdr, false);
     chdr.append("\r\n");
-    let frame_len = core::add_sat_i64(core::add_sat_i64(chdr.len, sub.len), 2);
+    let frame_len = goose_core::add_sat_i64(goose_core::add_sat_i64(chdr.len, sub.len), 2);
     if frame_len > stream.cork.buffer.cork_available() {
         let fl_st = server::stream_flush(stream);
         guard fl_st == server::StreamWriteStatus.Ok else { return offset, fl_st; }
         if frame_len >= core::CORK_BUFFER_CAP {
             let n_dir, st_dir = stream_h1_write_chunked_direct(stream, chdr[..], sub);
-            return core::add_sat_i64(offset, n_dir), st_dir;
+            return goose_core::add_sat_i64(offset, n_dir), st_dir;
         }
     }
     let _ = stream.cork.buffer.cork_write(chdr[..]);
     let _ = stream.cork.buffer.cork_write(sub);
     let _ = stream.cork.buffer.cork_write("\r\n");
-    stream.body_bytes_sent = core::add_sat_u64(stream.body_bytes_sent, sub.len as u64);
-    stream.frames_emitted = core::add_sat_u64(stream.frames_emitted, 1);
+    stream.body_bytes_sent = goose_core::add_sat_u64(stream.body_bytes_sent, sub.len as u64);
+    stream.frames_emitted = goose_core::add_sat_u64(stream.frames_emitted, 1);
     return chunk.len, server::StreamWriteStatus.Ok;
 }
 
@@ -512,7 +513,8 @@ fn clamp_stream_payload_len(
 fn stream_write_http2(stream: server::ResponseStream&, chunk: const u8[:]) -> i64, server::StreamWriteStatus {
     let total = chunk.len;
     var offset: i64 = 0;
-    let max_cork_h2 = core::sub_sat_i64(core::sub_sat_i64(core::CORK_BUFFER_CAP, 1), rfc::H2_FRAME_HEADER_LEN);
+    let cork_avail = goose_core::sub_sat_i64(core::CORK_BUFFER_CAP, 1);
+    let max_cork_h2 = goose_core::sub_sat_i64(cork_avail, rfc::H2_FRAME_HEADER_LEN);
     let max_frame = min(clamp(stream.h2_max_frame_size as i64, 16384, 16777215), max_cork_h2);
     while offset < total {
         let quota = min(max(0, stream.h2_conn_send_window), max(0, stream.h2_stream_send_window));
@@ -545,7 +547,7 @@ inline fn h3_max_data_payload_for_credit(credit: i64) -> i64 {
 fn stream_write_http3(stream: server::ResponseStream&, chunk: const u8[:]) -> i64, server::StreamWriteStatus {
     let total = chunk.len;
     var offset: i64 = 0;
-    let max_cork_h3 = core::sub_sat_i64(core::sub_sat_i64(core::CORK_BUFFER_CAP, 1), 10);
+    let max_cork_h3 = goose_core::sub_sat_i64(goose_core::sub_sat_i64(core::CORK_BUFFER_CAP, 1), 10);
     while offset < total {
         let conn_cr = quic::remaining_conn_credit(stream.quic_flow);
         let strm_cr = quic::remaining_stream_credit(stream.quic_stream);
@@ -579,7 +581,7 @@ fn stream_write_http3(stream: server::ResponseStream&, chunk: const u8[:]) -> i6
 }
 
 inline fn calc_window_threshold(window_size: u64, pct: u32) -> u64 {
-    return max(core::mul_sat_u64(window_size, pct) / 100, 1);
+    return max(goose_core::mul_sat_u64(window_size, pct) / 100, 1);
 }
 
 fn replenish_single_window(
@@ -597,10 +599,10 @@ fn replenish_single_window(
     } else {
         pending
     };
-    let next_max = min(core::add_sat_u64(advertised_max, delta), rfc::QUIC_VARINT_MAX);
+    let next_max = min(goose_core::add_sat_u64(advertised_max, delta), rfc::QUIC_VARINT_MAX);
     guard next_max > advertised_max else { return 0, false; }
     advertised_max = next_max;
-    unacked_bytes = core::sub_sat_u64(unacked_bytes, delta);
+    unacked_bytes = goose_core::sub_sat_u64(unacked_bytes, delta);
     let reported = if protocol == server::WindowProtocol.Http3 { next_max } else { delta };
     return reported, true;
 }

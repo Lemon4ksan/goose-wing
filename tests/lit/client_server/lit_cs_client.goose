@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -180,7 +182,7 @@ fn test_706_ws_recv_bounds() {
         ..
     };
     defer client_internal::h3_ep_close_slot(h3_idx);
-    let expired_dl = core::sub_sat_i64(
+    let expired_dl = goose_core::sub_sat_i64(
         (core::as_nanos(core::monotonic_now()) & 0x7FFFFFFFFFFFFFFF) as i64, 1000000,
     );
     var h3_slot = client_internal::LiveWsSlot {

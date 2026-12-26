@@ -18,6 +18,7 @@
 namespace wing_grpc;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -350,7 +351,7 @@ fn parse_client_stream(
         guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else { return false; }
         let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-        let len_val = core::read_be_u32(wire_slice, idx + 1);
+        let len_val = goose_core::read_be_u32(wire_slice, idx + 1);
         idx += hdr_len;
 
         let len_i64 = len_val as i64;
@@ -375,7 +376,7 @@ fn get_client_stream_message(reader: const ClientStreamReader&, idx: i64) -> con
     guard idx >= 0 && idx < reader.spans.len else { return ""; }
     let span = reader.spans[idx];
     let start = span.offset as i64;
-    let end = core::add_sat_u64(span.offset, span.len) as i64;
+    let end = goose_core::add_sat_u64(span.offset, span.len) as i64;
     guard start >= 0 && end >= start && end <= reader.wire.len else { return ""; }
     return reader.wire[start..end];
 }
@@ -407,7 +408,7 @@ fn write_stream_message(
     compressed: bool = false,
 ) {
     encode_stream_writer_frame(writer, payload, compressed);
-    writer.message_count = core::add_sat_u64(writer.message_count, 1) as u32;
+    writer.message_count = goose_core::add_sat_u64(writer.message_count, 1) as u32;
 }
 
 // ---- Core Dispatch Execution --------------------------------------------
@@ -525,11 +526,11 @@ inline fn qualified_symbol_eq(
 ) -> bool {
     guard name.len > 0 else { return false; }
     if pkg.len == 0 { return name == target; }
-    let exp_len = core::add_sat_i64(core::add_sat_i64(pkg.len, 1), name.len);
+    let exp_len = goose_core::add_sat_i64(goose_core::add_sat_i64(pkg.len, 1), name.len);
     guard pkg.len >= 0 && pkg.len < target.len && target.len == exp_len else { return false; }
-    return core::starts_with(target, pkg)
+    return goose_core::starts_with(target, pkg)
         && target[pkg.len] == '.'
-        && core::ends_with(target, name);
+        && goose_core::ends_with(target, name);
 }
 
 inline fn qualified_method_eq(
@@ -539,14 +540,14 @@ inline fn qualified_method_eq(
     target: const u8[:],
 ) -> bool {
     guard svc.len > 0 && method.len > 0 else { return false; }
-    let svc_dot_m_len = core::add_sat_i64(core::add_sat_i64(svc.len, 1), method.len);
+    let svc_dot_m_len = goose_core::add_sat_i64(goose_core::add_sat_i64(svc.len, 1), method.len);
     if pkg.len == 0 {
         guard svc.len >= 0 && svc.len < target.len && target.len == svc_dot_m_len else { return false; }
-        return core::starts_with(target, svc)
+        return goose_core::starts_with(target, svc)
             && target[svc.len] == '.'
-            && core::ends_with(target, method);
+            && goose_core::ends_with(target, method);
     }
-    let full_len = core::add_sat_i64(core::add_sat_i64(pkg.len, 1), svc_dot_m_len);
+    let full_len = goose_core::add_sat_i64(goose_core::add_sat_i64(pkg.len, 1), svc_dot_m_len);
     guard target.len == full_len else { return false; }
     let p_end = pkg.len;
     let s_start = p_end + 1;
@@ -556,7 +557,7 @@ inline fn qualified_method_eq(
         && target[p_end] == '.'
         && target[s_start..s_end] == svc
         && target[s_end] == '.'
-        && core::ends_with(target, method);
+        && goose_core::ends_with(target, method);
 }
 
 // Reads field 1 (`name` string) from a protobuf descriptor message (`DescriptorProto`, etc.).
@@ -1296,7 +1297,7 @@ fn feed_lpm_reader(reader: LpmReader&, raw: const u8[:]) -> bool {
         guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else { return false; }
         let is_comp = (flag & rfc::GRPC_FLAG_COMPRESSED) != 0;
 
-        let len_val = core::read_be_u32(wire_slice, idx + 1);
+        let len_val = goose_core::read_be_u32(wire_slice, idx + 1);
         guard len_val <= limit else { return false; }
         idx += hdr_len;
 
@@ -1330,9 +1331,9 @@ fn read_next_lpm(reader: LpmReader&) -> const u8[:], bool {
     }
     let span = reader.spans[cur];
     let start = span.offset as i64;
-    let end = (core::add_sat_u64(span.offset, span.len)) as i64;
+    let end = (goose_core::add_sat_u64(span.offset, span.len)) as i64;
     guard start >= 0 && end >= start && end <= reader.wire_buf.len else { return "", false; }
-    reader.read_cursor = (core::add_sat_u64(cur as u64, 1)) as i64;
+    reader.read_cursor = (goose_core::add_sat_u64(cur as u64, 1)) as i64;
     return reader.wire_buf[start..end], true;
 }
 
@@ -1342,15 +1343,15 @@ fn write_lpm_frame(
     payload:    const u8[:],
     compressed: bool = false,
 ) -> bool {
-    let frame_len = core::add_sat_u64(5, payload.len as u64);
-    let total_needed = core::add_sat_u64(writer.wire_buf.len as u64, frame_len);
+    let frame_len = goose_core::add_sat_u64(5, payload.len as u64);
+    let total_needed = goose_core::add_sat_u64(writer.wire_buf.len as u64, frame_len);
     guard total_needed <= (writer.wire_buf.cap as u64) else { return false; }
 
     let flag: u8 = if compressed { rfc::GRPC_FLAG_COMPRESSED } else { 0x00 };
     writer.wire_buf.push(flag);
     writer.wire_buf.append_u32_be(payload.len as u32);
     writer.wire_buf.append(payload);
-    writer.message_count = (core::add_sat_u64(writer.message_count, 1)) as u32;
+    writer.message_count = (goose_core::add_sat_u64(writer.message_count, 1)) as u32;
     return true;
 }
 
@@ -1387,14 +1388,14 @@ inline fn commit_bidi_flow_windows(
     consumed_in: i64,
     prev_out:    i64,
 ) -> bool {
-    let delta_out = core::sub_sat_i64(writer.wire_buf.len, prev_out);
+    let delta_out = goose_core::sub_sat_i64(writer.wire_buf.len, prev_out);
     guard conn.recv_window >= consumed_in && conn.send_window >= delta_out else {
         return false;
     }
-    let next_recvd = core::add_sat_u64(conn.received_data_bytes as u64, consumed_in as u64);
+    let next_recvd = goose_core::add_sat_u64(conn.received_data_bytes as u64, consumed_in as u64);
     conn.received_data_bytes = next_recvd as i64;
-    conn.recv_window = (core::sub_sat_u64(conn.recv_window as u64, consumed_in as u64)) as i64;
-    conn.send_window = (core::sub_sat_u64(conn.send_window as u64, delta_out as u64)) as i64;
+    conn.recv_window = (goose_core::sub_sat_u64(conn.recv_window as u64, consumed_in as u64)) as i64;
+    conn.send_window = (goose_core::sub_sat_u64(conn.send_window as u64, delta_out as u64)) as i64;
     conn.pending_send_bytes = writer.wire_buf.len as u32;
     return true;
 }
@@ -1605,7 +1606,7 @@ fn handle_h2_control_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return false; }
-        let inc = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+        let inc = goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF;
         return inc >= 1 && inc <= rfc::H2_MAX_WINDOW_SIZE;
     }
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
@@ -1613,7 +1614,7 @@ fn handle_h2_control_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_PRIORITY {
         guard hdr.stream_id > 0 && payload.len == 5 else { return false; }
-        let dep_id = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+        let dep_id = goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF;
         return dep_id != hdr.stream_id;
     }
     if hdr.frame_type == rfc::H2_FRAME_GOAWAY {
@@ -1742,10 +1743,10 @@ fn append_h2_grpc_data_frame(
     guard ok_data else { return false; }
     let eff_max = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
     let max_body = max(
-        core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN),
-        core::add_sat_u64(rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE, rfc::GRPC_LPM_HEADER_LEN),
+        goose_core::add_sat_u64(eff_max, rfc::GRPC_LPM_HEADER_LEN),
+        goose_core::add_sat_u64(rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE, rfc::GRPC_LPM_HEADER_LEN),
     );
-    guard core::add_sat_u64(pending.body.len as u64, data_slice.len as u64) <= max_body else {
+    guard goose_core::add_sat_u64(pending.body.len as u64, data_slice.len as u64) <= max_body else {
         http::reset_request(pending);
         pending_stream_id = 0;
         return false;
@@ -1766,7 +1767,7 @@ fn handle_h2_continuation_wire_frame(
     guard hdr.frame_type == rfc::H2_FRAME_CONTINUATION && hdr.stream_id == pending_stream_id else {
         return false, false;
     }
-    guard core::add_sat_i64(pending.body.len, payload.len) <= 65536
+    guard goose_core::add_sat_i64(pending.body.len, payload.len) <= 65536
         && pending.body.try_append(payload) else {
         http::reset_request(pending);
         pending_stream_id = 0;

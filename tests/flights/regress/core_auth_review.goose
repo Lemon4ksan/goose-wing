@@ -12,6 +12,8 @@ import json;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace auth_internal = wing_auth_internal;
@@ -240,9 +242,9 @@ fn test_core_and_cookie_cr_fixes(t: lit::T&) {
         var j_x:   u8[..16] = [];
         json::each_member(jr) { key =>
             if key == "kty" {
-                sub.assert_true(core::read_json_string_into(jr, j_kty), "read_json_string_into skips spaces");
+                sub.assert_true(goose_core::read_json_string_into(jr, j_kty), "read_json_string_into skips spaces");
             } else if key == "x" {
-                sub.assert_true(core::read_json_string_into(jr, j_x), "read_json_string_into skips newline/tab");
+                sub.assert_true(goose_core::read_json_string_into(jr, j_x), "read_json_string_into skips newline/tab");
             } else {
                 json::skip(jr);
             }
@@ -250,8 +252,8 @@ fn test_core_and_cookie_cr_fixes(t: lit::T&) {
         sub.assert_true(json::finish(jr) && j_kty[..] == "OKP" && j_x[..] == "abc", "RFC 8259 whitespace parsed");
 
         // SWAR trim_bytes exactness (no Mycroft borrow on ' ' + '!') & >4-byte cutset
-        sub.assert_bytes_eq(core::trim_bytes(" \t\r\n!hello! \t\r\n", " \t\r\n"), "!hello!", "SWAR trim exact");
-        sub.assert_bytes_eq(core::trim_bytes("ab_cd_xyz_cd_ba", "abcd_"), "xyz", "trim_bytes >4 cutset");
+        sub.assert_bytes_eq(goose_core::trim_bytes(" \t\r\n!hello! \t\r\n", " \t\r\n"), "!hello!", "SWAR trim exact");
+        sub.assert_bytes_eq(goose_core::trim_bytes("ab_cd_xyz_cd_ba", "abcd_"), "xyz", "trim_bytes >4 cutset");
 
         var bbr_w = quic::BbrState { mode: quic::BbrMode.ProbeBwCruise, min_rtt_stamp_us: 1, min_rtt_us: 1000, .. };
         let near_max: u64 = 0xFFFFFFFFFFFFFFFF - 199999;
@@ -263,21 +265,21 @@ fn test_core_and_cookie_cr_fixes(t: lit::T&) {
     t.run("CR-036/CR-274/CR-275/CR-276: UTS46 NFC, U+0130, U+3002 origin & trailing dot") { sub =>
         var ace1: u8[..256] = [];
         var ace2: u8[..256] = [];
-        sub.assert_true(core::uts46_to_ascii_domain("bu\xCC\x88cher.example", ace1));
-        sub.assert_true(core::uts46_to_ascii_domain("b\xC3\xBCcher.example", ace2));
+        sub.assert_true(url::to_ascii_domain("bu\xCC\x88cher.example", ace1));
+        sub.assert_true(url::to_ascii_domain("b\xC3\xBCcher.example", ace2));
         sub.assert_bytes_eq(ace1[..], "xn--bcher-kva.example");
         sub.assert_bytes_eq(ace2[..], "xn--bcher-kva.example");
 
         var ace_i: u8[..256] = [];
-        sub.assert_true(core::uts46_to_ascii_domain("\xC4\xB0.example", ace_i));
+        sub.assert_true(url::to_ascii_domain("\xC4\xB0.example", ace_i));
         sub.assert_bytes_eq(ace_i[..], "xn--i-9bb.example");
 
         var etld: u8[..256] = [];
-        core::extract_etld_plus_one("www\xE3\x80\x82example.com", etld);
+        url::extract_etld_plus_one("www\xE3\x80\x82example.com", etld);
         sub.assert_bytes_eq(etld[..], "example.com");
 
-        let orig = core::new_origin_tuple("https", "b\xC3\xBCcher.example.", 443);
-        sub.assert_eq(orig.kind, core::OriginKind.Tuple);
+        let orig = url::new_origin_tuple("https", "b\xC3\xBCcher.example.", 443);
+        sub.assert_eq(orig.kind, url::OriginKind.Tuple);
         sub.assert_bytes_eq(orig.host[..], "xn--bcher-kva.example.");
     };
 
@@ -507,7 +509,7 @@ fn wire_contains_h2_goaway(wire: const u8[:], want_err: u32) -> bool {
         let pay_end = pay_start + hdr.length;
         guard pay_end <= wire.len else { return false; }
         if hdr.frame_type == rfc::H2_FRAME_GOAWAY && hdr.length >= 8 {
-            if core::read_be_u32(wire[pay_start..pay_end], 4) == want_err {
+            if goose_core::read_be_u32(wire[pay_start..pay_end], 4) == want_err {
                 return true;
             }
         }
@@ -810,7 +812,7 @@ fn test_lean_retry_rsa_and_ec_scrub(t: lit::T&) {
         var f_neg = false;
         var f_pos = false;
         for _ in 64 {
-            let v = net::uniform_random(seed, core::I64_MIN, core::I64_MAX);
+            let v = net::uniform_random(seed, goose_core::I64_MIN, goose_core::I64_MAX);
             if v < 0 { f_neg = true; }
             if v > 0 { f_pos = true; }
         }

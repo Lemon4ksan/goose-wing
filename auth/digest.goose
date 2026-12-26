@@ -19,6 +19,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import .types;
@@ -48,7 +49,7 @@ fn parse_digest_challenge(raw_header: const u8[:]) -> DigestChallenge, bool {
         guard idx >= 0 && idx < raw_header.len else { break; }
         var saw_comma = false;
         for b in raw_header[idx..] {
-            if !core::is_lws(b) && b != ',' { break; }
+            if !goose_core::is_lws(b) && b != ',' { break; }
             if b == ',' { saw_comma = true; }
             idx++;
         }
@@ -205,7 +206,7 @@ fn compute_digest_response<B>(
 
     var nc_str: u8[..16] = [];
     if active_qop.len > 0 {
-        core::format_u64_hex_fixed(nc as! u64, 8, nc_str, false);
+        goose_core::format_u64_hex_fixed(nc as! u64, 8, nc_str, false);
     }
 
     var ha1_hex = calculate_digest_ha1(

@@ -15,15 +15,16 @@
 namespace wing_rfc;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
-import .dafsa;
 
 namespace core = wing_core;
 namespace rfc_internal = wing_rfc_internal;
 
 fn wing_rfc_internal::is_invalid_psl_domain_syntax(trimmed: const u8[:]) -> bool {
-    if !core::is_ip_address_literal(trimmed)
-        && (core::contains(trimmed, "..") || trimmed.contains_byte(':')) {
+    if !url::is_ip_address_literal(trimmed)
+        && (goose_core::contains(trimmed, "..") || trimmed.contains_byte(':')) {
         return true;
     }
     for b in trimmed {
@@ -59,8 +60,8 @@ fn wing_rfc_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> 
     guard domain.len > 0 && domain.len <= 256 else {
         return out, false;
     }
-    if !core::is_pure_ascii(domain) {
-        guard core::punycode_encode_domain(domain, out)
+    if !goose_core::is_pure_ascii(domain) {
+        guard url::punycode_encode_domain(domain, out)
             && !rfc_internal::is_invalid_psl_domain_syntax(out[..])
             && rfc_internal::has_valid_dns_label_lengths(out[..]) else {
             out.clear();
@@ -75,7 +76,7 @@ fn wing_rfc_internal::validate_and_lowercase_psl_domain(domain: const u8[:]) -> 
     guard domain[0] != 0x2E && domain[last_idx] != 0x2E else {
         return out, false;
     }
-    guard !core::is_ip_address_literal(domain)
+    guard !url::is_ip_address_literal(domain)
         && !rfc_internal::is_invalid_psl_domain_syntax(domain)
         && rfc_internal::has_valid_dns_label_lengths(domain) else {
         return out, false;
@@ -101,7 +102,7 @@ fn is_public_suffix(domain: const u8[:]) -> bool {
     let norm_buf, ok = rfc_internal::validate_and_lowercase_psl_domain(domain);
     guard ok else { return false; }
     let norm = norm_buf[..];
-    let suffix, matched, _, _ = rfc_internal::dafsa_find_public_suffix(norm);
+    let suffix, matched, _, _ = url::dafsa_find_public_suffix(norm);
     if matched {
         return suffix.len == norm.len;
     }

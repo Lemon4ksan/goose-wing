@@ -17,6 +17,7 @@
 namespace wing_client;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.dns;
@@ -63,7 +64,6 @@ import wire.pipeline;
 import auth.digest;
 import auth.dpop;
 import security.privacypass;
-import security.ssrf;
 import client.replay_guard;
 import client.telemetry;
 import .stream_facade_internal;
@@ -196,7 +196,7 @@ struct Client {
     enable_referer:          bool                       = true,
     default_referrer_policy: ReferrerPolicy             = ReferrerPolicy.StrictOriginWhenCrossOrigin,
     default_headers:         http::HeaderMap            = http::HeaderMap { .. },
-    ssrf_guard:              security::SsrfGuardPolicy  = security::SsrfGuardPolicy { enabled: true, .. },
+    ssrf_guard:              url::SsrfPolicy            = url::SsrfPolicy { enabled: true, .. },
     virtual_clock_us:        i64                        = 0,
     trusted_location_hosts:  u8[..128][..8]             = [],
     mock_routes:             MockExchange[..8]          = [],
@@ -333,7 +333,7 @@ fn new_client() -> Client {
         profile:                 def_p.kind,
         profile_spec:            def_p,
         default_headers:         def_hdrs,
-        ssrf_guard:              security::SsrfGuardPolicy { enabled: true, .. },
+        ssrf_guard:              url::SsrfPolicy { enabled: true, .. },
         cache:                   http::Cache { .. },
         enable_cache:            false,
         altsvc:                  http::AltSvcCache { .. },
@@ -382,7 +382,7 @@ fn new_client(cfg: Config) -> Client {
         enable_referer:          cfg.enable_referer,
         default_referrer_policy: cfg.default_referrer_policy,
         default_headers:         def_hdrs,
-        ssrf_guard: security::SsrfGuardPolicy {
+        ssrf_guard: url::SsrfPolicy {
             enabled:            true,
             https_only:         cfg.https_only,
             deny_local_network: !cfg.allow_loopback_ssrf,
@@ -469,7 +469,7 @@ fn new_client(base_url: const u8[:]) -> Client {
         profile:                 def_p.kind,
         profile_spec:            def_p,
         default_headers:         def_hdrs,
-        ssrf_guard:              security::SsrfGuardPolicy { enabled: true, .. },
+        ssrf_guard:              url::SsrfPolicy { enabled: true, .. },
         cache:                   http::Cache { .. },
         enable_cache:            false,
         altsvc:                  http::AltSvcCache { .. },
@@ -581,7 +581,7 @@ fn set_proxy(session: Session&, proxy_url: const u8[:]) -> bool {
         return true;
     }
     guard proxy_url.len <= session.proxy_url.cap else { return false; }
-    let p_url = core::new_url(proxy_url);
+    let p_url, _ = url::parse(proxy_url);
     guard p_url.valid && p_url.hostname().len > 0 else { return false; }
     let sc = p_url.scheme();
     let valid_scheme = sc == "http" || sc == "https" || sc == "socks5" || sc == "socks5h";
@@ -692,7 +692,7 @@ fn has_dictionary_for(session: const Session&, target_url: const u8[:]) -> bool 
     var origin_buf: u8[..280] = [];
     guard client_internal::resolve_target_origin(target_url, origin_buf) else { return false; }
     var path_buf: u8[..256] = [];
-    let parsed, _ = core::parse_url(target_url);
+    let parsed, _ = url::parse(target_url);
     if parsed.valid {
         let _ = path_buf.try_set(parsed.pathname());
     } else {
@@ -1075,7 +1075,7 @@ fn add_resolve_override(
     guard h_trim.len > 0 && h_trim.len <= 128 && ip_trim.len > 0 && ip_trim.len <= 64 else {
         return false;
     }
-    let _, ok_ip = core::parse_ip_addr(ip_trim);
+    let _, ok_ip = url::parse_ip_addr(ip_trim);
     guard ok_ip else { return false; }
 
     var low_host: u8[..128] = [];
@@ -1286,8 +1286,8 @@ fn set_allow_loopback_ssrf(session: Session&, allow: bool) {
 // (`scheme://host[:port]`) so credentials are never injected into third-party absolute URLs.
 fn set_base_url_bearer_auth(session: Session&, token: const u8[:]) -> bool {
     guard session.base_url.len > 0 && token.len > 0 else { return false; }
-    let parsed, url_err = core::parse_url(session.base_url[..]);
-    guard url_err == core::UrlParseError.None && parsed.valid else { return false; }
+    let parsed, url_err = url::parse(session.base_url[..]);
+    guard url_err == url::ParseError.None && parsed.valid else { return false; }
     return add_scoped_bearer_auth(session.pipeline, token);
 }
 

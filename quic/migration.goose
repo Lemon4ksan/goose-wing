@@ -19,14 +19,12 @@
 namespace wing_quic;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
-import security.ssrf;
 import .internal;
 
 namespace core = wing_core;
 namespace quic_internal = wing_quic_internal;
-namespace security = wing_security;
-
 // ---- Path Validation States & Endpoint Representation -------------------
 
 // RFC 9000 Section 8.2: Path Validation - States of path validation
@@ -247,12 +245,12 @@ fn probe_preferred_address(
     var v4_str: u8[..24] = [];
     if has_v4 {
         format_pref_ipv4_str(pref.ipv4, v4_str);
-        guard !security::is_private_or_reserved_ip(v4_str[..]) else { return false; }
+        guard !url::is_private_or_reserved_ip(v4_str[..]) else { return false; }
     }
     var v6_str: u8[..64] = [];
     if has_v6 {
         format_pref_ipv6_str(pref.ipv6, v6_str);
-        guard !security::is_private_or_reserved_ip(v6_str[..]) else { return false; }
+        guard !url::is_private_or_reserved_ip(v6_str[..]) else { return false; }
     }
 
     let use_v6 = if prefer_ipv6 && has_v6 { true } else { !has_v4 };

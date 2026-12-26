@@ -17,6 +17,8 @@
 namespace wing_grpc;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -717,7 +719,7 @@ fn calc_stream_step_timeout_ms(stream: const ClientStream&, fallback_ms: u32 = 5
 
 inline fn encode_client_stream_headers<B>(
     cfg:          const CallConfig&,
-    url_val:      const core::Url&,
+    url_val:      const url::Url&,
     is_https:     bool,
     enc_dt:       http2::DynamicTable&,
     stream_id:    u32,
@@ -726,7 +728,7 @@ inline fn encode_client_stream_headers<B>(
 ) -> bool {
     var hdrs = http::HeaderMap { .. };
     var host_buf: u8[..300] = [];
-    core::format_outgoing_host(url_val, host_buf);
+    url::format_outgoing_host(url_val, host_buf);
     let scheme_str: const u8[:] = if is_https { "https" } else { "http" };
     var pseudo = http2::PseudoHeaders {
         has_method: true, has_scheme: true, has_authority: true, has_path: true, ..
@@ -806,8 +808,8 @@ inline fn apply_client_stream_server_settings(
     var off: i64 = 0;
     loop {
         guard off >= 0 && off + 6 <= payload.len else { break; }
-        let sid = core::read_be_u16(payload, off);
-        let sval = core::read_be_u32(payload, off + 2);
+        let sid = goose_core::read_be_u16(payload, off);
+        let sval = goose_core::read_be_u32(payload, off + 2);
         if sid == rfc::H2_SETTING_HEADER_TABLE_SIZE {
             let cap = min(sval as u64, http2::HPACK_MAX_ARENA_BYTES);
             enc_dt.max_allowed_size = cap;
@@ -824,8 +826,8 @@ inline fn apply_client_stream_server_settings(
             guard delta <= 0 || stream.stream_send_window <= rfc::H2_MAX_WINDOW_SIZE - delta else {
                 return false;
             }
-            let next_sw = if delta < 0 && stream.stream_send_window < core::I64_MIN - delta {
-                core::I64_MIN
+            let next_sw = if delta < 0 && stream.stream_send_window < goose_core::I64_MIN - delta {
+                goose_core::I64_MIN
             } else {
                 stream.stream_send_window + delta
             };
@@ -869,14 +871,14 @@ inline fn handle_client_h2_ctrl_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
         guard payload.len == 4 else { return false; }
-        let inc = (core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
+        let inc = (goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
         guard inc > 0 else { return false; }
         if hdr.stream_id == 0 {
-            let next_cw = core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
+            let next_cw = goose_core::add_sat_i64(conn.h2_peer_conn_send_window, inc);
             guard next_cw <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
             conn.h2_peer_conn_send_window = next_cw;
         } else if hdr.stream_id == stream.stream_id {
-            let next_sw = core::add_sat_i64(stream.stream_send_window, inc);
+            let next_sw = goose_core::add_sat_i64(stream.stream_send_window, inc);
             guard next_sw <= rfc::H2_MAX_WINDOW_SIZE else { return false; }
             stream.stream_send_window = next_sw;
         }
@@ -886,8 +888,8 @@ inline fn handle_client_h2_ctrl_frame(
         conn.no_new_exchanges = true;
         stream.retire_conn = true;
         guard payload.len >= 8 else { return false; }
-        let last_sid = core::read_be_u32(payload, 0) & 0x7FFFFFFF;
-        let err_code = core::read_be_u32(payload, 4);
+        let last_sid = goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF;
+        let err_code = goose_core::read_be_u32(payload, 4);
         if last_sid < stream.stream_id {
             // RFC 9113 Section 6.8: GOAWAY - Graceful NO_ERROR on unprocessed streams maps to Unavailable.
             stream.status = if err_code == rfc::H2_ERR_NO_ERROR {
@@ -1023,7 +1025,7 @@ fn process_client_h2_headers_or_cont(
             guard hdr.frame_type == rfc::H2_FRAME_CONTINUATION && hdr.stream_id == asm.cont_stream_id else {
                 return false, true;
             }
-            guard core::add_sat_i64(asm.cont_buf.len, payload.len) <= 65536
+            guard goose_core::add_sat_i64(asm.cont_buf.len, payload.len) <= 65536
                 && asm.cont_buf.try_append(payload) else {
                 return false, true;
             }
@@ -1076,7 +1078,7 @@ inline fn process_client_h2_stream_frame(
     }
     if hdr.stream_id != stream.stream_id {
         if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && payload.len == 4 {
-            let inc = (core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
+            let inc = (goose_core::read_be_u32(payload, 0) & 0x7FFFFFFF) as i64;
             guard inc > 0 else { return false; }
             client_internal::mux_add_stream_window(stream.hpack_idx, hdr.stream_id, inc);
             return true;
@@ -1085,7 +1087,7 @@ inline fn process_client_h2_stream_frame(
     }
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM {
         guard payload.len >= 4 else { return false; }
-        let rst_code = core::read_be_u32(payload, 0);
+        let rst_code = goose_core::read_be_u32(payload, 0);
         stream.status = h2_error_to_status(rst_code);
         stream.recv_closed = true;
         stream.is_active = false;
@@ -1099,8 +1101,8 @@ inline fn process_client_h2_stream_frame(
             guard stream.parser.feed(d_slice) else { return false; }
         }
         if hdr.length > 0 {
-            stream.pending_conn_wu = core::add_sat_u32(stream.pending_conn_wu, hdr.length);
-            stream.pending_stream_wu = core::add_sat_u32(stream.pending_stream_wu, hdr.length);
+            stream.pending_conn_wu = goose_core::add_sat_u32(stream.pending_conn_wu, hdr.length);
+            stream.pending_stream_wu = goose_core::add_sat_u32(stream.pending_stream_wu, hdr.length);
         }
         if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
             if !stream.got_wire_status && stream.status == StatusCode.Ok {
@@ -1220,7 +1222,7 @@ fn open_client_stream(
     var deadline_mono_ns = 0 as u64;
     if cfg.timeout_ms > 0 {
         let base_ns = core::as_nanos(core::monotonic_now());
-        deadline_mono_ns = core::add_sat_u64(base_ns, core::mul_sat_u64(cfg.timeout_ms, 1000000));
+        deadline_mono_ns = goose_core::add_sat_u64(base_ns, goose_core::mul_sat_u64(cfg.timeout_ms, 1000000));
     }
 
     var tmp_cfg = CallConfig {
@@ -1240,7 +1242,7 @@ fn open_client_stream(
     let now_sec = div_euclid(now_us, 1000000);
     let now_ms = div_euclid(now_us, 1000);
     let now_ns = (core::as_nanos(core::monotonic_now()) as i64);
-    var url_val = core::Url { .. };
+    var url_val = url::Url { .. };
     var proxy_url: u8[..256] = [];
     var proxy_chain = net::ProxyChain { .. };
     let url_err = client_internal::prepare_stream_url_and_proxy(
@@ -1307,7 +1309,7 @@ fn open_client_stream(
     }
 
     conn.h2_preface_sent = true;
-    let next_sid = core::add_sat_u64(sid, 2);
+    let next_sid = goose_core::add_sat_u64(sid, 2);
     if next_sid > rfc::H2_MAX_STREAM_ID {
         conn.next_h2_stream_id = 0x80000001;
         conn.no_new_exchanges = true;

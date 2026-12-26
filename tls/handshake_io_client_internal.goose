@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .record;
@@ -217,7 +218,7 @@ fn classify_cert_failure_alert(
 
 fn classify_sh_failure_alert(sh_msg: const u8[:]) -> tls::Alert {
     let _, msg_len, ok_hdr = tls::parse_handshake_header(sh_msg);
-    if ok_hdr && sh_msg.len > core::add_sat_i64(4, msg_len) {
+    if ok_hdr && sh_msg.len > goose_core::add_sat_i64(4, msg_len) {
         return tls::Alert.UnexpectedMessage;
     }
     var tmp = tls::ParsedServerHello { .. };
@@ -561,7 +562,7 @@ fn build_ech_sealed_client_hello(
         outer_exts[..], ech_state.cfg.maximum_name_length,
     ) else { return false; }
 
-    let ct_len = core::add_sat_i64(inner_padded.len, 16);
+    let ct_len = goose_core::add_sat_i64(inner_padded.len, 16);
     var zero_ct: u8[..1040] = [];
     guard ct_len <= zero_ct.cap else { return false; }
     zero_ct.resize(ct_len, 0);

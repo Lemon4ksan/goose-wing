@@ -33,6 +33,7 @@
 
 namespace wing_server_internal;
 
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -288,7 +289,7 @@ fn close_async_http_conn<H>(
         reactor.free_ws.push(ws_idx as i32);
     }
     reactor.free_conns.push(conn_idx as i32);
-    reactor.total_served = core::add_sat_i64(reactor.total_served, 1);
+    reactor.total_served = goose_core::add_sat_i64(reactor.total_served, 1);
     let _ = core::host_close(host, link);
 }
 
@@ -324,7 +325,7 @@ fn reserve_parked_http_slot(
         in_use: true, gen: gen, conn_idx: conn_idx as i32,
         link:   conn.link, conn_seq: c_seq, is_h2: is_h2, stream_id: stream_id, ..
     };
-    conn.parked_count = core::add_sat_u64(conn.parked_count, 1) as u32;
+    conn.parked_count = goose_core::add_sat_u64(conn.parked_count, 1) as u32;
     return slot, core::WakeToken {
         owner:     core::IO_OWNER_HTTP_SERVER,
         gen:       gen,
@@ -523,7 +524,7 @@ fn dispatch_async_h2_ready_stream<H, App>(
         return true;
     }
     release_parked_http_slot(reactor, p_slot);
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     guard flush_async_tx_wire(host, server, reactor, conn_idx) else { return false; }
     return conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use;
 }
@@ -576,7 +577,7 @@ fn process_async_h2_conn<H, App>(
     app:      App&,
     conn_idx: i64,
 ) {
-    let now_ms, _ = core::div_rem_u64(reactor.cur_now_ns, 1000000);
+    let now_ms, _ = goose_core::div_rem_u64(reactor.cur_now_ns, 1000000);
     let h2_idx = ensure_async_h2_idx(host, server, reactor, conn_idx, now_ms);
     guard h2_idx >= 0 && h2_idx < reactor.h2_sessions.len && conn_idx < reactor.conns.len else { return; }
     let conn .= reactor.conns[conn_idx];
@@ -702,11 +703,11 @@ fn is_async_ws_oversize_frame(rx_slice: const u8[:], rx_len: i64, cap: i64) -> b
     if ws_len_code == 126 {
         ws_hdr_len = 4;
         guard rx_slice.len >= 4 else { return false; }
-        ws_pay_len = core::read_be_u16(rx_slice, 2);
+        ws_pay_len = goose_core::read_be_u16(rx_slice, 2);
     } else if ws_len_code == 127 {
         ws_hdr_len = 10;
         guard rx_slice.len >= 10 else { return false; }
-        ws_pay_len = core::read_be_u64(rx_slice, 2);
+        ws_pay_len = goose_core::read_be_u64(rx_slice, 2);
     }
     if ws_masked { ws_hdr_len += 4; }
     return ws_pay_len > (cap as u64) || ws_hdr_len + (ws_pay_len as i64) > cap;
@@ -836,8 +837,8 @@ fn emit_h1_response_and_check_close<H>(
     );
     server_internal::apply_shutdown_connection_close(server, reactor.res_scratch);
     server::serialize_http1_response(reactor.res_scratch, server.server_name[..], reactor.tx_wire_buf);
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-    reactor.total_served = core::add_sat_i64(reactor.total_served, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
+    reactor.total_served = goose_core::add_sat_i64(reactor.total_served, 1);
     guard send_async_http_bytes(host, server, reactor, conn_idx, reactor.tx_wire_buf[..]) else {
         return false;
     }
@@ -876,7 +877,7 @@ fn acquire_ready_async_h1_slot<H>(
     let hdr_end = server_internal::scan_crlfcrlf_incremental(
         pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len), conn.hdr_scan_cursor,
     );
-    if hdr_end < 0 || core::add_sat_i64(hdr_end, 4) > eff_hdr {
+    if hdr_end < 0 || goose_core::add_sat_i64(hdr_end, 4) > eff_hdr {
         if hdr_end >= 0 || conn.rx_len > eff_hdr {
             send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE);
         }
@@ -930,7 +931,7 @@ fn try_upgrade_async_h1_conn<H, App>(
         server_internal::h2c_csv_has_token(reactor.req_scratch.header("connection"), "upgrade") &&
         reactor.req_scratch.header("http2-settings").trim_lws().len > 0;
     if is_h2c_candidate {
-        let now_ms, _ = core::div_rem_u64(reactor.cur_now_ns, 1000000);
+        let now_ms, _ = goose_core::div_rem_u64(reactor.cur_now_ns, 1000000);
         let h2_idx = ensure_async_h2_idx(host, server, reactor, conn_idx, now_ms);
         guard h2_idx >= 0 && h2_idx < reactor.h2_sessions.len else { return true; }
         reactor.tx_wire_buf.clear();
@@ -945,8 +946,8 @@ fn try_upgrade_async_h1_conn<H, App>(
             reactor.conns[conn_idx].is_h2 = true;
             reactor.conns[conn_idx].h2_init = true;
             reactor.conns[conn_idx].sent_100_continue = false;
-            server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-            reactor.total_served = core::add_sat_i64(reactor.total_served, 1);
+            server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
+            reactor.total_served = goose_core::add_sat_i64(reactor.total_served, 1);
             if reactor.conns[conn_idx].rx_len > 0 {
                 process_async_h2_conn(host, server, reactor, app, conn_idx);
             }
@@ -989,7 +990,7 @@ fn try_upgrade_async_h1_conn<H, App>(
     guard conn_idx < reactor.conns.len else { return true; }
     reactor.conns[conn_idx].is_ws = true;
     reactor.conns[conn_idx].sent_100_continue = false;
-    reactor.total_served = core::add_sat_i64(reactor.total_served, 1);
+    reactor.total_served = goose_core::add_sat_i64(reactor.total_served, 1);
     if reactor.conns[conn_idx].rx_len > 0 {
         process_async_ws_conn(host, server, reactor, app, conn_idx);
     }
@@ -1161,7 +1162,7 @@ fn drain_async_h1_requests<H, App>(
 
 inline fn arm_deadline_ns(dl: u64&, timeout_ms: u32, now_ns: u64) {
     if dl == 0 && timeout_ms > 0 {
-        dl = core::add_sat_u64(now_ns, core::mul_sat_u64(timeout_ms, 1000000));
+        dl = goose_core::add_sat_u64(now_ns, goose_core::mul_sat_u64(timeout_ms, 1000000));
     }
 }
 
@@ -1289,7 +1290,7 @@ fn sweep_async_reactor_timeouts<H>(
     now_ns:  u64,
 ) {
     guard now_ns > 0 else { return; }
-    let idle_ns = core::mul_sat_u64(server.idle_timeout_ms, 1000000);
+    let idle_ns = goose_core::mul_sat_u64(server.idle_timeout_ms, 1000000);
     for c_idx in reactor.conns.len {
         guard c_idx < reactor.conns.len && reactor.conns[c_idx].in_use else { continue; }
         sweep_async_h2_conn_slabs(host, server, reactor, c_idx);
@@ -1314,7 +1315,7 @@ inline fn dispatch_stale_resume<App>(
     app:     App&,
     sctx:    server::ServerStageCtx&,
 ) {
-    reactor.total_stale_wakes = core::add_sat_i64(reactor.total_stale_wakes, 1);
+    reactor.total_stale_wakes = goose_core::add_sat_i64(reactor.total_stale_wakes, 1);
     reactor.res_scratch = http::Response { .. };
     let _ = server::on_server_stage(
         app, wire::ServerHookPhase.ResumeHandler, server.pipeline,
@@ -1345,7 +1346,7 @@ fn complete_h2_wake_response<App>(
     guard p_slot >= 0 && p_slot < reactor.parked.len && c_idx >= 0 && c_idx < reactor.conns.len else { return false; }
     let stream_id = reactor.parked[p_slot].stream_id;
     let h2_idx = reactor.conns[c_idx].h2_session_idx as i64;
-    let now_ms, _ = core::div_rem_u64(now_ns, 1000000);
+    let now_ms, _ = goose_core::div_rem_u64(now_ns, 1000000);
     reactor.tx_wire_buf.clear();
     let ok_res = h2_idx >= 0 && h2_idx < reactor.h2_sessions.len &&
         server_internal::complete_pending_h2_stream_response(
@@ -1366,8 +1367,8 @@ fn resume_parked_h2_wake<H, App>(
 ) {
     if complete_h2_wake_response(server, reactor, app, p_slot, c_idx, now_ns) {
         let _ = send_async_http_bytes(host, server, reactor, c_idx, reactor.tx_wire_buf[..]);
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
-        reactor.total_served = core::add_sat_i64(reactor.total_served, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
+        reactor.total_served = goose_core::add_sat_i64(reactor.total_served, 1);
     }
     guard c_idx >= 0 && c_idx < reactor.conns.len else { return; }
     let conn .= reactor.conns[c_idx];
@@ -1445,7 +1446,7 @@ fn handle_http_wake_event<H, App>(
         return;
     }
 
-    reactor.total_wakes_delivered = core::add_sat_i64(reactor.total_wakes_delivered, 1);
+    reactor.total_wakes_delivered = goose_core::add_sat_i64(reactor.total_wakes_delivered, 1);
     let is_h2 = parked.is_h2;
     restore_parked_request(reactor, parked, reactor.req_scratch);
     if is_h2 {

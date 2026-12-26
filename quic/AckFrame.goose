@@ -18,6 +18,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .internal;
@@ -218,7 +219,7 @@ fn encode_ack_body<B>(ack: const AckFrame&, out: B&) -> bool {
     }
 
     // RFC 9000 Section 19.3.1: ACK Ranges - Validate monotonically descending non-overlapping ACK ranges.
-    var cur_smallest = core::sub_sat_u64(ack.largest_acked, ack.first_ack_range);
+    var cur_smallest = goose_core::sub_sat_u64(ack.largest_acked, ack.first_ack_range);
     let ranges = ack.ranges[..];
     for i in ranges.len {
         let r = ranges[i];
@@ -331,7 +332,7 @@ fn build_ack_frame(ranges: const AckInterval[..64]&, ack_delay: u64, is_ecn: boo
         is_ecn:          is_ecn,
         largest_acked:   largest,
         ack_delay:       ack_delay,
-        first_ack_range: core::sub_sat_u64(largest, ranges[0].smallest),
+        first_ack_range: goose_core::sub_sat_u64(largest, ranges[0].smallest),
         ..
     };
 
@@ -397,7 +398,7 @@ fn parse_and_validate_ack_bounds<B>(
     guard ack.largest_acked >= ack.first_ack_range else { return false; }   // Underflow!
 
     out.clear();
-    let first_smallest = core::sub_sat_u64(ack.largest_acked, ack.first_ack_range);
+    let first_smallest = goose_core::sub_sat_u64(ack.largest_acked, ack.first_ack_range);
     let first_iv = AckInterval { smallest: first_smallest, largest: ack.largest_acked };
     guard !interval_hits_skipped_pns(skipped_pns, first_iv) else {
         out.clear();
@@ -518,13 +519,13 @@ fn update_rtt(
     let eff_delay: u64 = if handshake_confirmed { min(ack_delay, rtt.max_ack_delay_us) } else { 0 };
 
     var adjusted_rtt = latest_rtt;
-    if latest_rtt >= core::add_sat_u64(rtt.min_rtt_us, eff_delay) {
-        adjusted_rtt = core::sub_sat_u64(latest_rtt, eff_delay);
+    if latest_rtt >= goose_core::add_sat_u64(rtt.min_rtt_us, eff_delay) {
+        adjusted_rtt = goose_core::sub_sat_u64(latest_rtt, eff_delay);
     }
 
     let diff = quic_internal::rtt_abs_diff(rtt.smoothed_rtt_us, adjusted_rtt);
-    rtt.rttvar_us = core::add_sat_u64(core::mul_sat_u64(rtt.rttvar_us, 3), diff) >> 2;
-    rtt.smoothed_rtt_us = core::add_sat_u64(core::mul_sat_u64(rtt.smoothed_rtt_us, 7), adjusted_rtt) >> 3;
+    rtt.rttvar_us = goose_core::add_sat_u64(goose_core::mul_sat_u64(rtt.rttvar_us, 3), diff) >> 2;
+    rtt.smoothed_rtt_us = goose_core::add_sat_u64(goose_core::mul_sat_u64(rtt.smoothed_rtt_us, 7), adjusted_rtt) >> 3;
 }
 
 // ---- packet & time threshold loss detection (rfc 9002 section 6.1) -------
@@ -552,15 +553,15 @@ fn validate_ecn(
         space.ecn_state = QuicEcnState.Failed;
         return 0, false;
     }
-    let ect0_delta = core::sub_sat_u64(ack.ect0_count, space.largest_acked_ect0);
-    let ce_delta = core::sub_sat_u64(ack.ecn_ce_count, space.largest_acked_ce);
-    let total_delta = core::add_sat_u64(ect0_delta, ce_delta);
+    let ect0_delta = goose_core::sub_sat_u64(ack.ect0_count, space.largest_acked_ect0);
+    let ce_delta = goose_core::sub_sat_u64(ack.ecn_ce_count, space.largest_acked_ce);
+    let total_delta = goose_core::add_sat_u64(ect0_delta, ce_delta);
     if total_delta < ecn_acked_pkts || ack.ect1_count > space.largest_acked_ect1 {
         space.ecn_state = QuicEcnState.Failed;
         return 0, false;
     }
     // RFC 9000 Section 13.4.2.1: Validating ECN Counts - Total ECT(0) + CE cannot exceed ECT(0) packets sent.
-    let total_ecn_reported = core::add_sat_u64(ack.ect0_count, ack.ecn_ce_count);
+    let total_ecn_reported = goose_core::add_sat_u64(ack.ect0_count, ack.ecn_ce_count);
     if total_ecn_reported > space.tx_ect0_sent {
         space.ecn_state = QuicEcnState.Failed;
         return 0, false;
@@ -589,7 +590,7 @@ fn detect_lost_packets<B>(
     space.loss_time_us = 0;
 
     let loss_delay = quic_internal::calc_space_loss_delay(rtt);
-    let lost_send_time = core::sub_sat_u64(now_us, loss_delay);
+    let lost_send_time = goose_core::sub_sat_u64(now_us, loss_delay);
 
     var write_idx: i64 = 0;
     let n = space.sent_packets.len;
@@ -639,13 +640,13 @@ struct PtoContext {
 
 // Computes probe timeout duration with exponential backoff (RFC 9002 Sec 6.2.1).
 fn compute_pto_duration(rtt: const RttState&, pto_count: u32, is_app_data: bool) -> u64 {
-    let var4 = max(core::mul_sat_u64(rtt.rttvar_us, 4), rfc::QUIC_TIMER_GRANULARITY_US);
-    var dur = core::add_sat_u64(rtt.smoothed_rtt_us, var4);
+    let var4 = max(goose_core::mul_sat_u64(rtt.rttvar_us, 4), rfc::QUIC_TIMER_GRANULARITY_US);
+    var dur = goose_core::add_sat_u64(rtt.smoothed_rtt_us, var4);
     if is_app_data {
-        dur = core::add_sat_u64(dur, rtt.max_ack_delay_us);
+        dur = goose_core::add_sat_u64(dur, rtt.max_ack_delay_us);
     }
     let shift = min(pto_count, 16);
-    return core::shl_sat_u64(dur, shift);
+    return goose_core::shl_sat_u64(dur, shift);
 }
 
 // Evaluates 5-tier PTO scheduling priority (RFC 9002 Section 6.2 & Appendix A.8).
@@ -680,7 +681,7 @@ fn evaluate_pto_timer(
         let sp = if spaces[1].has_sent_packets { PnSpaceId.Handshake } else { PnSpaceId.Initial };
         return PtoTimerDecision {
             mode:           PtoTimerMode.AntiDeadlock,
-            target_time_us: core::add_sat_u64(now_us, dur),
+            target_time_us: goose_core::add_sat_u64(now_us, dur),
             space_id:       sp,
         };
     }

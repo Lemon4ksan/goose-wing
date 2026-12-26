@@ -16,6 +16,7 @@
 namespace wing_client;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.request;
@@ -90,7 +91,7 @@ fn close_response_stream(session: Session&, stream: ResponseStream&) {
         !conn.no_new_exchanges &&
         conn.rx_buf.try_set(stream.rx_buf[..]);
     if clean_h1 || clean_h2 {
-        let now_ns = core::mul_sat_i64(effective_clock_us(session), 1000);
+        let now_ns = goose_core::mul_sat_i64(effective_clock_us(session), 1000);
         session.pool.release_connection(conn_id, now_ns);
         return;
     }

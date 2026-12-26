@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace grpc = wing_grpc;
@@ -55,7 +57,7 @@ fn grpc_test_unary_handler(
     if handler_id == 2 {
         for &m in ctx.metadata {
             let k = m.key[..];
-            if core::starts_with_fold(k, "x-echo-") {
+            if goose_core::starts_with_fold(k, "x-echo-") {
                 grpc::add_response_metadata(ctx, k, m.value[..]);
             }
         }

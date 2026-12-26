@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .asn1;
@@ -46,7 +47,7 @@ fn validate_chain_cert_validity(
     } else {
         0
     };
-    let effective_not_after = core::add_sat_i64(cert.validity_not_after, bounded_grace);
+    let effective_not_after = goose_core::add_sat_i64(cert.validity_not_after, bounded_grace);
     if now_unix < cert.validity_not_before || now_unix > effective_not_after {
         return tls::Alert.CertificateExpired;
     }
@@ -244,7 +245,7 @@ fn x509_validate_single_chain_cert(
     if i == 0 && !is_direct_trust_anchor {
         return validate_end_entity_constraints(cert, role);
     } else if i > 0 {
-        return validate_intermediate_ca_constraints(cert, core::add_sat_i64(non_self_issued_below, 1), role);
+        return validate_intermediate_ca_constraints(cert, goose_core::add_sat_i64(non_self_issued_below, 1), role);
     }
     return tls::Alert.CloseNotify;
 }
@@ -478,7 +479,7 @@ fn x509_validate_trust_anchor_node(
     }
 
     let issuer_slice = tls::span_slice(raw_cert, cert.issuer_raw);
-    let child_count = core::add_sat_i64(top_idx, 1);
+    let child_count = goose_core::add_sat_i64(top_idx, 1);
     var saw_candidate = false;
     var last_alert = tls::Alert.UnknownCa;
     for &anchor in trust_store.anchors {

@@ -7,6 +7,7 @@ namespace lit_wire_bughunt;
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -36,7 +37,7 @@ fn recv_slice(io: WireHuntMockIo&, dst: u8[:], _timeout_ms: u32 = 5000) -> i32 {
     let take = min(avail.len, dst.len);
     guard take > 0 && take <= avail.len && take <= dst.len else { return 0; }
     core::ct_copy_bytes(dst[..take], avail[..take]);
-    io.rx_pos = core::add_sat_i64(pos, take);
+    io.rx_pos = goose_core::add_sat_i64(pos, take);
     return (take & 0x7FFFFFFF) as i32;
 }
 

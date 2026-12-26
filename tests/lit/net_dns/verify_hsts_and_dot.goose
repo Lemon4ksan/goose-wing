@@ -16,6 +16,8 @@ namespace hsts_dot_test;
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -75,7 +77,7 @@ fn test_hsts_256_scale_and_compaction() {
         make_test_host(i, host);
         hdr.clear();
         let _ = hdr.try_append("max-age=");
-        core::add_sat_i64(1000, i).format_i64_dec(hdr);
+        goose_core::add_sat_i64(1000, i).format_i64_dec(hdr);
         assert(http::hsts_cache_update(cache, host[..], hdr[..], now_sec));
     }
     assert(http::hsts_active_count(cache, now_sec) == 256);
@@ -131,7 +133,7 @@ fn test_dot_framing_and_encrypted_tls_exchange() {
     assert(dns::build_dot_query("example.com", rfc::DNS_QTYPE_A, 0x4242, qframe));
     let payload, consumed, ok_dec = dns::decode_dot_frame(qframe[..]);
     assert(ok_dec && consumed == qframe.len && payload.len == qframe.len - 2);
-    assert(core::read_be_u16(payload, 0) == 0x4242);
+    assert(goose_core::read_be_u16(payload, 0) == 0x4242);
 
     // Truncated frame & undersized (< 12B) DNS payload must be rejected
     let _, _, ok_trunc = dns::decode_dot_frame(qframe[..qframe.len - 1]);
@@ -215,7 +217,7 @@ fn test_dot_framing_and_encrypted_tls_exchange() {
     assert(dns::dot_exchange_stream(cli_tls, "example.com", rfc::DNS_QTYPE_A, 0xBEEF, dot_resp, 0));
     assert(dot_resp.a_records.len == 1);
     var ip_str: u8[..64] = [];
-    core::format_ipv4_u32(dot_resp.a_records[0], ip_str);
+    url::format_ipv4_u32(dot_resp.a_records[0], ip_str);
     assert(ip_str[..] == "93.184.216.34");
     print("DOT_ENCRYPTED_EXCHANGE: ", ip_str[..]);
 

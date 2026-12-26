@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .ocsp;
 import .internal;
@@ -50,11 +51,11 @@ fn x509_parse_ocsp_cert_id(
 ) -> bool {
     var cert_id_seq = core::cursor_from(single_resp.buf[..0]);
     if !tls::get_asn1_element(single_resp, rfc::ASN1_TAG_SEQUENCE, cert_id_seq) { return false; }
-    let cert_id_end = core::sub_sat_i64(single_resp_end, single_resp.cursor_len());
+    let cert_id_end = goose_core::sub_sat_i64(single_resp_end, single_resp.cursor_len());
 
     var hash_alg = core::cursor_from(cert_id_seq.buf[..0]);
     if !tls::get_asn1_element(cert_id_seq, rfc::ASN1_TAG_SEQUENCE, hash_alg) { return false; }
-    let hash_alg_end = core::sub_sat_i64(cert_id_end, cert_id_seq.cursor_len());
+    let hash_alg_end = goose_core::sub_sat_i64(cert_id_end, cert_id_seq.cursor_len());
     var hash_oid = core::cursor_from(hash_alg.buf[..0]);
     guard tls::get_asn1_element(hash_alg, rfc::ASN1_TAG_OID, hash_oid) && hash_oid.buf.len > 0 else {
         return false;
@@ -137,7 +138,7 @@ fn x509_read_one_ocsp_ext(
     ext_seq_end:    i64,
 ) -> bool {
     guard tls::get_asn1_element(ext_seq, rfc::ASN1_TAG_SEQUENCE, single_ext) else { return false; }
-    out_single_end = core::sub_sat_i64(ext_seq_end, ext_seq.cursor_len());
+    out_single_end = goose_core::sub_sat_i64(ext_seq_end, ext_seq.cursor_len());
     guard tls::get_asn1_element(single_ext, rfc::ASN1_TAG_OID, out_oid) else { return false; }
     var crit_ok = true;
     let is_crit = x509_check_ext_critical(single_ext, crit_ok);
@@ -233,7 +234,7 @@ fn x509_parse_ocsp_single_response(
     guard responses_seq.cursor_len() > 0 else { return false; }
     var single_resp = core::cursor_from(responses_seq.buf[..0]);
     if !tls::get_asn1_element(responses_seq, rfc::ASN1_TAG_SEQUENCE, single_resp) { return false; }
-    let single_resp_end = core::sub_sat_i64(responses_end, responses_seq.cursor_len());
+    let single_resp_end = goose_core::sub_sat_i64(responses_end, responses_seq.cursor_len());
 
     guard x509_parse_ocsp_cert_id(single_resp, single_resp_end, out) else { return false; }
     guard x509_parse_ocsp_cert_status(single_resp, out.cert_status) else { return false; }
@@ -304,7 +305,7 @@ fn x509_parse_ocsp_version_and_id(
     guard tls::get_any_asn1_element(tbs_resp_data, resp_id_tag, resp_id) && resp_id.buf.len > 0 else {
         return false;
     }
-    let resp_id_end = core::sub_sat_i64(tbs_data_end, tbs_resp_data.cursor_len());
+    let resp_id_end = goose_core::sub_sat_i64(tbs_data_end, tbs_resp_data.cursor_len());
     if resp_id_tag == 0xA1 {
         out.responder_id_tag = 0xA1;
         out.responder_id = tls::span_from_end(tbs_data_end, tbs_resp_data.cursor_len(), resp_id.buf.len);
@@ -335,14 +336,14 @@ fn x509_ocsp_read_optional_certs(
     guard tls::get_asn1_element(basic_seq, 0xA0, certs_ctx) && basic_seq.cursor_len() == 0 else {
         return false;
     }
-    let certs_ctx_end = core::sub_sat_i64(basic_end, basic_seq.cursor_len());
+    let certs_ctx_end = goose_core::sub_sat_i64(basic_end, basic_seq.cursor_len());
     var certs_seq = core::cursor_from(certs_ctx.buf[..0]);
     guard tls::get_asn1_element(certs_ctx, rfc::ASN1_TAG_SEQUENCE, certs_seq) &&
         certs_ctx.cursor_len() == 0 &&
         certs_seq.cursor_len() > 0 else {
         return false;
     }
-    let certs_seq_end = core::sub_sat_i64(certs_ctx_end, certs_ctx.cursor_len());
+    let certs_seq_end = goose_core::sub_sat_i64(certs_ctx_end, certs_ctx.cursor_len());
     var is_first = true;
     while certs_seq.cursor_len() > 0 {
         let cert_tlv_start = certs_seq.buf;
@@ -367,7 +368,7 @@ fn x509_ocsp_read_basic_sig(
     guard basic_seq.cursor_len() > 0 else { return false; }
     var sig_alg_seq = core::cursor_from(basic_seq.buf[..0]);
     guard tls::get_asn1_element(basic_seq, rfc::ASN1_TAG_SEQUENCE, sig_alg_seq) else { return false; }
-    let sig_alg_end = core::sub_sat_i64(basic_end, basic_seq.cursor_len());
+    let sig_alg_end = goose_core::sub_sat_i64(basic_end, basic_seq.cursor_len());
     var sig_oid = core::cursor_from(sig_alg_seq.buf[..0]);
     guard tls::get_asn1_element(sig_alg_seq, rfc::ASN1_TAG_OID, sig_oid) && sig_oid.buf.len > 0 else {
         return false;
@@ -403,18 +404,18 @@ fn x509_parse_ocsp_basic_response(
     var resp_oct = core::cursor_from(resp_bytes_seq.buf[..0]);
     if !tls::get_asn1_element(resp_bytes_seq, rfc::ASN1_TAG_OCTET_STRING, resp_oct) { return false; }
     guard resp_bytes_seq.cursor_len() == 0 else { return false; }
-    let resp_oct_end = core::sub_sat_i64(resp_bytes_end, resp_bytes_seq.cursor_len());
+    let resp_oct_end = goose_core::sub_sat_i64(resp_bytes_end, resp_bytes_seq.cursor_len());
 
     var basic_seq = core::cursor_from(resp_oct.buf[..0]);
     if !tls::get_asn1_element(resp_oct, rfc::ASN1_TAG_SEQUENCE, basic_seq) { return false; }
     guard resp_oct.cursor_len() == 0 else { return false; }
-    let basic_end = core::sub_sat_i64(resp_oct_end, resp_oct.cursor_len());
+    let basic_end = goose_core::sub_sat_i64(resp_oct_end, resp_oct.cursor_len());
 
     let tbs_raw_start = basic_seq.buf;
     var tbs_resp_data = core::cursor_from(basic_seq.buf[..0]);
     if !tls::get_asn1_element(basic_seq, rfc::ASN1_TAG_SEQUENCE, tbs_resp_data) { return false; }
-    let tbs_tlv_len = core::sub_sat_i64(tbs_raw_start.len, basic_seq.buf.len);
-    let tbs_data_end = core::sub_sat_i64(basic_end, basic_seq.cursor_len());
+    let tbs_tlv_len = goose_core::sub_sat_i64(tbs_raw_start.len, basic_seq.buf.len);
+    let tbs_data_end = goose_core::sub_sat_i64(basic_end, basic_seq.cursor_len());
     out.tbs_raw = tls::span_from_end(basic_end, basic_seq.cursor_len(), tbs_tlv_len);
 
     guard x509_parse_ocsp_version_and_id(tbs_resp_data, tbs_data_end, out) else { return false; }
@@ -426,7 +427,7 @@ fn x509_parse_ocsp_basic_response(
 
     var responses_seq = core::cursor_from(tbs_resp_data.buf[..0]);
     if !tls::get_asn1_element(tbs_resp_data, rfc::ASN1_TAG_SEQUENCE, responses_seq) { return false; }
-    let responses_end = core::sub_sat_i64(tbs_data_end, tbs_resp_data.cursor_len());
+    let responses_end = goose_core::sub_sat_i64(tbs_data_end, tbs_resp_data.cursor_len());
 
     guard x509_parse_ocsp_responses_list(responses_seq, responses_end, raw_ocsp, target_serial, out) else {
         return false;
@@ -472,12 +473,12 @@ fn parse_ocsp_response_for_serial(
     var resp_bytes_ctx = core::cursor_from(ocsp_seq.buf[..0]);
     if !tls::get_asn1_element(ocsp_seq, 0xA0, resp_bytes_ctx) { return false; }
     guard ocsp_seq.cursor_len() == 0 else { return false; }
-    let resp_bytes_ctx_end = core::sub_sat_i64(ocsp_seq_end, ocsp_seq.cursor_len());
+    let resp_bytes_ctx_end = goose_core::sub_sat_i64(ocsp_seq_end, ocsp_seq.cursor_len());
 
     var resp_bytes_seq = core::cursor_from(resp_bytes_ctx.buf[..0]);
     if !tls::get_asn1_element(resp_bytes_ctx, rfc::ASN1_TAG_SEQUENCE, resp_bytes_seq) { return false; }
     guard resp_bytes_ctx.cursor_len() == 0 else { return false; }
-    let resp_bytes_end = core::sub_sat_i64(resp_bytes_ctx_end, resp_bytes_ctx.cursor_len());
+    let resp_bytes_end = goose_core::sub_sat_i64(resp_bytes_ctx_end, resp_bytes_ctx.cursor_len());
 
     guard x509_parse_ocsp_basic_response(
         resp_bytes_seq, resp_bytes_end, raw_ocsp, target_serial, out,
@@ -500,7 +501,7 @@ fn x509_validate_ocsp_temporal(resp: const tls::ParsedOcspResponse&, now_unix: i
         return tls::Alert.CloseNotify;
     }
     // RFC 6960 Section 4.2.2.1: When nextUpdate is omitted, enforce finite maximum response age.
-    if core::sub_sat_i64(now_unix, resp.this_update) > MAX_REVOCATION_AGE_SECS {
+    if goose_core::sub_sat_i64(now_unix, resp.this_update) > MAX_REVOCATION_AGE_SECS {
         return tls::Alert.CertificateExpired;
     }
     return tls::Alert.CloseNotify;

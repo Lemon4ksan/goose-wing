@@ -29,6 +29,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import net.driver;
 import .tcp;
@@ -61,7 +62,7 @@ inline fn emit_host_event<D, CtxA, CtxB>(
     count:  i32&,
 ) {
     driver.dispatch_host_ctx_event(host, arg_a, arg_b, ev);
-    count = core::add_sat_i64(count, 1) as i32;
+    count = goose_core::add_sat_i64(count, 1) as i32;
 }
 
 inline fn host_slot_still_valid(host: const net::Host&, slot: i64, gen: u16) -> bool {
@@ -113,7 +114,7 @@ fn dispatch_host_wakes<D, CtxA, CtxB>(
 inline fn reschedule_or_retire_host_timer(host: net::Host&, slot: i64, now_ns: u64) {
     guard slot >= 0 && slot < host.timers.len else { return; }
     if host.timers[slot].interval_ns > 0 {
-        host.timers[slot].deadline_ns = core::add_sat_u64(now_ns, host.timers[slot].interval_ns);
+        host.timers[slot].deadline_ns = goose_core::add_sat_u64(now_ns, host.timers[slot].interval_ns);
         return;
     }
     host.timers[slot].active = false;
@@ -707,7 +708,7 @@ fn dispatch_single_rio_result<D, CtxA, CtxB>(
     }
     let rx_off = host_rio_rx_offset(slot) as i64;
     let rx_len = min(res.bytes_transferred as i64, NET_HOST_ACCEL_CHUNK);
-    let rx_end = core::add_sat_i64(rx_off, rx_len);
+    let rx_end = goose_core::add_sat_i64(rx_off, rx_len);
     guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
     if rx_off >= 0 && rx_off <= rx_end && rx_end <= host.accel_slab.len {

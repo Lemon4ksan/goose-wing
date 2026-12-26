@@ -16,6 +16,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.dns;
@@ -52,7 +54,7 @@ namespace wire = wing_wire;
 
 fn sync_session_pool_knobs(session: client::Session&) {
     let idle_ns: i64 = if session.pool_idle_timeout_ms > 0 {
-        core::mul_sat_i64(session.pool_idle_timeout_ms, 1000000)
+        goose_core::mul_sat_i64(session.pool_idle_timeout_ms, 1000000)
     } else {
         -1
     };
@@ -137,7 +139,7 @@ fn build_configured_stream_pool(cfg: const client::Config&) -> net::StreamPool {
             return net::StreamPool {
                 max_sockets_per_group: clamped,
                 max_conns_per_host:    clamped,
-                idle_timeout_ns:       core::mul_sat_i64(pool_idle_ms, 1000000),
+                idle_timeout_ns:       goose_core::mul_sat_i64(pool_idle_ms, 1000000),
                 disable_keepalive:     cfg.disable_keepalive,
                 ..
             };
@@ -151,7 +153,7 @@ fn build_configured_stream_pool(cfg: const client::Config&) -> net::StreamPool {
     }
     if pool_idle_ms > 0 {
         return net::StreamPool {
-            idle_timeout_ns:   core::mul_sat_i64(pool_idle_ms, 1000000),
+            idle_timeout_ns:   goose_core::mul_sat_i64(pool_idle_ms, 1000000),
             disable_keepalive: cfg.disable_keepalive,
             ..
         };
@@ -167,9 +169,9 @@ fn build_configured_stream_pool(cfg: const client::Config&) -> net::StreamPool {
 //   returns: ok = true, out_wire = [2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1']
 fn encode_alpn_csv_to_wire(alpn_csv: const u8[:], out_wire: u8[..64]&) -> bool {
     var wire_buf: u8[..64] = [];
-    var tokenizer = core::make_byte_tokenizer(alpn_csv, ',');
+    var tokenizer = goose_core::make_byte_tokenizer(alpn_csv, ',');
     loop {
-        let tok, has_tok = core::token_next(tokenizer);
+        let tok, has_tok = goose_core::token_next(tokenizer);
         guard has_tok else { break; }
         let proto = tok.trim_lws();
         guard proto.len > 0 else { continue; }
@@ -207,7 +209,7 @@ fn parse_client_pem_cert_chain(
     }
     loop {
         guard idx >= 0 && idx < raw_pem.len else { break; }
-        if core::find(raw_pem[idx..], "-----BEGIN ") < 0 { break; }
+        if goose_core::find(raw_pem[idx..], "-----BEGIN ") < 0 { break; }
         guard tls::pem_next_block(raw_pem, idx, label, der) else { return false; }
         guard label[..] == "CERTIFICATE" else { continue; }
         var chain_parsed = tls::ParsedCert { .. };
@@ -285,7 +287,7 @@ fn load_crl_handle_from_file(path: const u8[:]) -> tls::CrlHandle, bool {
         return tls::CrlHandle { .. }, false;
     }
     var der_buf: u8[..65536] = [];
-    if core::find(raw[..], "-----BEGIN ") >= 0 {
+    if goose_core::find(raw[..], "-----BEGIN ") >= 0 {
         var idx:   i64      = 0;
         var label: u8[..64] = [];
         guard tls::pem_next_block(raw[..], idx, label, der_buf) && label[..] == "X509 CRL" else {
@@ -318,7 +320,7 @@ fn release_pure_tls_client_config_handles(
 }
 
 fn stage_client_url_hsts(
-    current_url: core::Url&,
+    current_url: url::Url&,
     hsts:        const http::HstsCache&,
     enable_hsts: bool,
     now_sec:     i64,
@@ -333,7 +335,7 @@ fn stage_client_url_hsts(
     guard http::hsts_upgrade_url(hsts, current_url.href[..], now_sec, upgraded_url) else {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
     }
-    let parsed_upgraded, _ = core::parse_url(upgraded_url[..]);
+    let parsed_upgraded, _ = url::parse(upgraded_url[..]);
     guard parsed_upgraded.valid && parsed_upgraded.is_secure_scheme() else {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
     }

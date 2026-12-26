@@ -16,6 +16,7 @@
 namespace wing_grpc_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import json;
 import core;
 import rfc.http;
@@ -83,8 +84,8 @@ fn percent_decode_connect_component<B>(src: const u8[:], out: B&, max_out: u64) 
             continue;
         }
         guard idx + 2 < total else { return grpc::StatusCode.InvalidArgument; }
-        let hi = core::hex_digit_to_val(src[idx + 1]);
-        let lo = core::hex_digit_to_val(src[idx + 2]);
+        let hi = goose_core::hex_digit_to_val(src[idx + 1]);
+        let lo = goose_core::hex_digit_to_val(src[idx + 2]);
         guard hi >= 0 && lo >= 0 else { return grpc::StatusCode.InvalidArgument; }
         let decoded = ((hi << 4) | lo) as u8;
         guard out.try_push(decoded) else { return grpc::StatusCode.ResourceExhausted; }
@@ -100,8 +101,8 @@ inline fn is_valid_percent_encoded_component(src: const u8[:]) -> bool {
     while idx < total {
         if src[idx] == '%' {
             guard idx + 2 < total else { return false; }
-            let hi = core::hex_digit_to_val(src[idx + 1]);
-            let lo = core::hex_digit_to_val(src[idx + 2]);
+            let hi = goose_core::hex_digit_to_val(src[idx + 1]);
+            let lo = goose_core::hex_digit_to_val(src[idx + 2]);
             guard hi >= 0 && lo >= 0 else { return false; }
             idx += 3;
         } else {
@@ -209,7 +210,7 @@ fn decode_connect_get_payload(
     let max_msg_u64: u64 = rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE;
     if raw_msg.len > 0 {
         var pct_decoded: u8[>..] = [];
-        let max_encoded = core::mul_sat_u64(max_msg_u64, 2);
+        let max_encoded = goose_core::mul_sat_u64(max_msg_u64, 2);
         let pct_st = percent_decode_connect_component(raw_msg, pct_decoded, max_encoded);
         guard pct_st == grpc::StatusCode.Ok else { return pct_st; }
         if params.base64 {
@@ -272,14 +273,14 @@ fn scan_connect_query_pairs(
 }
 
 fn append_connect_json_quoted<B>(raw: const u8[:], out: B&) -> bool {
-    let body_bound = if core::is_json_plain_string(raw) {
+    let body_bound = if goose_core::is_json_plain_string(raw) {
         raw.len
     } else {
-        core::mul_sat_i64(raw.len, 6)
+        goose_core::mul_sat_i64(raw.len, 6)
     };
-    let max_needed = core::add_sat_i64(out.len, core::add_sat_i64(body_bound, 2));
+    let max_needed = goose_core::add_sat_i64(out.len, goose_core::add_sat_i64(body_bound, 2));
     guard max_needed <= out.cap else { return false; }
-    core::format_json_string(out, raw);
+    goose_core::format_json_string(out, raw);
     return true;
 }
 
@@ -396,13 +397,13 @@ inline fn decode_connect_member_key<B>(raw_key: const u8[:], out_key: B&) -> boo
         return raw_key.validate_utf8() && out_key.try_set(raw_key);
     }
     guard json::valid_escapes(raw_key, 0, raw_key.len) else { return false; }
-    return core::decode_json_string_into(raw_key, 0, raw_key.len, out_key);
+    return goose_core::decode_json_string_into(raw_key, 0, raw_key.len, out_key);
 }
 
 inline fn is_valid_connect_metadata_entry(key: const u8[:], val: const u8[:]) -> bool {
     guard key.len > 0 && key[0] != ':' else { return false; }
     for b in key {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     for v in val {
         guard v == '\t' || (v >= 0x20 && v <= 0x7E) || v >= 0x80 else { return false; }
@@ -428,7 +429,7 @@ fn parse_connect_metadata_array(
     }
     var val_buf: u8[..1024] = [];
     json::each_element(reader) {
-        if !core::read_json_string_into(reader, val_buf)
+        if !goose_core::read_json_string_into(reader, val_buf)
             || !is_valid_connect_metadata_entry(lower_key, val_buf[..])
             || !out_trailers.append_header(lower_key, val_buf[..]) {
             had_error = true;
@@ -496,7 +497,8 @@ fn dispatch_connect_error_field<B>(
 ) {
     if field_key == "code" {
         var code_buf: u8[..64] = [];
-        if saw_code || !core::read_json_string_into(reader, code_buf) || code_buf.len == 0 || code_buf[..] == "ok" {
+        if saw_code || !goose_core::read_json_string_into(reader, code_buf)
+            || code_buf.len == 0 || code_buf[..] == "ok" {
             had_error = true;
             return;
         }
@@ -507,7 +509,7 @@ fn dispatch_connect_error_field<B>(
     }
     if field_key == "message" {
         var full_msg: u8[..4096] = [];
-        if !core::read_json_string_into(reader, full_msg) {
+        if !goose_core::read_json_string_into(reader, full_msg) {
             had_error = true;
             return;
         }
@@ -562,10 +564,10 @@ fn is_connect_get_request(req: const http::Request&) -> bool {
     guard req.method[..].eq_ascii_fold("GET") else { return false; }
     let _, query, has_q = req.url[..].split_once_byte('?');
     guard has_q else { return false; }
-    var tok = core::make_byte_tokenizer(query, '&');
+    var tok = goose_core::make_byte_tokenizer(query, '&');
     var key_buf: u8[..16] = [];
     loop {
-        let item, ok_tok = core::token_next(tok);
+        let item, ok_tok = goose_core::token_next(tok);
         guard ok_tok else { return false; }
         let k, _, ok_eq = item.split_once_byte('=');
         guard ok_eq else { continue; }

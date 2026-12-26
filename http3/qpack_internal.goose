@@ -16,6 +16,7 @@
 namespace wing_h3_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import http.headers;
@@ -142,12 +143,12 @@ inline fn validate_literal_inputs(name: const u8[:], val: const u8[:]) -> bool {
 
 inline fn prepare_table_for_entry(tbl: http3::QpackTable&, cost: u64, raw_len: u32) -> bool {
     guard cost <= tbl.capacity_bytes else { return false; }
-    let target = core::sub_sat_u64(tbl.capacity_bytes, cost);
+    let target = goose_core::sub_sat_u64(tbl.capacity_bytes, cost);
     let evict_cnt, surviving_raw, new_used, can_evict = qpack_plan_eviction(tbl, target);
     guard can_evict else { return false; }
-    let remaining_entries = core::sub_sat_i64(tbl.entries.len, evict_cnt);
+    let remaining_entries = goose_core::sub_sat_i64(tbl.entries.len, evict_cnt);
     guard remaining_entries < tbl.entries.cap else { return false; }
-    guard core::add_sat_u32(surviving_raw, raw_len) <= 16384 else { return false; }
+    guard goose_core::add_sat_u32(surviving_raw, raw_len) <= 16384 else { return false; }
     qpack_apply_eviction(tbl, evict_cnt, new_used);
     return ensure_arena_capacity(tbl, raw_len);
 }

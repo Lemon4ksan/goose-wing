@@ -17,6 +17,7 @@
 namespace wing_security;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .crypto_internal;
 
@@ -120,7 +121,7 @@ fn needs_rotation(slot: const KeySlot&, now_sec: i64) -> bool {
     if slot.revoked { return true; }
     guard slot.expires_at_sec > 0 else { return false; }
     if now_sec >= slot.expires_at_sec { return true; }
-    return core::sub_sat_i64(slot.expires_at_sec, now_sec) <= 86400;
+    return goose_core::sub_sat_i64(slot.expires_at_sec, now_sec) <= 86400;
 }
 
 // Validates cookie creation timestamp against clock skew tolerance and max age TTL.
@@ -134,8 +135,8 @@ fn is_cookie_timestamp_valid(store: const KeyStore&, cookie_u: u64, now_sec: i64
     let now_u = now_sec as u64;
     let skew_u = store.clock_skew_tolerance_sec as u64;
     let max_age_u = store.max_age_sec as u64;
-    if cookie_u > core::add_sat_u64(now_u, skew_u) { return false; }
-    if now_u > cookie_u && core::sub_sat_u64(now_u, cookie_u) > max_age_u { return false; }
+    if cookie_u > goose_core::add_sat_u64(now_u, skew_u) { return false; }
+    if now_u > cookie_u && goose_core::sub_sat_u64(now_u, cookie_u) > max_age_u { return false; }
     return true;
 }
 
@@ -213,7 +214,7 @@ fn open_binary<B>(
         security_internal::WIRE_VER_XCHACHA20
     };
     guard ver == expected_ver else { return false; }
-    let key_id = core::read_be_u32(raw_wire, 1);
+    let key_id = goose_core::read_be_u32(raw_wire, 1);
 
     let idx, ok_key = security_internal::find_key_idx(jar.store, key_id);
     guard ok_key && idx >= 0 && idx < jar.store.keys.len else { return false; }
@@ -299,7 +300,7 @@ fn seal_binary<B>(
     guard payload.len <= 0x7FFFFFFF &&
         security_internal::can_fit(
             out,
-            core::add_sat_i64(security_internal::K_OVERHEAD_HMAC_SHA256, payload.len),
+            goose_core::add_sat_i64(security_internal::K_OVERHEAD_HMAC_SHA256, payload.len),
         ) else {
             return false;
         }
@@ -337,18 +338,18 @@ fn open_binary<B>(
     guard raw_wire.len >= security_internal::K_OVERHEAD_HMAC_SHA256 else { return false; }
     guard raw_wire[0] == security_internal::WIRE_VER_HMAC_SHA256 else { return false; }
 
-    let payload_len = core::sub_sat_i64(raw_wire.len, security_internal::K_OVERHEAD_HMAC_SHA256);
+    let payload_len = goose_core::sub_sat_i64(raw_wire.len, security_internal::K_OVERHEAD_HMAC_SHA256);
     guard payload_len <= 0x7FFFFFFF else { return false; }
 
-    let key_id = core::read_be_u32(raw_wire, 1);
+    let key_id = goose_core::read_be_u32(raw_wire, 1);
     let idx, ok_key = security_internal::find_key_idx(jar.store, key_id);
     guard ok_key && idx >= 0 && idx < jar.store.keys.len else { return false; }
     let slot .= jar.store.keys[idx];
     guard security_internal::is_jar_key_valid_at(slot, now_sec) else { return false; }
 
-    let cookie_u = core::read_be_u64(raw_wire, 5);
-    let tag_off = core::add_sat_i64(13, payload_len);
-    let tag_end = core::add_sat_i64(tag_off, 32);
+    let cookie_u = goose_core::read_be_u64(raw_wire, 5);
+    let tag_off = goose_core::add_sat_i64(13, payload_len);
+    let tag_end = goose_core::add_sat_i64(tag_off, 32);
     guard tag_off >= 13 && tag_off <= raw_wire.len && tag_end >= tag_off && tag_end <= raw_wire.len else {
         return false;
     }

@@ -5,6 +5,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.math;
 import core.ufcs;
 import core.compress.checksum;
@@ -73,14 +74,14 @@ fn parse_zlib_header(src: const u8[:], dict: const u8[:]) -> i64, i64, CompressE
     if has_fdict {
         guard src.len >= 10 else { return 0, 0, CompressError.InputBufferTruncated; }
         guard dict.len > 0 else { return 0, 0, CompressError.NeedDictionary; }
-        guard adler32(dict) == read_be_u32(src, 2) else {
+        guard adler32(dict) == goose_core::read_be_u32(src, 2) else {
             return 0, 0, CompressError.DictionaryMismatch;
         }
         deflate_start = 6;
     }
 
     guard deflate_start <= src.len - 4 else { return 0, 0, CompressError.InputBufferTruncated; }
-    return deflate_start, shl_sat_u64(256, cmf >> 4) as i64, CompressError.None;
+    return deflate_start, goose_core::shl_sat_u64(256, cmf >> 4) as i64, CompressError.None;
 }
 
 // Decompresses RFC 1950 Zlib stream from src into out with optional preset dictionary and quota guard.
@@ -113,7 +114,7 @@ fn zlib_decompress_with_dict_limit<B>(
         return CompressError.OutputBufferOverflow;
     }
 
-    guard adler32(out[out_start..]) == read_be_u32(src, adler_offset) else {
+    guard adler32(out[out_start..]) == goose_core::read_be_u32(src, adler_offset) else {
         return CompressError.ChecksumMismatch;
     }
     // RFC 1950 exact finality: Zlib streams do not concatenate; trailing data indicates bitstream corruption

@@ -17,6 +17,7 @@ namespace wing_tls_internal;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.mlkem;
 import core;
 import .pq_ntt_internal;
@@ -109,10 +110,10 @@ fn format_hybrid_key_share<B>(share: const PostQuantumKeyShare&, out: B&) {
 fn parse_hybrid_key_share(share: PostQuantumKeyShare&, raw: const u8[:]) -> bool {
     guard raw.len == 4 + rfc::HYBRID_CLIENT_SHARE_LEN else { return false; }
 
-    let group = core::read_be_u16(raw, 0);
+    let group = goose_core::read_be_u16(raw, 0);
     guard rfc::is_x25519_pq_group(group) else { return false; }
 
-    let kex_len = core::read_be_u16(raw, 2) as i64;
+    let kex_len = goose_core::read_be_u16(raw, 2) as i64;
     guard kex_len == rfc::HYBRID_CLIENT_SHARE_LEN else { return false; }
 
     if group == rfc::GROUP_X25519_MLKEM768 {
@@ -155,10 +156,10 @@ fn format_hybrid_server_key_share<B>(share: const PostQuantumServerShare&, out: 
 fn parse_hybrid_server_key_share(share: PostQuantumServerShare&, raw: const u8[:]) -> bool {
     guard raw.len == 4 + rfc::HYBRID_SERVER_SHARE_LEN else { return false; }
 
-    let group = core::read_be_u16(raw, 0);
+    let group = goose_core::read_be_u16(raw, 0);
     guard rfc::is_x25519_pq_group(group) else { return false; }
 
-    let kex_len = core::read_be_u16(raw, 2) as i64;
+    let kex_len = goose_core::read_be_u16(raw, 2) as i64;
     guard kex_len == rfc::HYBRID_SERVER_SHARE_LEN else { return false; }
 
     share.group = group;
@@ -190,10 +191,10 @@ fn format_secp256r1_mlkem768_key_share<B>(share: const SecP256r1MLKEM768KeyShare
 fn parse_secp256r1_mlkem768_key_share(share: SecP256r1MLKEM768KeyShare&, raw: const u8[:]) -> bool {
     guard raw.len == 4 + rfc::SECP256R1_MLKEM768_CLIENT_SHARE_LEN else { return false; }
 
-    let group = core::read_be_u16(raw, 0);
+    let group = goose_core::read_be_u16(raw, 0);
     guard group == rfc::GROUP_SECP256R1_MLKEM768 else { return false; }
 
-    let kex_len = core::read_be_u16(raw, 2) as i64;
+    let kex_len = goose_core::read_be_u16(raw, 2) as i64;
     guard kex_len == rfc::SECP256R1_MLKEM768_CLIENT_SHARE_LEN else { return false; }
     let _, ok_pt = core::decode_p256_public_key(raw[4..69]);
     guard ok_pt && verify_ek768_poly_modulus(raw[69..1253]) else { return false; }
@@ -222,10 +223,10 @@ fn format_secp256r1_mlkem768_server_share<B>(share: const SecP256r1MLKEM768Serve
 fn parse_secp256r1_mlkem768_server_share(share: SecP256r1MLKEM768ServerShare&, raw: const u8[:]) -> bool {
     guard raw.len == 4 + rfc::SECP256R1_MLKEM768_SERVER_SHARE_LEN else { return false; }
 
-    let group = core::read_be_u16(raw, 0);
+    let group = goose_core::read_be_u16(raw, 0);
     guard group == rfc::GROUP_SECP256R1_MLKEM768 else { return false; }
 
-    let kex_len = core::read_be_u16(raw, 2) as i64;
+    let kex_len = goose_core::read_be_u16(raw, 2) as i64;
     guard kex_len == rfc::SECP256R1_MLKEM768_SERVER_SHARE_LEN else { return false; }
     let _, ok_pt = core::decode_p256_public_key(raw[4..69]);
     guard ok_pt else { return false; }
@@ -254,10 +255,10 @@ fn format_secp384r1_mlkem1024_key_share<B>(share: const SecP384r1MLKEM1024KeySha
 fn parse_secp384r1_mlkem1024_key_share(share: SecP384r1MLKEM1024KeyShare&, raw: const u8[:]) -> bool {
     guard raw.len == 4 + rfc::SECP384R1_MLKEM1024_CLIENT_SHARE_LEN else { return false; }
 
-    let group = core::read_be_u16(raw, 0);
+    let group = goose_core::read_be_u16(raw, 0);
     guard group == rfc::GROUP_SECP384R1_MLKEM1024 else { return false; }
 
-    let kex_len = core::read_be_u16(raw, 2) as i64;
+    let kex_len = goose_core::read_be_u16(raw, 2) as i64;
     guard kex_len == rfc::SECP384R1_MLKEM1024_CLIENT_SHARE_LEN else { return false; }
     let _, ok_pt = core::decode_p384_public_key(raw[4..101]);
     guard ok_pt && verify_ek1024_poly_modulus(raw[101..1669]) else { return false; }
@@ -286,10 +287,10 @@ fn format_secp384r1_mlkem1024_server_share<B>(share: const SecP384r1MLKEM1024Ser
 fn parse_secp384r1_mlkem1024_server_share(share: SecP384r1MLKEM1024ServerShare&, raw: const u8[:]) -> bool {
     guard raw.len == 4 + rfc::SECP384R1_MLKEM1024_SERVER_SHARE_LEN else { return false; }
 
-    let group = core::read_be_u16(raw, 0);
+    let group = goose_core::read_be_u16(raw, 0);
     guard group == rfc::GROUP_SECP384R1_MLKEM1024 else { return false; }
 
-    let kex_len = core::read_be_u16(raw, 2) as i64;
+    let kex_len = goose_core::read_be_u16(raw, 2) as i64;
     guard kex_len == rfc::SECP384R1_MLKEM1024_SERVER_SHARE_LEN else { return false; }
     let _, ok_pt = core::decode_p384_public_key(raw[4..101]);
     guard ok_pt else { return false; }

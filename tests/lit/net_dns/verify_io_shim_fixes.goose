@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -143,7 +145,7 @@ fn verify_rio_cq_repeated_timeouts_and_v6() {
     for _ in 4 {
         let t0 = core::monotonic_now().nanos;
         let w = net_internal::rio_wait_cq(cq, 15);
-        let elapsed = core::sub_sat_u64(core::monotonic_now().nanos, t0);
+        let elapsed = goose_core::sub_sat_u64(core::monotonic_now().nanos, t0);
         assert(w == 0 && elapsed >= 5000000);
     }
 
@@ -211,7 +213,7 @@ fn verify_rio_burst_accept_reactor() {
     var resp: u8[512] = [0; 512];
     for i in 4 {
         let nr = net::tcp_recv_slice(clients[i], resp[..]);
-        assert(nr > 0 && core::contains(resp[..nr], "BURST_OK"));
+        assert(nr > 0 && goose_core::contains(resp[..nr], "BURST_OK"));
         net::tcp_close(clients[i]);
     }
     net::tcp_close(lfd);

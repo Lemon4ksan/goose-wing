@@ -18,6 +18,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.bind;
 import .router;
@@ -93,7 +94,7 @@ inline fn make_packed_found(m: const PackedRouteMeta&) -> RouteMatchResult {
 }
 
 fn packed_child_at_rev(children: const i32[:], rev: i64) -> i32 {
-    let i = core::sub_sat_i64(children.len - 1, rev);
+    let i = goose_core::sub_sat_i64(children.len - 1, rev);
     guard i >= 0 && i < children.len else { return -1; }
     return children[i];
 }
@@ -290,7 +291,7 @@ fn packed_find_param_suffix_split(
 
 fn add_u16_len(base: u16, delta: i64) -> u16, bool {
     guard delta >= 0 && delta <= 65535 else { return 0, false; }
-    let sum = core::add_sat_u64(base, delta as u64);
+    let sum = goose_core::add_sat_u64(base, delta as u64);
     guard sum <= 65535 else { return 0, false; }
     return sum as u16, true;
 }

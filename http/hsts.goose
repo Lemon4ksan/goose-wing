@@ -20,6 +20,8 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import .mime;
@@ -139,7 +141,7 @@ fn is_hsts_host(cache: const HstsCache&, hostname: const u8[:], now_sec: i64) ->
     let clean = hostname.trim_end_byte('.');
     guard clean.len > 0 else { return false; }
     // RFC 6797 Section 8.1.1: An HSTS Host MUST NOT be an IP address literal
-    guard !core::is_ip_address_literal(clean) && !http_internal::is_localhost_hsts_exempt(clean) else { return false; }
+    guard !url::is_ip_address_literal(clean) && !http_internal::is_localhost_hsts_exempt(clean) else { return false; }
 
     // 1. Check dynamic cache
     let host_hash = http_internal::hsts_hash_host_lower(clean);
@@ -183,7 +185,7 @@ fn hsts_cache_update(
         return true;
     }
 
-    let expiry = core::add_sat_i64(now_sec, dir.max_age_sec);
+    let expiry = goose_core::add_sat_i64(now_sec, dir.max_age_sec);
 
     // Update existing entry
     if existing_idx >= 0 && existing_idx < cache.entries.len {
@@ -224,7 +226,7 @@ fn save_hsts_cache<B>(cache: const HstsCache&, now_sec: i64, out: B&) -> i64 {
 fn load_hsts_cache(cache: HstsCache&, data: const u8[:], now_sec: i64) -> i64 {
     guard data.len > 0 else { return 0; }
     var loaded: i64 = 0;
-    var tok = core::make_byte_tokenizer(data, '\n');
+    var tok = goose_core::make_byte_tokenizer(data, '\n');
     loop {
         let line, ok = tok.token_next();
         guard ok else { break; }
@@ -266,11 +268,11 @@ fn hsts_upgrade_url<B>(
     now_sec: i64,
     out_url: B&,
 ) -> bool {
-    let parsed, err = core::parse_url(raw_url);
-    guard err == core::UrlParseError.None && parsed.valid && !parsed.has_opaque_path else {
+    let parsed, err = url::parse(raw_url);
+    guard err == url::ParseError.None && parsed.valid && !parsed.has_opaque_path else {
         return false;
     }
-    guard parsed.scheme() == "http" && parsed.href.len >= 7 && core::starts_with(parsed.href[..], "http://") else {
+    guard parsed.scheme() == "http" && parsed.href.len >= 7 && goose_core::starts_with(parsed.href[..], "http://") else {
         return false;
     }
     let host = parsed.hostname();

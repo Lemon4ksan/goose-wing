@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -78,14 +80,14 @@ fn verify_ws_upgrade_auth_hook() {
     let unauth_wire = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     var out1: u8[>..] = [];
     let _, _ = server::handle_connection_wire(srv, "127.0.0.1", unauth_wire, 1000, out1, stage);
-    assert(core::contains(out1[..], "HTTP/1.1 401 "));
-    assert(!core::contains(out1[..], "101 Switching Protocols"));
+    assert(goose_core::contains(out1[..], "HTTP/1.1 401 "));
+    assert(!goose_core::contains(out1[..], "101 Switching Protocols"));
 
     let auth_wire = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wing_ws_secret\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     var out2: u8[>..] = [];
     let _, _ = server::handle_connection_wire(srv, "127.0.0.1", auth_wire, 2000, out2, stage);
-    assert(core::contains(out2[..], "HTTP/1.1 101 Switching Protocols"));
-    assert(core::contains(out2[..], "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+    assert(goose_core::contains(out2[..], "HTTP/1.1 101 Switching Protocols"));
+    assert(goose_core::contains(out2[..], "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
     print("SERVER_WS_AUTH_HOOK_OK\n");
 }
 
@@ -210,7 +212,7 @@ thread_fn wss_ekm_server_worker(listen_fd: i64) {
     var srv_ekm: u8[..256] = [];
     assert(tls::session_export_keying_material(slot, "iroh-relay handshake v1", "ctx32", 32, srv_ekm));
     var expected_hex: u8[..128] = [];
-    for b in srv_ekm { core::format_u8_hex(b, expected_hex, false); }
+    for b in srv_ekm { goose_core::format_u8_hex(b, expected_hex, false); }
     let hdr_val, hdr_cnt = realtime::find_http1_header_counted(head[..], "X-Relay-Ekm");
     assert(hdr_cnt == 1 && core::ct_eq_bytes(hdr_val, expected_hex[..]));
 
@@ -254,7 +256,7 @@ fn verify_ws_tls_ekm_and_extra_header() {
 
     var wss_url: u8[..128] = [];
     format(wss_url, "wss://127.0.0.1:", port, "/relay");
-    var parsed_u = core::Url { .. };
+    var parsed_u = url::Url { .. };
     var target: u8[..1024] = [];
     let tr, ok_tr = client::dial_ws_transport(sess, wss_url[..], parsed_u, target);
     assert(ok_tr);
@@ -268,7 +270,7 @@ fn verify_ws_tls_ekm_and_extra_header() {
     assert(tls::session_export_keying_material(cipher_slot, "iroh-relay handshake v1", "ctx32", 32, cli_ekm));
     var extra_hdr: u8[..256] = [];
     let _ = extra_hdr.try_append("X-Relay-Ekm: ");
-    for b in cli_ekm { core::format_u8_hex(b, extra_hdr, false); }
+    for b in cli_ekm { goose_core::format_u8_hex(b, extra_hdr, false); }
 
     var wconn = client::WsConn { .. };
     assert(client::complete_ws_upgrade_on_transport(

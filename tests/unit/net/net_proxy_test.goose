@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -787,9 +789,9 @@ fn test_probe_wire_and_response_parsing(t: lit::T&) {
         let s = wire[..];
         sub.assert_true(s.len > 0, "Wire buffer populated");
         sub.assert_eq(s[0..4], "GET ", "Begins with GET");
-        sub.assert_true(core::contains(s, "Host: api.internal:8080"), "Contains Host header");
-        sub.assert_true(core::contains(s, "User-Agent: wing-health-probe"), "Contains User-Agent");
-        sub.assert_true(core::contains(s, "Connection: close"), "Contains Connection: close");
+        sub.assert_true(goose_core::contains(s, "Host: api.internal:8080"), "Contains Host header");
+        sub.assert_true(goose_core::contains(s, "User-Agent: wing-health-probe"), "Contains User-Agent");
+        sub.assert_true(goose_core::contains(s, "Connection: close"), "Contains Connection: close");
     };
 
     t.run("Parse HTTP Status Code from Wire Response") { sub =>
@@ -963,12 +965,12 @@ fn test_reverse_proxy_hardening(t: lit::T&) {
         sub.assert_true(ok, "Request prepared");
 
         let s = wire[..];
-        sub.assert_true(!core::contains(s, "evil-spoof.com"), "Spoofed X-Forwarded-Host stripped");
-        sub.assert_true(!core::contains(s, "gopher"), "Spoofed X-Forwarded-Proto stripped");
-        sub.assert_true(!core::contains(s, "should-be-stripped"), "Connection-listed token stripped");
-        sub.assert_true(!core::contains(s, "X-Forwarded-Ssl"), "X-Forwarded-Ssl stripped");
-        sub.assert_true(core::contains(s, "X-Forwarded-Proto: https"), "Valid proxy proto injected");
-        sub.assert_true(core::contains(s, "X-Forwarded-Host: legit.example.com"), "Valid proxy host injected");
+        sub.assert_true(!goose_core::contains(s, "evil-spoof.com"), "Spoofed X-Forwarded-Host stripped");
+        sub.assert_true(!goose_core::contains(s, "gopher"), "Spoofed X-Forwarded-Proto stripped");
+        sub.assert_true(!goose_core::contains(s, "should-be-stripped"), "Connection-listed token stripped");
+        sub.assert_true(!goose_core::contains(s, "X-Forwarded-Ssl"), "X-Forwarded-Ssl stripped");
+        sub.assert_true(goose_core::contains(s, "X-Forwarded-Proto: https"), "Valid proxy proto injected");
+        sub.assert_true(goose_core::contains(s, "X-Forwarded-Host: legit.example.com"), "Valid proxy host injected");
     };
 
     t.run("GCRA Rate Limiting Shield") { sub =>
@@ -1037,9 +1039,9 @@ fn test_reverse_proxy_hardening(t: lit::T&) {
             wire_untrusted,
         );
         sub.assert_true(ok1, "Untrusted XFF request prepared");
-        sub.assert_true(!core::contains(wire_untrusted[..], "127.0.0.1"), "Spoofed 127.0.0.1 dropped at edge");
-        sub.assert_true(!core::contains(wire_untrusted[..], "10.0.0.1"), "Spoofed 10.0.0.1 dropped at edge");
-        sub.assert_true(core::contains(wire_untrusted[..], "X-Forwarded-For: 203.0.113.195"), "Real client IP injected");
+        sub.assert_true(!goose_core::contains(wire_untrusted[..], "127.0.0.1"), "Spoofed 127.0.0.1 dropped at edge");
+        sub.assert_true(!goose_core::contains(wire_untrusted[..], "10.0.0.1"), "Spoofed 10.0.0.1 dropped at edge");
+        sub.assert_true(goose_core::contains(wire_untrusted[..], "X-Forwarded-For: 203.0.113.195"), "Real client IP injected");
 
         // 2. Internal proxy mode: trust_incoming_xff is true with trusted CIDR -> chained
         rp.config.trust_incoming_xff = true;
@@ -1058,7 +1060,7 @@ fn test_reverse_proxy_hardening(t: lit::T&) {
             wire_trusted,
         );
         sub.assert_true(ok2, "Trusted XFF request prepared");
-        sub.assert_true(core::contains(wire_trusted[..], "X-Forwarded-For: 127.0.0.1, 10.0.0.1, 203.0.113.195"), "Chained XFF forwarded");
+        sub.assert_true(goose_core::contains(wire_trusted[..], "X-Forwarded-For: 127.0.0.1, 10.0.0.1, 203.0.113.195"), "Chained XFF forwarded");
     };
 
     t.run("Dynamic Rate Limiter Synchronization") { sub =>
@@ -2286,7 +2288,7 @@ fn test_client_cert_header(t: lit::T&) {
         for i in out_headers.entries.len {
             let entry = out_headers.entries[i];
             let name = out_headers.raw_buf[entry.name_begin..entry.name_end];
-            if core::eq_ascii_fold(name, "client-cert") {
+            if goose_core::eq_ascii_fold(name, "client-cert") {
                 client_cert_count++;
             }
         }

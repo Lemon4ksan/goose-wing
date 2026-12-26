@@ -18,6 +18,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .router;
 import .pool;
@@ -663,7 +664,7 @@ fn complete_ws_upgrade<Req, B>(
     ) else {
         return realtime::WebSocketSession { .. }, false;
     }
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     return sess, true;
 }
 
@@ -716,7 +717,7 @@ fn handle_connection_wire<Stage, B>(
             sess, server.pipeline, server.timer, effective_ip[..], raw_stream[pref_len..], now_ms, wire_out, stage,
         );
         if ok_h2 {
-            server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+            server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
             return PipelineOutcome.Handled, true;
         }
         return PipelineOutcome.Handled, false;
@@ -984,14 +985,14 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
         guard ok_proxy else {
             return 0, 0, false, true;
         }
-        proxy_prefix_len = core::sub_sat_i64(wire_in.len, stripped.len);
+        proxy_prefix_len = goose_core::sub_sat_i64(wire_in.len, stripped.len);
         raw_in = stripped;
     }
 
     let handled, consumed, ok, wants_close, _ = handle_wire_pipelined_stream_inner(
         server, eff_ip[..], raw_in, now_ns, wire_out, stage, tls_sni, already_sent_100,
     );
-    return handled, core::add_sat_i64(proxy_prefix_len, consumed), ok, wants_close;
+    return handled, goose_core::add_sat_i64(proxy_prefix_len, consumed), ok, wants_close;
 }
 
 // Processes an incoming connection stream that may contain multiple pipelined HTTP requests.
@@ -1055,7 +1056,7 @@ inline fn consume_pipe_proxy_preface<B>(
         pipe.advance_to(0, unread_len);
         return false;
     }
-    let pp_len = core::sub_sat_i64(init_slice.len, stripped.len);
+    let pp_len = goose_core::sub_sat_i64(init_slice.len, stripped.len);
     if pp_len > 0 {
         pipe.advance_to(pp_len, pp_len);
         proxy_prefix_end = pp_len;
@@ -1318,12 +1319,12 @@ fn is_chunked_body_ready(chunk_slice: const u8[:]) -> bool {
 // Probes buffered HTTP/1.1 wire bytes after `\r\n\r\n` (`hdr_end`) to check if the full request body has arrived.
 // Returns true immediately on header parse errors or smuggling conflicts so the main parser emits 400 Bad Request.
 fn is_http1_request_ready(in_buf: const u8[:], hdr_end: i64) -> bool {
-    let body_start = core::add_sat_i64(hdr_end, 4);
+    let body_start = goose_core::add_sat_i64(hdr_end, 4);
     let probe_hdr_limit = max(body_start, 16384);
     let probe = server_internal::scan_h1_framing_probe(in_buf, hdr_end, probe_hdr_limit);
     guard probe.ok else { return true; }
     if probe.has_te && probe.has_cl { return true; }
-    if probe.has_cl { return in_buf.len >= core::add_sat_i64(probe.body_start, probe.parsed_cl); }
+    if probe.has_cl { return in_buf.len >= goose_core::add_sat_i64(probe.body_start, probe.parsed_cl); }
     guard probe.has_te else { return true; }
     let bs = probe.body_start;
     guard bs >= 0 && bs <= in_buf.len else { return false; }
@@ -1334,7 +1335,7 @@ fn is_http1_request_ready(in_buf: const u8[:], hdr_end: i64) -> bool {
 inline fn try_append_recv_chunk<InBuf, ChunkBuf>(recvd: i32, chunk: const ChunkBuf&, in_buf: InBuf&) -> bool {
     guard recvd > 0 else { return false; }
     let n = recvd as i64;
-    guard n <= chunk.len && core::add_sat_i64(in_buf.len, n) <= 16777216 else { return false; }
+    guard n <= chunk.len && goose_core::add_sat_i64(in_buf.len, n) <= 16777216 else { return false; }
     return in_buf.try_append(chunk[..n]);
 }
 
@@ -1653,7 +1654,7 @@ fn set_server_timeouts(
     srv.read_header_timeout_ms = read_header_ms;
     srv.read_body_timeout_ms = read_body_ms;
     srv.tls_handshake_timeout_ms = tls_hs_ms;
-    let deadline_ns = core::mul_sat_u64(idle_ms, 1000000);
+    let deadline_ns = goose_core::mul_sat_u64(idle_ms, 1000000);
     if deadline_ns > 0 {
         srv.pipeline.deadline_ns = deadline_ns;
         srv.timer.half_deadline_ns = max(deadline_ns >> 1, 1);
@@ -1889,7 +1890,7 @@ fn resolve_page_ring_proxy_preface<B>(
         ring.page_ring_clear();
         return eff_slice, ProxyPrefaceStatus.Error;
     }
-    let pp_len = core::sub_sat_i64(eff_slice.len, stripped.len);
+    let pp_len = goose_core::sub_sat_i64(eff_slice.len, stripped.len);
     if pp_len > 0 {
         ring.page_ring_discard(pp_len);
     }
@@ -2030,8 +2031,8 @@ fn decode_static_rel_path<B>(req_path: const u8[:], out_rel: B&) -> bool {
         let b = clean_raw[i];
         if b == '%' {
             guard i + 2 < clean_raw.len else { return false; }
-            let hi = core::hex_digit_to_val(clean_raw[i + 1]);
-            let lo = core::hex_digit_to_val(clean_raw[i + 2]);
+            let hi = goose_core::hex_digit_to_val(clean_raw[i + 1]);
+            let lo = goose_core::hex_digit_to_val(clean_raw[i + 2]);
             guard hi >= 0 && lo >= 0 else { return false; }
             let db = ((hi << 4) | lo) as u8;
             guard db != 0 && db != '\\' && db != ':' else { return false; }

@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace fingerprint = wing_fingerprint;
@@ -1121,7 +1123,7 @@ fn run_04_rfc_repro_tls_bug_fixes() {
     );
     assert(ok_hrr_conf && hrr_confirm != confirm1);
     var hrr_wire2 = copy(hrr_wire);
-    core::ct_copy_bytes(hrr_wire2[hrr_ext_off..core::add_sat_i64(hrr_ext_off, 8)], hrr_confirm[..]);
+    core::ct_copy_bytes(hrr_wire2[hrr_ext_off..goose_core::add_sat_i64(hrr_ext_off, 8)], hrr_confirm[..]);
     let hrr_confirm2, ok_hrr_conf2 = tls_internal::compute_ech_accept_confirmation(
         inner_rand, ch_inner_buf[..], hrr_wire2[..], true,
     );
@@ -1366,7 +1368,7 @@ fn test_bug3_handshake_forbidden_extensions_and_ch_rules() {
     tls_internal::build_server_hello_payload(srv_rand, "", srv_pub, sh_payload, false);
     // Append forbidden ALPN extension (00 10 00 05 00 03 02 'h' '2') into ServerHello extensions block
     // In build_tls13_server_hello_payload: ver(2) + rand(32) + sid(1) + cs(2) + comp(1) = 38, then ext_total_len(2) at 38..40
-    let old_ext_len = core::read_be_u16(sh_payload[..], 38);
+    let old_ext_len = goose_core::read_be_u16(sh_payload[..], 38);
     let new_ext_len = old_ext_len + 9;
     sh_payload[38] = ((new_ext_len >> 8) & 0xFF) as u8;
     sh_payload[39] = (new_ext_len & 0xFF) as u8;

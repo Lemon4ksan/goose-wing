@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import .session_net_internal;
 import core;
 import .types;
@@ -175,7 +176,7 @@ fn advance_backend_staged_rx(slot_id: i64, expected_gen: u64, fed: i64) {
     );
     guard idx >= 0 && idx < g_backend_transport_slots.len else { return; }
     let slot .= g_backend_transport_slots[idx].value;
-    let next_pos = core::add_sat_i64(slot.rx_pos, fed);
+    let next_pos = goose_core::add_sat_i64(slot.rx_pos, fed);
     if next_pos >= slot.rx_pending.len {
         slot.rx_pending.clear();
         slot.rx_pos = 0;
@@ -464,7 +465,7 @@ fn pure_remaining_timeout_ms(
     let elapsed_ms = core::as_millis(core::duration_since(core::monotonic_now(), start_inst));
     let budget_ms = timeout_ms as i64;
     guard elapsed_ms < budget_ms else { return 0, false; }
-    let rem_ms = core::sub_sat_i64(budget_ms, elapsed_ms);
+    let rem_ms = goose_core::sub_sat_i64(budget_ms, elapsed_ms);
     return max(1, rem_ms) as u32, true;
 }
 

@@ -15,6 +15,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import json;
 import .response;
@@ -51,7 +52,7 @@ fn serialize_problem_details<B>(problem: const ProblemDetails&, out: B&) -> bool
 
     guard out.try_append("{\"type\":") else { return false; }
     if problem.type_uri.len > 0 && !http_internal::is_unsafe_uri_scheme(problem.type_uri[..]) {
-        guard core::try_format_json_string(out, problem.type_uri[..]) else { return false; }
+        guard goose_core::try_format_json_string(out, problem.type_uri[..]) else { return false; }
     } else {
         guard out.try_append("\"about:blank\"") else { return false; }
     }
@@ -61,17 +62,17 @@ fn serialize_problem_details<B>(problem: const ProblemDetails&, out: B&) -> bool
         guard out.try_append(",\"status\":") && out.try_append(st_buf[..]) else { return false; }
     }
     if problem.title.len > 0 {
-        guard out.try_append(",\"title\":") && core::try_format_json_string(out, problem.title[..]) else {
+        guard out.try_append(",\"title\":") && goose_core::try_format_json_string(out, problem.title[..]) else {
             return false;
         }
     }
     if !redact && problem.detail.len > 0 {
-        guard out.try_append(",\"detail\":") && core::try_format_json_string(out, problem.detail[..]) else {
+        guard out.try_append(",\"detail\":") && goose_core::try_format_json_string(out, problem.detail[..]) else {
             return false;
         }
     }
     if !redact && problem.instance.len > 0 && !http_internal::is_unsafe_uri_scheme(problem.instance[..]) {
-        guard out.try_append(",\"instance\":") && core::try_format_json_string(out, problem.instance[..]) else {
+        guard out.try_append(",\"instance\":") && goose_core::try_format_json_string(out, problem.instance[..]) else {
             return false;
         }
     }
@@ -227,11 +228,11 @@ inline fn try_append_validation_field_error<B>(
     guard out.try_append("{\"on\":\"") &&
           out.try_append(location_wire_name(err.on)) &&
           out.try_append("\",\"property\":") &&
-          core::try_format_json_string(out, err.property[..]) &&
+          goose_core::try_format_json_string(out, err.property[..]) &&
           out.try_append(",\"code\":") &&
-          core::try_format_json_string(out, err.code[..]) &&
+          goose_core::try_format_json_string(out, err.code[..]) &&
           out.try_append(",\"summary\":") &&
-          core::try_format_json_string(out, err.summary[..]) &&
+          goose_core::try_format_json_string(out, err.summary[..]) &&
           out.try_push('}') else {
         return false;
     }
@@ -254,7 +255,7 @@ fn serialize_validation_problem<B>(
 
     guard out.try_append("{\"type\":") else { return false; }
     if vp.problem.type_uri.len > 0 && !http_internal::is_unsafe_uri_scheme(vp.problem.type_uri[..]) {
-        guard core::try_format_json_string(out, vp.problem.type_uri[..]) else { return false; }
+        guard goose_core::try_format_json_string(out, vp.problem.type_uri[..]) else { return false; }
     } else {
         guard out.try_append("\"about:blank\"") else { return false; }
     }
@@ -262,18 +263,19 @@ fn serialize_validation_problem<B>(
         return false;
     }
     if vp.problem.title.len > 0 {
-        guard core::try_format_json_string(out, vp.problem.title[..]) else { return false; }
+        guard goose_core::try_format_json_string(out, vp.problem.title[..]) else { return false; }
     } else {
         guard out.try_append("\"Validation Failed\"") else { return false; }
     }
     if mode == ValidationDetailMode.Detailed && !redact && vp.problem.detail.len > 0 {
-        guard out.try_append(",\"detail\":") && core::try_format_json_string(out, vp.problem.detail[..]) else {
+        guard out.try_append(",\"detail\":") && goose_core::try_format_json_string(out, vp.problem.detail[..]) else {
             return false;
         }
     }
     let has_safe_inst = vp.problem.instance.len > 0 && !http_internal::is_unsafe_uri_scheme(vp.problem.instance[..]);
     if !redact && has_safe_inst {
-        guard out.try_append(",\"instance\":") && core::try_format_json_string(out, vp.problem.instance[..]) else {
+        guard out.try_append(",\"instance\":")
+            && goose_core::try_format_json_string(out, vp.problem.instance[..]) else {
             return false;
         }
     }

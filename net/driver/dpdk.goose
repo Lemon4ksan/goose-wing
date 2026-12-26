@@ -16,6 +16,7 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import net.driver.types;
 
 namespace core = wing_core;
@@ -158,7 +159,7 @@ fn dpdk_create_mempool(
             break 0;
         }
         let h = g_dpdk_next_pool as u64;
-        g_dpdk_next_pool = core::add_sat_i64(g_dpdk_next_pool, 0x1000);
+        g_dpdk_next_pool = goose_core::add_sat_i64(g_dpdk_next_pool, 0x1000);
         break h;
     };
     return DpdkMempool {

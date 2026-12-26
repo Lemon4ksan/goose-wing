@@ -17,6 +17,7 @@
 namespace wing_h3_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import core.io.molt;
 import rfc.h2;
@@ -312,10 +313,10 @@ fn validate_pseudo_protocol(
     enable_conn_proto: bool,
 ) -> bool {
     guard enable_conn_proto else { return false; }
-    counts.pseudo_protocol = core::add_sat_i64(counts.pseudo_protocol, 1) as i32;
+    counts.pseudo_protocol = goose_core::add_sat_i64(counts.pseudo_protocol, 1) as i32;
     guard counts.pseudo_protocol == 1 && field.value.len > 0 else { return false; }
     for b in field.value {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }
@@ -402,7 +403,7 @@ fn process_h3_regular_field(
     let fname = field.name[..];
     let fval = field.value[..];
     if fname.eq_ascii_fold("host") {
-        counts.host = core::add_sat_i64(counts.host, 1) as i32;
+        counts.host = goose_core::add_sat_i64(counts.host, 1) as i32;
         guard counts.host == 1 && is_valid_authority_or_host(fval) && host_val.try_set(fval) else {
             return fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_GENERAL_PROTOCOL);
         }
@@ -736,7 +737,7 @@ fn handle_bidi_headers(conn: http3::Connection&, s_idx: i32, payload: const u8[:
 
 fn check_h3_empty_streak(conn: http3::Connection&, payload_len: u64) -> bool {
     if payload_len == 0 {
-        conn.empty_frame_streak = core::add_sat_u32(conn.empty_frame_streak, 1);
+        conn.empty_frame_streak = goose_core::add_sat_u32(conn.empty_frame_streak, 1);
         return conn.empty_frame_streak <= MAX_H3_EMPTY_FRAME_STREAK;
     }
     conn.empty_frame_streak = 0;
@@ -846,7 +847,7 @@ fn append_stream_body(stream: http3::StreamEntry&, payload: const u8[:]) -> u64 
         guard buf.try_append(payload) else {
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
-    } else if core::add_sat_i64(stream.received_body.len, payload.len) <= stream.received_body.cap {
+    } else if goose_core::add_sat_i64(stream.received_body.len, payload.len) <= stream.received_body.cap {
         guard stream.received_body.try_append(payload) else {
             return rfc::H3_ERR_EXCESSIVE_LOAD;
         }
@@ -863,7 +864,7 @@ fn append_stream_body(stream: http3::StreamEntry&, payload: const u8[:]) -> u64 
         stream.received_body.clear();
         stream.body_buf_idx = b_idx;
     }
-    stream.body_received_len = core::add_sat_u64(stream.body_received_len, payload.len as u64);
+    stream.body_received_len = goose_core::add_sat_u64(stream.body_received_len, payload.len as u64);
 
     if stream.content_length >= 0 && stream.body_received_len > (stream.content_length as u64) {
         return rfc::H3_ERR_GENERAL_PROTOCOL;
@@ -1060,7 +1061,7 @@ inline fn step_bidi_payload_chunk(
         }
     }
     pos = next_pos;
-    st.rx_remaining = core::sub_sat_u64(st.rx_remaining, take as u64);
+    st.rx_remaining = goose_core::sub_sat_u64(st.rx_remaining, take as u64);
     guard st.rx_remaining == 0 else { return rfc::H3_ERR_NO_ERROR; }
 
     let prev_stage = st.rx_stage;

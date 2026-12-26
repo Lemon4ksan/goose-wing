@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -17,7 +19,7 @@ namespace tls = wing_tls;
 fn make_https_base_url(port: u16, out: u8[..128]&) {
     out.clear();
     let _ = out.try_append("https://127.0.0.1:");
-    core::format_u64_dec(port, out);
+    goose_core::format_u64_dec(port, out);
 }
 
 // 1. Default strict client::Client (empty trust store) MUST reject untrusted self-signed cert
@@ -132,9 +134,9 @@ fn status_name(st: tls::TlsBackendStatus) -> const u8[:] {
 fn encode_alpn_csv(csv: const u8[:], out: u8[..64]&) -> bool {
     out.clear();
     guard csv.len > 0 && csv != "-" else { return true; }
-    var tok = core::make_byte_tokenizer(csv, ',');
+    var tok = goose_core::make_byte_tokenizer(csv, ',');
     loop {
-        let item, more = core::token_next(tok);
+        let item, more = goose_core::token_next(tok);
         guard more else { break; }
         let p = item.trim_lws();
         guard p.len > 0 && p.len <= 255 else {
@@ -361,7 +363,7 @@ fn run_bad_record_mac_probe(host: const u8[:], port: u16) -> bool {
     guard wd == tls::TlsBackendStatus.Ok && wn > 22 else { return false; }
 
     // Corrupt the final byte of the TLS 1.3 AEAD authentication tag.
-    let last_idx = core::sub_sat_i64(wn, 1);
+    let last_idx = goose_core::sub_sat_i64(wn, 1);
     wire[last_idx] = wire[last_idx] ^ 0xFF;
     guard net::tcp_send(fd, wire[..wn]) == (wn as i32) else { return false; }
 

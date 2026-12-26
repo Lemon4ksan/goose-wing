@@ -5,8 +5,7 @@
 namespace wing_core;
 
 import std;
-import core.math.bits;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 const FNV1A_32_OFFSET: u32 = 0x811C9DC5;
 const FNV1A_32_PRIME:  u32 = 0x01000193;
@@ -50,19 +49,20 @@ inline fn wy_read_small(data: const u8[:], len: i64) -> u64 {
 }
 
 inline fn wyhash_finalize(a: u64, b: u64, seed: u64, len: i64, secret: const u64[4]&) -> u64 {
-    let lo, hi = mul_wide_u64(a ^ secret[1], b ^ seed);
-    return wymum(lo ^ secret[0] ^ (len as u64), hi ^ secret[1]);
+    let lo, hi = goose_core::mul_wide_u64(a ^ secret[1], b ^ seed);
+    return goose_core::wymum(lo ^ secret[0] ^ (len as u64), hi ^ secret[1]);
 }
 
 // Canonical WyHash64 non-cryptographic 64-bit hash function.
 fn wyhash64_with_secret(data: const u8[:], seed_in: u64, secret: const u64[4]&) -> u64 {
     let len = data.len;
-    var seed = seed_in ^ wymum(seed_in ^ secret[0], secret[1]);
+    var seed = seed_in ^ goose_core::wymum(seed_in ^ secret[0], secret[1]);
     if len <= 16 {
         if len >= 4 {
             let half = (len >> 3) << 2;
-            let a = ((read_le_u32(data, 0) as u64) << 32) | read_le_u32(data, half);
-            let b = ((read_le_u32(data, len - 4) as u64) << 32) | read_le_u32(data, len - 4 - half);
+            let a = ((goose_core::read_le_u32(data, 0) as u64) << 32) | goose_core::read_le_u32(data, half);
+            let b_hi = (goose_core::read_le_u32(data, len - 4) as u64) << 32;
+            let b = b_hi | goose_core::read_le_u32(data, len - 4 - half);
             return wyhash_finalize(a, b, seed, len, secret);
         }
         let a = if len > 0 { wy_read_small(data, len) } else { 0 };
@@ -74,20 +74,34 @@ fn wyhash64_with_secret(data: const u8[:], seed_in: u64, secret: const u64[4]&) 
         var see1 = seed;
         var see2 = seed;
         while i > 48 {
-            seed = wymum(read_le_u64(data, p) ^ secret[1], read_le_u64(data, p + 8) ^ seed);
-            see1 = wymum(read_le_u64(data, p + 16) ^ secret[2], read_le_u64(data, p + 24) ^ see1);
-            see2 = wymum(read_le_u64(data, p + 32) ^ secret[3], read_le_u64(data, p + 40) ^ see2);
+            seed = goose_core::wymum(
+                goose_core::read_le_u64(data, p) ^ secret[1],
+                goose_core::read_le_u64(data, p + 8) ^ seed,
+            );
+            see1 = goose_core::wymum(
+                goose_core::read_le_u64(data, p + 16) ^ secret[2],
+                goose_core::read_le_u64(data, p + 24) ^ see1,
+            );
+            see2 = goose_core::wymum(
+                goose_core::read_le_u64(data, p + 32) ^ secret[3],
+                goose_core::read_le_u64(data, p + 40) ^ see2,
+            );
             p += 48;
             i -= 48;
         }
         seed ^= see1 ^ see2;
     }
     while i > 16 {
-        seed = wymum(read_le_u64(data, p) ^ secret[1], read_le_u64(data, p + 8) ^ seed);
+        seed = goose_core::wymum(
+            goose_core::read_le_u64(data, p) ^ secret[1],
+            goose_core::read_le_u64(data, p + 8) ^ seed,
+        );
         i -= 16;
         p += 16;
     }
-    return wyhash_finalize(read_le_u64(data, len - 16), read_le_u64(data, len - 8), seed, len, secret);
+    let a = goose_core::read_le_u64(data, len - 16);
+    let b = goose_core::read_le_u64(data, len - 8);
+    return wyhash_finalize(a, b, seed, len, secret);
 }
 
 inline fn wyhash64(data: const u8[:], seed: u64 = 0) -> u64 {

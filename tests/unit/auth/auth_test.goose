@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -167,10 +169,10 @@ fn test_rfc7616_userhash_options(t: lit::T&) {
         var out_hdr: u8[..512] = [];
         let ok_resp = auth::compute_digest_response(chal, creds, "GET", "/api/data", 1, "0a4f113b", "", out_hdr);
         sub.assert_true(ok_resp, "Digest response computed with userhash");
-        sub.assert_true(core::contains(out_hdr[..], "userhash=true"), "Authorization contains userhash=true");
+        sub.assert_true(goose_core::contains(out_hdr[..], "userhash=true"), "Authorization contains userhash=true");
 
         // Verify username is hex hash, not plain "alice"
-        sub.assert_false(core::contains(out_hdr[..], "username=\"alice\""), "Plain username is hidden by userhash");
+        sub.assert_false(goose_core::contains(out_hdr[..], "username=\"alice\""), "Plain username is hidden by userhash");
     };
 
     t.run("Official RFC 7616 Section 3.9.2 SHA-512-256 Vector") { sub =>
@@ -196,9 +198,9 @@ fn test_rfc7616_userhash_options(t: lit::T&) {
         let expected_userhash = "793263caabb707a56211940d90411ea4a575adeccb7e360aeb624ed06ece9b0b";
         let expected_response = "3798d4131c277846293534c3edc11bd8a5e4cdcbff78b05db9d95eeb1cec68a5";
 
-        sub.assert_true(core::contains(out_hdr[..], expected_userhash), "Hashed username matches FIPS 180-4 SHA-512/256 (RFC 7616 Errata 5480)");
-        sub.assert_true(core::contains(out_hdr[..], expected_response), "Response hash matches FIPS 180-4 SHA-512/256 (RFC 7616 Errata 5480)");
-        sub.assert_false(core::contains(out_hdr[..], "488869477bf257147b804c45308cd62ac4e25eb717b12b298c79e62dcea254ec"), "Must NOT use truncated SHA-512");
+        sub.assert_true(goose_core::contains(out_hdr[..], expected_userhash), "Hashed username matches FIPS 180-4 SHA-512/256 (RFC 7616 Errata 5480)");
+        sub.assert_true(goose_core::contains(out_hdr[..], expected_response), "Response hash matches FIPS 180-4 SHA-512/256 (RFC 7616 Errata 5480)");
+        sub.assert_false(goose_core::contains(out_hdr[..], "488869477bf257147b804c45308cd62ac4e25eb717b12b298c79e62dcea254ec"), "Must NOT use truncated SHA-512");
     };
 }
 
@@ -881,10 +883,10 @@ fn test_jwt_rfc7519_claims_and_thumbprint(t: lit::T&) {
         let ok1 = auth::compute_canonical_jwk(okp_key, okp_canonical);
         sub.assert_true(ok1, "OKP canonical JSON computed");
         // Lexicographical ordering: "crv", then "kty", then "x"
-        sub.assert_true(core::starts_with(okp_canonical[..], "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\""), "OKP canonical members ordered crv, kty, x");
-        sub.assert_false(core::contains(okp_canonical[..], "alg"), "Canonical JSON excludes alg");
-        sub.assert_false(core::contains(okp_canonical[..], "use"), "Canonical JSON excludes use");
-        sub.assert_false(core::contains(okp_canonical[..], "kid"), "Canonical JSON excludes kid");
+        sub.assert_true(goose_core::starts_with(okp_canonical[..], "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\""), "OKP canonical members ordered crv, kty, x");
+        sub.assert_false(goose_core::contains(okp_canonical[..], "alg"), "Canonical JSON excludes alg");
+        sub.assert_false(goose_core::contains(okp_canonical[..], "use"), "Canonical JSON excludes use");
+        sub.assert_false(goose_core::contains(okp_canonical[..], "kid"), "Canonical JSON excludes kid");
 
         var okp_thumbprint: u8[..64] = [];
         let ok_tp1 = auth::compute_jwk_thumbprint(okp_key, okp_thumbprint);
@@ -904,9 +906,9 @@ fn test_jwt_rfc7519_claims_and_thumbprint(t: lit::T&) {
         let ok2 = auth::compute_canonical_jwk(oct_key, oct_canonical);
         sub.assert_true(ok2, "Oct canonical JSON computed");
         // Lexicographical ordering: "k" before "kty"
-        sub.assert_true(core::starts_with(oct_canonical[..], "{\"k\":\""), "Oct canonical members start with k");
-        sub.assert_true(core::ends_with(oct_canonical[..], "\",\"kty\":\"oct\"}"), "Oct canonical members end with kty");
-        sub.assert_false(core::contains(oct_canonical[..], "alg"), "Oct canonical JSON excludes alg");
+        sub.assert_true(goose_core::starts_with(oct_canonical[..], "{\"k\":\""), "Oct canonical members start with k");
+        sub.assert_true(goose_core::ends_with(oct_canonical[..], "\",\"kty\":\"oct\"}"), "Oct canonical members end with kty");
+        sub.assert_false(goose_core::contains(oct_canonical[..], "alg"), "Oct canonical JSON excludes alg");
 
         var oct_thumbprint: u8[..64] = [];
         let ok_tp2 = auth::compute_jwk_thumbprint(oct_key, oct_thumbprint);
@@ -1934,7 +1936,7 @@ fn test_privacypass_headers_and_cache(t: lit::T&) {
         let raw_token = "mock_privacy_token_bytes_xyz_12345";
         var auth_hdr: u8[..512] = [];
         security::format_private_token_authorization(raw_token, auth_hdr);
-        sub.assert_true(core::eq_ascii_fold(auth_hdr[..19], "PrivateToken token="), "Starts with PrivateToken token=");
+        sub.assert_true(goose_core::eq_ascii_fold(auth_hdr[..19], "PrivateToken token="), "Starts with PrivateToken token=");
 
         var sec_hdr: u8[..512] = [];
         security::format_sec_private_state_token(raw_token, sec_hdr);
@@ -3264,7 +3266,7 @@ fn test_wave5_auth_audit_regressions(t: lit::T&) {
             "DPoP method > 16 bytes rejected",
         );
         var tiny_json: u8[..4] = [];
-        sub.assert_false(core::try_format_json_string(tiny_json, "abcdef"), "try_format_json_string fails on cap overflow");
+        sub.assert_false(goose_core::try_format_json_string(tiny_json, "abcdef"), "try_format_json_string fails on cap overflow");
         sub.assert_eq(tiny_json.len, 0, "try_format_json_string rolls back buffer on overflow");
 
         // AUTH-19: Digest serialization rejects invalid algo/qop/nc/hex; stale sync blocks auth-int -> auth downgrade

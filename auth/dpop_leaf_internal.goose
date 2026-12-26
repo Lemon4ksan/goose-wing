@@ -18,6 +18,7 @@ namespace wing_auth_internal;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.ec;
 import json;
 import core;
@@ -89,7 +90,7 @@ fn parse_dpop_jwk_coord<B>(
 ) {
     if seen { valid = false; }
     seen = true;
-    if !core::read_json_string_into(reader, dst) || dst.len == 0 || dst[..].index_of_byte('=') != -1 {
+    if !goose_core::read_json_string_into(reader, dst) || dst.len == 0 || dst[..].index_of_byte('=') != -1 {
         dst.clear();
         valid = false;
     }
@@ -109,13 +110,13 @@ inline fn parse_dpop_jwk_key_ops(reader: json::Reader&, seen: bool&, valid: bool
     seen = true;
     var count: i64 = 0;
     json::each_element(reader) {
-        count = core::add_sat_i64(count, 1);
+        count = goose_core::add_sat_i64(count, 1);
         if json::peek(reader) != '"' {
             valid = false;
             json::skip(reader);
         } else {
             var op_buf: u8[..16] = [];
-            if count > 1 || !core::read_json_string_into(reader, op_buf) || op_buf[..] != "verify" {
+            if count > 1 || !goose_core::read_json_string_into(reader, op_buf) || op_buf[..] != "verify" {
                 valid = false;
             }
         }
@@ -193,7 +194,7 @@ fn verify_dpop_jwk(reader: json::Reader&, info: auth::DPoPJwkInfo&) -> bool {
             if seen_kty { info.valid = false; }
             seen_kty = true;
             var kty_buf: u8[..16] = [];
-            let kty_read_ok = core::read_json_string_into(reader, kty_buf);
+            let kty_read_ok = goose_core::read_json_string_into(reader, kty_buf);
             let kty_val = kty_buf[..];
             let is_supported = kty_read_ok && (kty_val == "OKP" || kty_val == "EC" || kty_val == "RSA");
             info.kty_ok = is_supported;
@@ -208,7 +209,7 @@ fn verify_dpop_jwk(reader: json::Reader&, info: auth::DPoPJwkInfo&) -> bool {
             if seen_use { info.valid = false; }
             seen_use = true;
             var use_buf: u8[..16] = [];
-            if !core::read_json_string_into(reader, use_buf) || use_buf[..] != "sig" {
+            if !goose_core::read_json_string_into(reader, use_buf) || use_buf[..] != "sig" {
                 info.valid = false;
             }
         } else if jwk_key == "key_ops" {
@@ -274,7 +275,7 @@ fn read_dpop_typ_member(reader: json::Reader&, st: DPoPHeaderScanState&) {
     if st.seen_typ { st.had_dup = true; }
     st.seen_typ = true;
     var typ_buf: u8[..32] = [];
-    guard core::read_json_string_into(reader, typ_buf) else { return; }
+    guard goose_core::read_json_string_into(reader, typ_buf) else { return; }
     if typ_buf[..].eq_ascii_fold("dpop+jwt") || typ_buf[..].eq_ascii_fold("application/dpop+jwt") {
         st.valid_typ = true;
     }
@@ -305,7 +306,7 @@ fn read_dpop_header_member<B>(
     if key == "alg" {
         if st.seen_alg { st.had_dup = true; }
         st.seen_alg = true;
-        if core::read_json_string_into(reader, out_alg) && is_asymmetric_dpop_alg(out_alg[..]) {
+        if goose_core::read_json_string_into(reader, out_alg) && is_asymmetric_dpop_alg(out_alg[..]) {
             if expected_alg.len == 0 || out_alg[..] == expected_alg {
                 st.valid_alg = true;
             }
@@ -415,7 +416,7 @@ fn scan_positive_json_int(reader: json::Reader&) -> i64, bool {
     guard start >= 0 && start < text.len else { return 0, false; }
     var end = start;
     for b in text[start..] {
-        if !core::is_ascii_digit(b) { break; }
+        if !goose_core::is_ascii_digit(b) { break; }
         end++;
     }
     guard start >= 0 && end > start && end <= text.len else { return 0, false; }
@@ -441,7 +442,7 @@ fn scan_positive_json_int(reader: json::Reader&) -> i64, bool {
 //   returns: claims.iat = 1700000000, claims.has_iat = true, had_error = false
 inline fn parse_dpop_iat_field(reader: json::Reader&, claims: auth::DPoPClaims&, had_error: bool&) {
     let p = json::peek(reader);
-    guard core::is_ascii_digit(p) else {
+    guard goose_core::is_ascii_digit(p) else {
         json::skip(reader);
         had_error = true;
         return;
@@ -480,7 +481,7 @@ inline fn parse_dpop_claim_str<B>(
         had_error = true;
         return;
     }
-    if !core::read_json_string_into(reader, dst) || dst.len == 0 {
+    if !goose_core::read_json_string_into(reader, dst) || dst.len == 0 {
         had_error = true;
     }
 }
@@ -489,7 +490,7 @@ inline fn parse_dpop_claim_str<B>(
 inline fn is_valid_dpop_method(m: const u8[:]) -> bool {
     guard m.len > 0 && m.len <= 16 else { return false; }
     for b in m {
-        guard core::is_tchar(b) else { return false; }
+        guard goose_core::is_tchar(b) else { return false; }
     }
     return true;
 }

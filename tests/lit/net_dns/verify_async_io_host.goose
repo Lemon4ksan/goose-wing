@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -150,7 +152,7 @@ fn test_tcp_nonblocking_connect_and_refused() {
     var now_ns: u64 = 1000000000;
     for _ in 250 {
         let _ = core::host_step(host, drv, 20, now_ns);
-        now_ns = core::add_sat_u64(now_ns, 5000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 5000000);
         if drv.connected && !sent_ping {
             let s_n, s_err = core::host_send(host, drv.cli_link, "PING_TCP");
             assert(s_n == 8 && s_err == core::IoError.None);
@@ -203,7 +205,7 @@ fn test_af_unix_listen_connect_roundtrip(uds_path: const u8[:]) {
     var now_ns: u64 = 2000000000;
     for _ in 100 {
         let _ = core::host_step(host, drv, 20, now_ns);
-        now_ns = core::add_sat_u64(now_ns, 5000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 5000000);
         if drv.connected && !sent_ping {
             let s_n, s_err = core::host_send(host, drv.cli_link, "PING_UDS");
             assert(s_n == 8 && s_err == core::IoError.None);
@@ -236,7 +238,7 @@ struct BackpressureDriver {
 
 fn wing_core::on_link_event(drv: BackpressureDriver&, _host: net::Host&, ev: const core::LinkEvent&) {
     if ev.link.raw == drv.link_b.raw && ev.kind == core::LinkEventKind.Data {
-        drv.rx_b_bytes = core::add_sat_i64(drv.rx_b_bytes, ev.data.len);
+        drv.rx_b_bytes = goose_core::add_sat_i64(drv.rx_b_bytes, ev.data.len);
         if drv.last_rx_slice.len == 0 {
             let take = min(ev.data.len, 64);
             let _ = drv.last_rx_slice.try_set(ev.data[..take]);
@@ -244,7 +246,7 @@ fn wing_core::on_link_event(drv: BackpressureDriver&, _host: net::Host&, ev: con
         return;
     }
     if ev.link.raw == drv.link_a.raw && ev.kind == core::LinkEventKind.Writable {
-        drv.writable_a = core::add_sat_i64(drv.writable_a, 1);
+        drv.writable_a = goose_core::add_sat_i64(drv.writable_a, 1);
     }
 }
 
@@ -394,7 +396,7 @@ fn wing_server::on_server_stage(
                 res.body.append(app.slots[i].row_val[..]);
                 app.slots[i].in_use = false;
                 app.slots[i].cleaned_up = true;
-                app.slots_cleaned = core::add_sat_i64(app.slots_cleaned, 1);
+                app.slots_cleaned = goose_core::add_sat_i64(app.slots_cleaned, 1);
                 return wire::StageVerdict.ShortCircuit { status_code: 200 };
             }
         }
@@ -450,12 +452,12 @@ fn pg_handle_srv_event(app: PgHttpApp&, host: net::Host&, ev: const core::LinkEv
         let rest, has_sql = line.strip_prefix("SQL:");
         if has_sql {
             let tid = app.next_timer_id;
-            app.next_timer_id = core::add_sat_u64(app.next_timer_id, 1);
+            app.next_timer_id = goose_core::add_sat_u64(app.next_timer_id, 1);
             app.pg_srv_job = MockPgSrvJob { active: true, timer_id: tid, .. };
             let _ = app.pg_srv_job.key.try_set(rest);
             assert(core::host_add_timer(host, tid, 4, OWNER_PG_SRV, 0, false, app.now_ns));
         }
-        core::compact_wire_buffer(app.pg_srv_rx, nl + 1);
+        goose_core::compact_wire_buffer(app.pg_srv_rx, nl + 1);
     }
 }
 
@@ -478,7 +480,7 @@ fn pg_handle_cli_event(app: PgHttpApp&, host: net::Host&, ev: const core::LinkEv
                 break;
             }
         }
-        core::compact_wire_buffer(app.pg_cli_rx, nl + 1);
+        goose_core::compact_wire_buffer(app.pg_cli_rx, nl + 1);
         pg_pump_outbound(app, host);
     }
 }
@@ -594,7 +596,7 @@ fn test_http_plus_async_pg_full_integration() {
 
     var sent_h1 = false;
     for _ in 120 {
-        app.now_ns = core::add_sat_u64(app.now_ns, 2000000);
+        app.now_ns = goose_core::add_sat_u64(app.now_ns, 2000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 10, app.now_ns);
         if app.h1_connected && !sent_h1 {
             let wire_h1 = "GET /db HTTP/1.1\r\nHost: localhost\r\n\r\nGET /fast HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
@@ -602,12 +604,12 @@ fn test_http_plus_async_pg_full_integration() {
             assert(sn == (wire_h1.len as i32) && se == core::IoError.None);
             sent_h1 = true;
         }
-        if core::contains(app.h1_rx[..], "FAST_SYNC") {
+        if goose_core::contains(app.h1_rx[..], "FAST_SYNC") {
             break;
         }
     }
-    let idx_row = core::find(app.h1_rx[..], "ROW:row42=verified");
-    let idx_fast = core::find(app.h1_rx[..], "FAST_SYNC");
+    let idx_row = goose_core::find(app.h1_rx[..], "ROW:row42=verified");
+    let idx_fast = goose_core::find(app.h1_rx[..], "FAST_SYNC");
     assert(idx_row > 0 && idx_fast > idx_row);
     print("TASK4A_HTTP1_PIPELINED_PG_WAKE: OK");
 
@@ -622,7 +624,7 @@ fn test_http_plus_async_pg_full_integration() {
     var sent_h2 = false;
     var stream3_before_stream1 = false;
     for _ in 120 {
-        app.now_ns = core::add_sat_u64(app.now_ns, 2000000);
+        app.now_ns = goose_core::add_sat_u64(app.now_ns, 2000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 10, app.now_ns);
         if app.h2_connected && !sent_h2 {
             var cli_hpack = http2::new_dynamic_table(rfc::HPACK_DEFAULT_MAX_DYN_SIZE);
@@ -634,17 +636,17 @@ fn test_http_plus_async_pg_full_integration() {
             assert(sn2 == (h2_req.len as i32) && se2 == core::IoError.None);
             sent_h2 = true;
         }
-        if !stream3_before_stream1 && core::contains(app.h2_rx[..], "FAST_SYNC") {
-            if !core::contains(app.h2_rx[..], "ROW:row42=verified") {
+        if !stream3_before_stream1 && goose_core::contains(app.h2_rx[..], "FAST_SYNC") {
+            if !goose_core::contains(app.h2_rx[..], "ROW:row42=verified") {
                 stream3_before_stream1 = true;
             }
         }
-        if core::contains(app.h2_rx[..], "ROW:row42=verified") {
+        if goose_core::contains(app.h2_rx[..], "ROW:row42=verified") {
             break;
         }
     }
     assert(stream3_before_stream1);
-    assert(core::contains(app.h2_rx[..], "ROW:row42=verified"));
+    assert(goose_core::contains(app.h2_rx[..], "ROW:row42=verified"));
     let _ = core::host_close(host, app.h2_cli);
     print("TASK4B_HTTP2_MULTIPLEX_PG_WAKE: OK");
 
@@ -659,7 +661,7 @@ fn test_http_plus_async_pg_full_integration() {
     var sent_drop = false;
     var closed_cli_early = false;
     for _ in 120 {
-        app.now_ns = core::add_sat_u64(app.now_ns, 2000000);
+        app.now_ns = goose_core::add_sat_u64(app.now_ns, 2000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 10, app.now_ns);
         if app.disc_cond && !sent_drop {
             let req_drop = "GET /db_drop HTTP/1.1\r\nHost: localhost\r\n\r\n";
@@ -739,15 +741,15 @@ fn wing_server::on_server_stage(
 fn wing_core::on_link_event(app: ScaleProbeApp&, _host: net::Host&, ev: const core::LinkEvent&) {
     guard core::io_link_owner(ev.link) == OWNER_SCALE_CLI else { return; }
     if ev.link.raw == app.bp_cli.raw && ev.kind == core::LinkEventKind.Data {
-        app.bp_rx_len = core::add_sat_i64(app.bp_rx_len, ev.data.len);
-        app.bp_z_count = core::add_sat_i64(app.bp_z_count, ev.data.count_byte('Z'));
+        app.bp_rx_len = goose_core::add_sat_i64(app.bp_rx_len, ev.data.len);
+        app.bp_z_count = goose_core::add_sat_i64(app.bp_z_count, ev.data.count_byte('Z'));
         return;
     }
     let idx = ev.tag as i64;
     guard idx >= 0 && idx < SCALE_CONN_COUNT && ev.link.raw == app.cli_links[idx].raw else { return; }
     if ev.kind == core::LinkEventKind.Connected {
         app.cli_ready[idx] = true;
-    } else if ev.kind == core::LinkEventKind.Data && core::contains(ev.data, "SCALE_OK") {
+    } else if ev.kind == core::LinkEventKind.Data && goose_core::contains(ev.data, "SCALE_OK") {
         app.cli_resps[idx] += 1;
     }
 }
@@ -788,7 +790,7 @@ fn open_scale_tcp_connections(
             }
         }
         for _ in 8 {
-            now_ns = core::add_sat_u64(now_ns, 1000000);
+            now_ns = goose_core::add_sat_u64(now_ns, 1000000);
             let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 2, now_ns);
         }
     }
@@ -800,7 +802,7 @@ fn open_scale_tcp_connections(
         if ready_cnt == SCALE_CONN_COUNT && reactor.conns.len >= SCALE_CONN_COUNT {
             break;
         }
-        now_ns = core::add_sat_u64(now_ns, 2000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 2000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 5, now_ns);
     }
     assert(host.active_links >= SCALE_CONN_COUNT * 2 + 1);
@@ -822,20 +824,20 @@ fn verify_split_h1_keepalive_scale(
         assert(sn == (half_a.len as i32) && se == core::IoError.None);
     }
     for _ in 20 {
-        now_ns = core::add_sat_u64(now_ns, 1000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 1000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 2, now_ns);
     }
     assert(reactor.buf_items.len >= SCALE_CONN_COUNT * 512);
 
     for batch in 4 {
-        now_ns = core::add_sat_u64(now_ns, 250000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 250000000);
         for k in 80 {
             let idx = batch * 80 + k;
             let sn, se = core::host_send(host, app.cli_links[idx], half_b);
             assert(sn == (half_b.len as i32) && se == core::IoError.None);
         }
         for _ in 25 {
-            now_ns = core::add_sat_u64(now_ns, 2000000);
+            now_ns = goose_core::add_sat_u64(now_ns, 2000000);
             let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 2, now_ns);
         }
     }
@@ -845,7 +847,7 @@ fn verify_split_h1_keepalive_scale(
             if app.cli_resps[i] >= 1 { done_cnt += 1; }
         }
         if done_cnt == SCALE_CONN_COUNT { break; }
-        now_ns = core::add_sat_u64(now_ns, 5000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 5000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 5, now_ns);
     }
     for i in SCALE_CONN_COUNT {
@@ -854,7 +856,7 @@ fn verify_split_h1_keepalive_scale(
     assert_all_reactor_conns_idle_zero_buf(reactor, SCALE_CONN_COUNT);
 
     // Second keep-alive roundtrip on high-slot connections (> 256 link index, > 128 conn index).
-    now_ns = core::add_sat_u64(now_ns, 250000000);
+    now_ns = goose_core::add_sat_u64(now_ns, 250000000);
     let full_req = "GET /scale HTTP/1.1\r\nHost: localhost\r\n\r\n";
     for i in 300..SCALE_CONN_COUNT {
         let sn, se = core::host_send(host, app.cli_links[i], full_req);
@@ -862,7 +864,7 @@ fn verify_split_h1_keepalive_scale(
     }
     for _ in 30 {
         if app.cli_resps[319] >= 2 && app.cli_resps[300] >= 2 { break; }
-        now_ns = core::add_sat_u64(now_ns, 1000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 1000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 2, now_ns);
     }
     for i in 300..SCALE_CONN_COUNT {
@@ -890,7 +892,7 @@ fn verify_backpressured_tx_pool_lease_and_release(
     let sn, se = core::host_send(host, cli_end, req_big);
     assert(sn == (req_big.len as i32) && se == core::IoError.None);
 
-    now_ns = core::add_sat_u64(now_ns, 250000000);
+    now_ns = goose_core::add_sat_u64(now_ns, 250000000);
     let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 0, now_ns);
     assert(reactor.conns[v_idx].rx_cap == 0 && reactor.conns[v_idx].rx_len == 0);
     assert(reactor.conns[v_idx].tx_len > 8000 && reactor.conns[v_idx].tx_cap >= 8192);
@@ -898,7 +900,7 @@ fn verify_backpressured_tx_pool_lease_and_release(
 
     assert(core::host_set_rx_paused(host, cli_end, false));
     for _ in 12 {
-        now_ns = core::add_sat_u64(now_ns, 1000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 1000000);
         let _ = server::async_reactor_step(host, g_async_http_server, reactor, app, 0, now_ns);
         if app.bp_z_count == BIG_BODY_BYTES && reactor.conns[v_idx].tx_len == 0 {
             break;

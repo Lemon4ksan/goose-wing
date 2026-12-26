@@ -16,6 +16,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import cookie.policy;
@@ -42,7 +44,7 @@ namespace wire = wing_wire;
 
 inline fn handle_cached_redirect_hit(
     session:              client::Client&,
-    parsed_initial:       const core::Url&,
+    parsed_initial:       const url::Url&,
     ctx:                  RequestExecutionContext&,
     out_resp:             http::Response&,
     out_err:              http::Error&,
@@ -81,7 +83,7 @@ inline fn handle_cached_redirect_hit(
 fn run_preflight_cache_lookup(
     session:              client::Client&,
     req:                  const http::Request&,
-    parsed_initial:       const core::Url&,
+    parsed_initial:       const url::Url&,
     cache_ts:             const http::CacheTimestamps&,
     ctx:                  RequestExecutionContext&,
     out_resp:             http::Response&,
@@ -131,7 +133,7 @@ fn run_preflight_cache_lookup(
 
 fn run_preflight_user_hook<UserStage>(
     session:        const client::Client&,
-    parsed_initial: const core::Url&,
+    parsed_initial: const url::Url&,
     ctx:            RequestExecutionContext&,
     out_resp:       http::Response&,
     out_err:        http::Error&,
@@ -185,7 +187,7 @@ fn run_client_preflight_stages<UserStage>(
     out_arena:            const http::OverflowArena&,
 ) -> wire::StageVerdict {
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
-    var parsed_initial, _ = core::parse_url(raw_eff_url[..]);
+    var parsed_initial, _ = url::parse(raw_eff_url[..]);
     guard parsed_initial.valid && parsed_initial.is_http_or_https() else {
         out_err = http::make_error(rfc::STATUS_BAD_REQUEST, "url_parse", "invalid request url");
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
@@ -225,7 +227,7 @@ fn invoke_client_custom_slot<UserStage>(
     slot_id:     u8,
     session:     const client::Client&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     out_resp:    http::Response&,
     out_err:     http::Error&,
 ) -> wire::StageVerdict {
@@ -250,7 +252,7 @@ fn invoke_client_custom_slot<UserStage>(
 fn dispatch_ingress_dict_stage(
     session:     client::Client&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     now_sec:     i64,
 ) -> wire::StageVerdict {
     var origin_buf: u8[..280] = [];
@@ -280,7 +282,7 @@ fn dispatch_client_ingress_stage(
     stage_id:      u8,
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   core::Url&,
+    current_url:   url::Url&,
     samesite_eval: cookie::SameSiteCookieContext&,
     safe_method:   bool,
     now_sec:       i64,
@@ -355,7 +357,7 @@ fn dispatch_client_ingress_stage(
 fn run_pre_hop_stages<UserStage>(
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   core::Url&,
+    current_url:   url::Url&,
     samesite_eval: cookie::SameSiteCookieContext&,
     safe_method:   bool,
     now_sec:       i64,
@@ -422,7 +424,7 @@ fn dispatch_client_egress_stage(
     session:              client::Client&,
     ctx:                  RequestExecutionContext&,
     req:                  const http::Request&,
-    current_url:          const core::Url&,
+    current_url:          const url::Url&,
     samesite_eval:        const cookie::SameSiteCookieContext&,
     safe_method:          bool,
     cache_ts:             http::CacheTimestamps&,
@@ -518,7 +520,7 @@ fn run_client_post_hop_stages<UserStage>(
     session:              client::Client&,
     ctx:                  RequestExecutionContext&,
     req:                  const http::Request&,
-    current_url:          const core::Url&,
+    current_url:          const url::Url&,
     samesite_eval:        const cookie::SameSiteCookieContext&,
     safe_method:          bool,
     cache_ts:             http::CacheTimestamps&,
@@ -581,7 +583,7 @@ fn run_client_post_hop_stages<UserStage>(
 
 fn redirect_chain_same_origin_no_downgrade(
     ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
 ) -> bool {
     guard ctx.redirect_count > 0 else { return true; }
     guard ctx.url_chain.len > 0 else { return false; }
@@ -590,14 +592,14 @@ fn redirect_chain_same_origin_no_downgrade(
     if first_secure && !current_url.is_secure_scheme() {
         return false;
     }
-    if !first_url.is_same_origin_url(current_url) {
+    if !first_url.is_same_origin(current_url) {
         return false;
     }
     for &hop_url in ctx.url_chain {
         if hop_url.is_secure_scheme() && !current_url.is_secure_scheme() {
             return false;
         }
-        if !hop_url.is_same_origin_url(current_url) {
+        if !hop_url.is_same_origin(current_url) {
             return false;
         }
     }
@@ -608,7 +610,7 @@ fn execute_client_auth_retry_hop<UserStage>(
     session:              client::Client&,
     ctx:                  RequestExecutionContext&,
     req:                  const http::Request&,
-    current_url:          const core::Url&,
+    current_url:          const url::Url&,
     samesite_eval:        const cookie::SameSiteCookieContext&,
     safe_method:          bool,
     cache_ts:             http::CacheTimestamps&,
@@ -628,7 +630,7 @@ fn execute_client_auth_retry_hop<UserStage>(
         apply_client_request_signature(session, ctx, current_url);
     }
     resp, hop_err = execute_mock_or_echo_hop(session, ctx, current_url, out_arena);
-    let retry_dur_us = core::sub_sat_i64(client::effective_clock_us(session), retry_start_us);
+    let retry_dur_us = goose_core::sub_sat_i64(client::effective_clock_us(session), retry_start_us);
     apply_network_interceptors_response(session.pipeline, resp, ctx.redirect_count, retry_dur_us);
     guard http::ok(hop_err) else { return wire::StageVerdict.Abort { err_code: hop_err.code }, false; }
     guard check_response_body_size_limit(session, resp, hop_err) else {
@@ -674,7 +676,7 @@ fn resolve_client_verdict_outcome(
 }
 
 struct ClientAuthRetryMeta {
-    current_url:   core::Url                     = core::Url { .. },
+    current_url:   url::Url                      = url::Url { .. },
     samesite_eval: cookie::SameSiteCookieContext = cookie::SameSiteCookieContext { .. },
     safe_method:   bool                          = false,
     hop_reval_idx: i64                           = -1,
@@ -708,7 +710,7 @@ fn run_client_auth_retry_loop<UserStage>(
 fn resolve_redirect_hop_cache_verdict(
     session:       client::Client&,
     ctx:           RequestExecutionContext&,
-    current_url:   const core::Url&,
+    current_url:   const url::Url&,
     v_redir_cache: wire::StageVerdict,
     resp:          http::Response&,
     hop_err:       http::Error&,
@@ -796,7 +798,7 @@ fn execute_single_client_hop_iteration<UserStage>(
     guard check_response_body_size_limit(session, resp, hop_err) else { return true; }
     ctx.body_consumed = true;
 
-    let hop_dur_us = core::sub_sat_i64(client::effective_clock_us(session), hop_start_us);
+    let hop_dur_us = goose_core::sub_sat_i64(client::effective_clock_us(session), hop_start_us);
     apply_network_interceptors_response(session.pipeline, resp, ctx.redirect_count, hop_dur_us);
 
     var post_v = run_client_post_hop_stages(
@@ -815,10 +817,10 @@ fn execute_single_client_hop_iteration<UserStage>(
         return true;
     }
 
-    let final_dur_us = core::sub_sat_i64(client::effective_clock_us(session), hop_start_us);
+    let final_dur_us = goose_core::sub_sat_i64(client::effective_clock_us(session), hop_start_us);
     let is_redir_follow = match post_v { FollowRedirect => true, _ => false };
     if is_redir_follow {
-        ctx.redirect_us = core::add_sat_i64(ctx.redirect_us, final_dur_us);
+        ctx.redirect_us = goose_core::add_sat_i64(ctx.redirect_us, final_dur_us);
     }
     return resolve_client_verdict_outcome(post_v, resp, hop_err, "aborted by client egress stage");
 }

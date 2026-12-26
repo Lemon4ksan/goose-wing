@@ -18,6 +18,8 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import json;
 import core;
 import .types;
@@ -31,7 +33,7 @@ namespace core = wing_core;
 fn encode_token_endpoint_form<B>(token: const u8[:], hint: TokenTypeHint, out: B&) -> bool {
     var committed = false;
     defer if !committed { out.resize(0); };
-    guard token.len > 0 && core::swar_find_ctl(token) == token.len && !token.contains_byte(0x7F) &&
+    guard token.len > 0 && goose_core::swar_find_ctl(token) == token.len && !token.contains_byte(0x7F) &&
         token.validate_utf8() else {
         return false;
     }
@@ -40,12 +42,12 @@ fn encode_token_endpoint_form<B>(token: const u8[:], hint: TokenTypeHint, out: B
     for b in token {
         if b == ' ' {
             guard out.try_push('+' as u8) else { return false; }
-        } else if core::is_form_urlencode_safe(b) {
+        } else if url::is_form_urlencode_safe(b) {
             guard out.try_push(b) else { return false; }
         } else {
             guard out.try_push('%' as u8) else { return false; }
-            guard out.try_push(core::UPPER_HEX_DIGITS[((b >> 4) & 0x0F) as i64]) else { return false; }
-            guard out.try_push(core::UPPER_HEX_DIGITS[(b & 0x0F) as i64]) else { return false; }
+            guard out.try_push(url::UPPER_HEX_DIGITS[((b >> 4) & 0x0F) as i64]) else { return false; }
+            guard out.try_push(url::UPPER_HEX_DIGITS[(b & 0x0F) as i64]) else { return false; }
         }
     }
     let hint_suffix = match hint {
@@ -88,9 +90,9 @@ fn parse_introspection_response(raw_json: const u8[:]) -> IntrospectionResponse,
 
 inline fn scope_list_contains(scope_list: const u8[:], target: const u8[:]) -> bool {
     guard target.len > 0 && !target.contains_byte(' ') else { return false; }
-    var tok = core::make_byte_tokenizer(scope_list, ' ');
+    var tok = goose_core::make_byte_tokenizer(scope_list, ' ');
     loop {
-        let item, ok = core::token_next(tok);
+        let item, ok = goose_core::token_next(tok);
         guard ok else { break; }
         if item.len > 0 && item == target {
             return true;
@@ -102,9 +104,9 @@ inline fn scope_list_contains(scope_list: const u8[:], target: const u8[:]) -> b
 inline fn has_required_scopes(resp_scope: const u8[:], required_scope: const u8[:]) -> bool {
     guard required_scope.len > 0 else { return true; }
     var saw_req = false;
-    var req_tok = core::make_byte_tokenizer(required_scope, ' ');
+    var req_tok = goose_core::make_byte_tokenizer(required_scope, ' ');
     loop {
-        let req, ok = core::token_next(req_tok);
+        let req, ok = goose_core::token_next(req_tok);
         guard ok else { break; }
         if req.len == 0 {
             continue;
@@ -164,9 +166,9 @@ fn encode_oauth2_basic_auth<B>(
 
     var combined: u8[..1024] = [];
     defer core::secure_zeroize_slice(combined[..]);
-    guard core::append_form_urlencoded(client_id, combined) else { return false; }
+    guard url::append_form_urlencoded(client_id, combined) else { return false; }
     guard combined.try_push(':' as u8) else { return false; }
-    guard core::append_form_urlencoded(client_secret, combined) else { return false; }
+    guard url::append_form_urlencoded(client_secret, combined) else { return false; }
 
     var b64: u8[..1400] = [];
     defer core::secure_zeroize_slice(b64[..]);
@@ -209,8 +211,8 @@ fn decode_oauth2_basic_auth<B1, B2>(
     var id_buf:  u8[..256] = [];
     var sec_buf: u8[..256] = [];
     defer core::secure_zeroize_slice(sec_buf[..]);
-    guard core::decode_form_urlencoded(enc_id, id_buf) else { return false; }
-    guard core::decode_form_urlencoded(enc_secret, sec_buf) else { return false; }
+    guard url::decode_form_urlencoded(enc_id, id_buf) else { return false; }
+    guard url::decode_form_urlencoded(enc_secret, sec_buf) else { return false; }
     guard id_buf.len > 0 else { return false; }
     guard auth_internal::is_valid_basic_auth_credential(id_buf[..]) else { return false; }
     guard auth_internal::is_valid_basic_auth_credential(sec_buf[..]) else { return false; }

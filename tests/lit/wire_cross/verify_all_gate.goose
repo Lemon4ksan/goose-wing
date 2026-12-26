@@ -14,6 +14,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace cookie = wing_cookie;
@@ -114,9 +116,9 @@ fn verify_cookie_lru_fallback_gate() {
     while i < 20 {
         var url: u8[..64] = [];
         format(url, "http://host", i, ".example.com/");
-        let now_step = core::add_sat_i64(base_now, core::mul_sat_u64(i as u64, 1000) as i64);
+        let now_step = goose_core::add_sat_i64(base_now, goose_core::mul_sat_u64(i as u64, 1000) as i64);
         cookie::set_cookie_header(jar, url[..], "k=v; Priority=Low", now_step);
-        i = core::add_sat_i64(i, 1);
+        i = goose_core::add_sat_i64(i, 1);
     }
 
     let first_gone = (jar.cookies.len == 16 && jar.evicted_global_count == 4);

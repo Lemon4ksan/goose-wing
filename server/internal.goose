@@ -14,6 +14,7 @@
 // ============================================================================
 namespace wing_server_internal;
 
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -133,7 +134,7 @@ inline fn sync_active_cache_entry(c: server::HttpRouteCache&, e: const server::C
 }
 
 inline fn classify_cache_age(c: const server::HttpRouteCache&, created_ms: u64, now_ms: u64) -> server::CacheLookup {
-    let age = core::sub_sat_u64(now_ms, created_ms);
+    let age = goose_core::sub_sat_u64(now_ms, created_ms);
     if age <= c.lower_expiry_ms {
         return server::CacheLookup.HitFresh;
     }
@@ -146,8 +147,8 @@ inline fn classify_cache_age(c: const server::HttpRouteCache&, created_ms: u64, 
 // RFC 9112 Section 7.1: Chunked Transfer Coding - writes `<hex>\r\n<payload>\r\n` atomically into `sc`.
 fn cork_write_chunk_frame(sc: server::ServerCork&, chunk_hdr: const u8[:], payload: const u8[:]) -> i32 {
     guard sc.sock_fd > 0 else { return -1; }
-    let head_body_len = core::add_sat_i64(chunk_hdr.len, payload.len);
-    let frame_len = core::add_sat_i64(head_body_len, 2);
+    let head_body_len = goose_core::add_sat_i64(chunk_hdr.len, payload.len);
+    let frame_len = goose_core::add_sat_i64(head_body_len, 2);
     if frame_len > sc.buffer.cork_available() {
         let flushed = server::server_cork_flush(sc);
         guard flushed >= 0 && sc.buffer.cork_is_empty() else { return -1; }
@@ -163,21 +164,21 @@ fn cork_write_chunk_frame(sc: server::ServerCork&, chunk_hdr: const u8[:], paylo
     guard w1 >= 0 && w1 == head_body_len else { return -1; }
     let w2 = net::tcp_send(sc.sock_fd, "\r\n");
     guard w2 == 2 else { return -1; }
-    return core::add_sat_i64(w1, w2) as i32;
+    return goose_core::add_sat_i64(w1, w2) as i32;
 }
 
 inline fn cork_write_next_chunk_frame(
     sc: server::ServerCork&, body: const u8[:], off: i64&, total_written: i64&) -> bool {
     let off_v: i64 = off;
     let cur = clamp(off_v, 0, body.len);
-    let chunk_n = min(core::sub_sat_i64(body.len, cur), 4096);
-    let chunk_end = clamp(core::add_sat_i64(cur, chunk_n), cur, body.len);
+    let chunk_n = min(goose_core::sub_sat_i64(body.len, cur), 4096);
+    let chunk_end = clamp(goose_core::add_sat_i64(cur, chunk_n), cur, body.len);
     var chunk_hdr: u8[..32] = [];
     (chunk_n as u64).format_u64_hex(chunk_hdr);
     chunk_hdr.append("\r\n");
     let w_chunk = cork_write_chunk_frame(sc, chunk_hdr[..], body[cur..chunk_end]);
     guard w_chunk >= 0 else { return false; }
-    total_written = core::add_sat_i64(total_written, w_chunk);
+    total_written = goose_core::add_sat_i64(total_written, w_chunk);
     off = chunk_end;
     return true;
 }
@@ -199,7 +200,7 @@ fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const R
     var hdr_wire: u8[..8192] = [];
     guard try_serialize_http1_chunked_response(empty_res, server_name, 4096, hdr_wire) else { return -1; }
     let hw = hdr_wire[..];
-    let term_idx = core::fast_find_crlfcrlf(hw);
+    let term_idx = goose_core::fast_find_crlfcrlf(hw);
     let hdr_end = term_idx + 4;
     guard term_idx >= 0 && hdr_end >= 0 && hdr_end <= hw.len else { return -1; }
     let hdr_slice = hw[..hdr_end];
@@ -214,7 +215,7 @@ fn write_cork_chunked_response_stream<Res>(sc: server::ServerCork&, res: const R
     }
     let w_tail = server::server_cork_write(sc, tail_slice);
     guard w_tail >= 0 else { return -1; }
-    return core::add_sat_i64(total_written, w_tail) as i32;
+    return goose_core::add_sat_i64(total_written, w_tail) as i32;
 }
 
 fn has_non_empty_header_value(headers: const http::HeaderMap&, req_name: const u8[:]) -> bool {
@@ -243,7 +244,7 @@ inline fn is_valid_sni_hostname(h_norm: const u8[:]) -> bool {
 
 // Advances high-water mark for allocated connection slots.
 inline fn advance_high_water_mark(current_limit: i64, slot: i64) -> i64 {
-    let next_slot = core::add_sat_i64(slot, 1);
+    let next_slot = goose_core::add_sat_i64(slot, 1);
     return max(next_slot, current_limit);
 }
 
@@ -286,9 +287,9 @@ inline fn soa_free_mark_used(table: server::SoAConnTable&, slot: i64) {
 
 inline fn soa_free_decode_l1(table: const server::SoAConnTable&, l1_i: i64, limit: i64) -> i64 {
     guard l1_i >= 0 && l1_i < table.free_l1.len else { return -1; }
-    let l0_idx = core::add_sat_i64(l1_i << 6, ctz(table.free_l1[l1_i]));
+    let l0_idx = goose_core::add_sat_i64(l1_i << 6, ctz(table.free_l1[l1_i]));
     guard l0_idx >= 0 && l0_idx < table.free_l0.len && table.free_l0[l0_idx] != 0 else { return -1; }
-    let slot = core::add_sat_i64(l0_idx << 6, ctz(table.free_l0[l0_idx]));
+    let slot = goose_core::add_sat_i64(l0_idx << 6, ctz(table.free_l0[l0_idx]));
     return if slot >= 0 && slot < limit { slot } else { -1 };
 }
 
@@ -362,7 +363,7 @@ inline fn set_wheel_mask_range(mask: u64[4]&, lo: i64, hi: i64) {
     guard lo >= 0 && hi >= lo && hi < 240 else { return; }
     let lo_w = lo >> 6;
     let hi_w = hi >> 6;
-    let hi_end = min(core::add_sat_i64(hi_w, 1), 4);
+    let hi_end = min(goose_core::add_sat_i64(hi_w, 1), 4);
     for w in lo_w..hi_end {
         let start_bit = if w == lo_w { (lo & 63) as u32 } else { 0 };
         let end_bit = if w == hi_w { (hi & 63) as u32 } else { 63 };
@@ -378,8 +379,8 @@ inline fn build_elapsed_wheel_mask(wheel: const core::TickTimerWheel&) -> u64[4]
     }
     var mask: u64[4] = [0; 4];
     let mod_n = core::TICK_TIMER_MODULO as i64;
-    let start = core::rem_euclid_i64(core::add_sat_i64(wheel.prev_tick, 1), mod_n);
-    let end = core::rem_euclid_i64(core::add_sat_i64(wheel.prev_tick, wheel.last_elapsed), mod_n);
+    let start = goose_core::rem_euclid_i64(goose_core::add_sat_i64(wheel.prev_tick, 1), mod_n);
+    let end = goose_core::rem_euclid_i64(goose_core::add_sat_i64(wheel.prev_tick, wheel.last_elapsed), mod_n);
     if start <= end {
         set_wheel_mask_range(mask, start, end);
     } else {
@@ -456,7 +457,7 @@ inline fn reset_soa_slot_tls_and_peer(table: server::SoAConnTable&, slot: i64) {
 
 inline fn reset_soa_slot_gen_and_fd(table: server::SoAConnTable&, slot: i64, fd: i64, timeout_tick: u8) {
     guard slot >= 0 && slot < table.meta.len && slot < table.fds.len else { return; }
-    let next_gen = core::add_sat_u64(table.meta[slot].generation, 1);
+    let next_gen = goose_core::add_sat_u64(table.meta[slot].generation, 1);
     table.meta[slot].generation = if next_gen > 0xFFFFFFFF || next_gen == 0 { 1 } else { next_gen as u32 };
     table.fds[slot] = fd;
     if fd > 0 {
@@ -480,7 +481,7 @@ inline fn reset_soa_slot_fields(table: server::SoAConnTable&, slot: i64, fd: i64
 
 inline fn step_trim_soa_high_water_mark(table: server::SoAConnTable&) -> bool {
     guard table.count > 0 && table.count <= table.fds.len else { return false; }
-    let last_idx = core::sub_sat_i64(table.count, 1);
+    let last_idx = goose_core::sub_sat_i64(table.count, 1);
     guard last_idx >= 0 && last_idx < table.fds.len && table.fds[last_idx] < 0 else { return false; }
     table.count = last_idx;
     return true;
@@ -501,14 +502,14 @@ inline fn peek_terminal_zero_chunk(incoming: const u8[:], cursor: i64&) -> bool 
 }
 
 inline fn feed_fixed_length_http_stream(consumer: server::HttpStreamConsumer&, incoming: const u8[:]) -> i64 {
-    let remaining = core::sub_sat_i64(consumer.content_length, consumer.bytes_received);
+    let remaining = goose_core::sub_sat_i64(consumer.content_length, consumer.bytes_received);
     guard remaining > 0 else {
         consumer.is_finished = true;
         return 0;
     }
 
     let chunk_len = min(incoming.len, remaining);
-    consumer.bytes_received = core::add_sat_i64(consumer.bytes_received, chunk_len);
+    consumer.bytes_received = goose_core::add_sat_i64(consumer.bytes_received, chunk_len);
     if consumer.bytes_received >= consumer.content_length {
         consumer.is_finished = true;
     }
@@ -524,12 +525,12 @@ fn read_chunked_frame_body(
     incoming: const u8[:], cur: i64, csize: i64) -> const u8[:], i64, bool, bool {
     guard cur >= 0 && cur <= incoming.len && csize > 0 else { return "", -1, false, false; }
     let rest = incoming[cur..];
-    let frame_len = core::add_sat_i64(csize, 2);
-    let lf_i = core::add_sat_i64(csize, 1);
+    let frame_len = goose_core::add_sat_i64(csize, 2);
+    let lf_i = goose_core::add_sat_i64(csize, 1);
     guard frame_len <= rest.len else { return "", -1, true, false; }
     guard csize < rest.len && lf_i > 0 && lf_i < rest.len &&
         rest[csize] == '\r' && rest[lf_i] == '\n' else { return "", -1, false, false; }
-    return rest[..csize], core::add_sat_i64(cur, frame_len), false, true;
+    return rest[..csize], goose_core::add_sat_i64(cur, frame_len), false, true;
 }
 
 // Steps one frame of a chunked HTTP stream at `cursor`, returning `(data_slice, has_data, is_last, ok)`.
@@ -561,7 +562,7 @@ fn step_chunked_http_stream_frame(
     }
     let csize = chunk_size as i64;
     let data_slice, next_cur, is_eof, ok_body = read_chunked_frame_body(incoming, cursor, csize);
-    let next_received = core::add_sat_i64(consumer.bytes_received, csize);
+    let next_received = goose_core::add_sat_i64(consumer.bytes_received, csize);
     guard ok_body && next_received <= server::MAX_SERVER_BODY_LIMIT else {
         cursor = chunk_start;
         return "", false, false, is_eof;

@@ -15,6 +15,7 @@
 namespace wing_client_internal;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h3_quic;
@@ -22,7 +23,6 @@ import fingerprint.profile;
 import http.response;
 import http.headers;
 import http.altsvc;
-import security.ssrf;
 import net.internal;
 import net.tcp;
 import net.udp;
@@ -43,7 +43,7 @@ fn encode_h3_request<B>(
     h3_conn:     http3::Connection&,
     sid:         u64,
     ctx:         const RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     out:         B&,
 ) -> bool {
     var path_buf: u8[..2048] = [];
@@ -55,7 +55,7 @@ fn encode_h3_request<B>(
     out.clear();
 
     var auth_buf: u8[..300] = [];
-    core::format_outgoing_host(current_url, auth_buf);
+    url::format_outgoing_host(current_url, auth_buf);
     var hop_hdrs = http::HeaderMap { .. };
     var unframed_body: u8[>..] = [];
     var req_trailers = http::HeaderMap { .. };
@@ -100,7 +100,7 @@ fn populate_h3_response_from_stream(
     h3_conn:     const http3::Connection&,
     sid:         u64,
     status_code: i32,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     sent_hdrs:   const http::HeaderMap&,
     resp:        http::Response&,
 ) {
@@ -123,7 +123,7 @@ fn populate_h3_response_from_stream(
 // metadata IPs.
 fn resolve_h3_target_ip(
     session:     client::Session&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     h3_ep:       const http::AltSvcEndpoint&,
     now_sec:     i64,
     out_ip:      u8[..128]&,
@@ -147,7 +147,7 @@ fn resolve_h3_target_ip(
     }
     guard chosen_ip_buf.len > 0 else { return 0, false; }
     let chosen_ip = chosen_ip_buf[..];
-    let _, ok_ip = core::parse_ip_addr(chosen_ip);
+    let _, ok_ip = url::parse_ip_addr(chosen_ip);
     guard ok_ip && out_ip.try_set(chosen_ip) else { return 0, false; }
     return target_port, true;
 }
@@ -156,7 +156,7 @@ fn resolve_h3_target_ip(
 fn execute_cleartext_h3_datagram_hop(
     session:     client::Session&,
     ctx:         RequestExecutionContext&,
-    current_url: const core::Url&,
+    current_url: const url::Url&,
     chosen_ip:   const u8[:],
     target_port: u16,
     resp:        http::Response&,

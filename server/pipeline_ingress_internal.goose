@@ -15,6 +15,8 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -73,12 +75,12 @@ inline fn is_valid_forwarded_port(port_str: const u8[:]) -> bool {
     if port_str[0] == '_' {
         guard port_str.len >= 2 else { return false; }
         for b in port_str[1..] {
-            let ok = core::is_ascii_alphanumeric(b) || b == '.' || b == '_' || b == '-';
+            let ok = goose_core::is_ascii_alphanumeric(b) || b == '.' || b == '_' || b == '-';
             guard ok else { return false; }
         }
         return true;
     }
-    let port_num, ok_port = core::parse_port_number(port_str);
+    let port_num, ok_port = url::parse_port_number(port_str);
     return ok_port && port_num > 0;
 }
 
@@ -87,11 +89,11 @@ inline fn is_valid_ipv4_address_slice(ip: const u8[:]) -> bool {
     for _ in 3 {
         let head, tail, ok_dot = rest.split_once_byte('.');
         guard ok_dot && head.len > 0 else { return false; }
-        let _, ok_oct = core::parse_ipv4_decimal_octet(head);
+        let _, ok_oct = url::parse_ipv4_decimal_octet(head);
         guard ok_oct else { return false; }
         rest = tail;
     }
-    let _, ok_last = core::parse_ipv4_decimal_octet(rest);
+    let _, ok_last = url::parse_ipv4_decimal_octet(rest);
     return ok_last;
 }
 
@@ -99,7 +101,7 @@ inline fn normalize_forwarded_bracket_ipv6(val: const u8[:]) -> const u8[:] {
     let after_open = val[1..];
     let v6_body, after_close, has_close = after_open.split_once_byte(']');
     var ipv6_buf: u8[..64] = [];
-    guard has_close && v6_body.len > 0 && core::parse_and_compress_ipv6(v6_body, ipv6_buf) else {
+    guard has_close && v6_body.len > 0 && url::parse_and_compress_ipv6(v6_body, ipv6_buf) else {
         return "";
     }
     if after_close.len > 0 {
@@ -139,7 +141,7 @@ fn normalize_forwarded_ip(raw_val: const u8[:]) -> const u8[:] {
     }
     if after_col1.contains_byte(':') {
         var ipv6_buf: u8[..64] = [];
-        return if core::parse_and_compress_ipv6(val, ipv6_buf) { val } else { "" };
+        return if url::parse_and_compress_ipv6(val, ipv6_buf) { val } else { "" };
     }
     guard host_part.len > 0 && is_valid_forwarded_port(after_col1) && is_valid_ipv4_address_slice(host_part) else {
         return "";
@@ -166,25 +168,25 @@ fn parse_forwarded_pair(pair: const u8[:]) -> const u8[:] {
         return normalize_forwarded_ip(inner);
     }
     for b in raw_val {
-        guard core::is_tchar(b) else { return ""; }
+        guard goose_core::is_tchar(b) else { return ""; }
     }
     return normalize_forwarded_ip(raw_val);
 }
 
 fn is_ip_in_cidr_list(ip_str: const u8[:], cidrs: const u8[..64][..8]) -> bool {
     guard ip_str.len > 0 && cidrs.len > 0 else { return false; }
-    let ip_addr, ok_ip = core::parse_ip_addr(ip_str);
+    let ip_addr, ok_ip = url::parse_ip_addr(ip_str);
     guard ok_ip else { return false; }
     for &raw_cidr in cidrs {
         let cidr_s = raw_cidr[..].trim_lws();
         guard cidr_s.len > 0 else { continue; }
-        let cidr, ok_c = core::parse_cidr(cidr_s);
-        if ok_c && core::cidr_contains_ip(cidr, ip_addr) {
+        let cidr, ok_c = url::parse_cidr(cidr_s);
+        if ok_c && url::cidr_contains_ip(cidr, ip_addr) {
             return true;
         }
         if !ok_c {
-            let exact_addr, ok_e = core::parse_ip_addr(cidr_s);
-            if ok_e && core::ip_addr_equals(exact_addr, ip_addr) {
+            let exact_addr, ok_e = url::parse_ip_addr(cidr_s);
+            if ok_e && url::ip_addr_equals(exact_addr, ip_addr) {
                 return true;
             }
         }
@@ -273,7 +275,7 @@ fn is_b64token_slice(tok: const u8[:]) -> bool {
         if b == '=' {
             seen_pad = true;
         } else {
-            let ok_ch = core::is_ascii_alphanumeric(b)
+            let ok_ch = goose_core::is_ascii_alphanumeric(b)
                 || b == '-' || b == '.' || b == '_' || b == '~' || b == '+' || b == '/';
             guard !seen_pad && ok_ch else { return false; }
         }
@@ -384,13 +386,13 @@ fn stage_server_edge_filter(
 // to canonical IPv4 `/32` and truncating native IPv6 addresses to `/64` prefix.
 fn normalize_rate_limit_ip_key(ip: const u8[:], out: u8[..64]&) {
     out.clear();
-    let parsed, ok = core::parse_ip_addr(ip);
+    let parsed, ok = url::parse_ip_addr(ip);
     guard ok else {
         let _ = out.try_set(truncate_bytes(ip, 48));
         return;
     }
-    guard parsed.family == core::IpFamily.V6 else {
-        let _ = core::format_ip_addr(parsed, out);
+    guard parsed.family == url::IpFamily.V6 else {
+        let _ = url::format_ip_addr(parsed, out);
         return;
     }
     let is_v4_mapped = parsed.bytes[0] == 0 && parsed.bytes[1] == 0
@@ -400,22 +402,22 @@ fn normalize_rate_limit_ip_key(ip: const u8[:], out: u8[..64]&) {
         && parsed.bytes[8] == 0 && parsed.bytes[9] == 0
         && parsed.bytes[10] == 0xFF && parsed.bytes[11] == 0xFF;
     if is_v4_mapped {
-        var v4 = core::IpAddr {
-            family: core::IpFamily.V4,
+        var v4 = url::IpAddr {
+            family: url::IpFamily.V4,
             bytes: [
                 parsed.bytes[12], parsed.bytes[13],
                 parsed.bytes[14], parsed.bytes[15],
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             ],
         };
-        let _ = core::format_ip_addr(v4, out);
+        let _ = url::format_ip_addr(v4, out);
         return;
     }
     var v6_64 = parsed;
     for i in 8..16 {
         v6_64.bytes[i] = 0;
     }
-    let _ = core::format_ip_addr(v6_64, out);
+    let _ = url::format_ip_addr(v6_64, out);
     let _ = out.try_append("/64");
 }
 
@@ -591,10 +593,10 @@ fn try_open_session_cookie_header<Jar>(
     ext:      RequestExtensions&,
     attempts: i64&,
 ) -> bool {
-    var tok = core::make_byte_tokenizer(hdr_val, ';');
+    var tok = goose_core::make_byte_tokenizer(hdr_val, ';');
     loop {
         guard attempts < MAX_SESSION_COOKIE_ATTEMPTS else { return false; }
-        let pair, ok = core::token_next(tok);
+        let pair, ok = goose_core::token_next(tok);
         guard ok else { return false; }
         let k, v, has_eq = pair.split_once_byte('=');
         guard has_eq && k.trim_lws() == "session" else { continue; }

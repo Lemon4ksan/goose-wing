@@ -15,6 +15,7 @@
 namespace wing_quic_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .frames;
@@ -242,7 +243,7 @@ checkfree fn decode_connection_close_frame(
     let tail = src[pos..];
     guard ilen >= 0 && ilen <= tail.len else { return quic::QuicFrame { .. }, false; }
     let reason = tail[..ilen];
-    idx = core::add_sat_i64(pos, ilen);
+    idx = goose_core::add_sat_i64(pos, ilen);
     let k = if ftype == rfc::QUIC_FRAME_CONNECTION_CLOSE {
         quic::QuicFrameType.ConnectionClose
     } else {
@@ -269,7 +270,7 @@ checkfree fn demux_path_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::
     guard cur >= 0 && cur <= src.len else { return quic::QuicFrame { .. }, false; }
     let tail = src[cur..];
     guard tail.len >= 8 else { return quic::QuicFrame { .. }, false; }
-    idx = core::add_sat_i64(cur, 8);
+    idx = goose_core::add_sat_i64(cur, 8);
     let k = if ftype == rfc::QUIC_FRAME_PATH_CHALLENGE {
         quic::QuicFrameType.PathChallenge
     } else {
@@ -379,7 +380,7 @@ checkfree fn decode_nat_discovery_frame_cursor(
     }
     let ip_end = ip_start + ip_len;
     guard ip_end >= ip_start && ip_end <= src.len else { return quic::QuicFrame { .. }, false; }
-    let port = core::read_be_u16(src, ip_end) as u64;
+    let port = goose_core::read_be_u16(src, ip_end) as u64;
     idx = ip_end + 2;
     committed = true;
     return quic::QuicFrame {

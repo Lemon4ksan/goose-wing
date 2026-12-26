@@ -5,6 +5,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace cookie = wing_cookie;
@@ -23,20 +25,20 @@ fn main() {
     // Scenario 1: WHATWG URL Decomposition & PSL Tenant Isolation
     // ------------------------------------------------------------------------
     print("[1/11] URL Parsing & Mozilla PSL Tenant Scoping...\n");
-    let u, err_url = core::parse_url_view("https://alice.project.github.io:8443/api/v2/orders?priority=high#confirm");
+    let u, err_url = url::parse_view("https://alice.project.github.io:8443/api/v2/orders?priority=high#confirm");
     guard u.valid else {
         print("FAIL: URL parse failed!\n");
         return;
     }
-    print("  URL Scheme:   ", core::scheme(u), "\n");
-    print("  URL Host:     ", core::host(u), "\n");
-    print("  URL Port:     ", core::port(u), "\n");
-    print("  URL Path:     ", core::pathname(u), "\n");
-    print("  URL Search:   ", core::search(u), "\n");
-    print("  URL Fragment: ", core::hash(u), "\n");
+    print("  URL Scheme:   ", url::scheme(u), "\n");
+    print("  URL Host:     ", url::host(u), "\n");
+    print("  URL Port:     ", url::port(u), "\n");
+    print("  URL Path:     ", url::pathname(u), "\n");
+    print("  URL Search:   ", url::search(u), "\n");
+    print("  URL Fragment: ", url::hash(u), "\n");
 
     var etld_buf: u8[..64] = [];
-    core::extract_etld_plus_one("alice.project.github.io", etld_buf);
+    url::extract_etld_plus_one("alice.project.github.io", etld_buf);
     print("  PSL Tenant eTLD+1: ", etld_buf[..], "\n");
 
     // ------------------------------------------------------------------------

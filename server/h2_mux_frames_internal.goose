@@ -15,6 +15,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import rfc.h2;
@@ -105,7 +106,7 @@ fn process_ingress_window_update<B>(
     out_wire:      B&,
 ) -> bool {
     guard frame_payload.len == 4 else { return true; }
-    let raw_inc = core::read_be_u32(frame_payload, 0);
+    let raw_inc = goose_core::read_be_u32(frame_payload, 0);
     let inc = raw_inc & 0x7FFFFFFF;
     if hdr.stream_id != 0 && ((hdr.stream_id & 1) == 0 || hdr.stream_id > sess.conn.last_peer_stream_id) {
         // RFC 9113 §5.1: Frame other than HEADERS or PRIORITY on idle stream is connection error PROTOCOL_ERROR
@@ -170,8 +171,8 @@ fn check_ingress_settings_frame(sess: const H2ServerSession&, frame_payload: con
     var sim_no_prio = sess.conn.no_rfc7540_priorities;
     var rem = frame_payload;
     while rem.len >= 6 {
-        let param_id = core::read_be_u16(rem, 0);
-        let param_val = core::read_be_u32(rem, 2);
+        let param_id = goose_core::read_be_u16(rem, 0);
+        let param_val = goose_core::read_be_u32(rem, 2);
         rem = rem[6..];
         let val_err = http2::validate_settings_parameter(param_id, param_val, false);
         guard val_err == rfc::H2_ERR_NO_ERROR else { return val_err; }
@@ -237,8 +238,8 @@ fn process_ingress_settings<B>(
     }
     var rem = frame_payload;
     while rem.len >= 6 {
-        let param_id = core::read_be_u16(rem, 0);
-        let param_val = core::read_be_u32(rem, 2);
+        let param_id = goose_core::read_be_u16(rem, 0);
+        let param_val = goose_core::read_be_u32(rem, 2);
         rem = rem[6..];
         if param_id == rfc::H2_SETTING_INITIAL_WINDOW_SIZE {
             let _ = http2::apply_peer_initial_window_size_delta(sess.conn, param_val);
@@ -304,19 +305,19 @@ fn extract_h2_headers_fragment<B>(
             return "", false;
         }
         block_start = 1;
-        block_end = core::sub_sat_i64(block_end, pad_len);
+        block_end = goose_core::sub_sat_i64(block_end, pad_len);
     }
     if (hdr.flags & rfc::H2_FLAG_PRIORITY) != 0 {
-        guard core::sub_sat_i64(block_end, block_start) >= 5 else {
+        guard goose_core::sub_sat_i64(block_end, block_start) >= 5 else {
             emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FRAME_SIZE_ERROR, out_wire);
             return "", false;
         }
-        let dep_raw = core::read_be_u32(frame_payload, block_start) & 0x7FFFFFFF;
+        let dep_raw = goose_core::read_be_u32(frame_payload, block_start) & 0x7FFFFFFF;
         if !sess.conn.no_rfc7540_priorities && dep_raw == hdr.stream_id {
             // RFC 9113 Section 5.3.1: Stream Dependencies - Still decompress HPACK block (RFC 9113 Section 4.3).
             sess.header_accum_rejected_err = rfc::H2_ERR_PROTOCOL_ERROR;
         }
-        block_start = core::add_sat_i64(block_start, 5);
+        block_start = goose_core::add_sat_i64(block_start, 5);
     }
     guard block_start >= 0 && block_start <= block_end && block_end <= frame_payload.len else { return "", true; }
     return frame_payload[block_start..block_end], true;
@@ -603,7 +604,7 @@ fn process_stream_data_ingress<B>(
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return false, true; }
     let st .= g_h2_srv_streams[p_idx].value;
 
-    let total_bytes = core::add_sat_i64(st.body_bytes_len, payload.len);
+    let total_bytes = goose_core::add_sat_i64(st.body_bytes_len, payload.len);
     let body_cap = if max_body_bytes > 0 { min(max_body_bytes, 1048576) } else { 1048576 };
     guard total_bytes <= body_cap else {
         return false, emit_rate_limited_rst_stream(sess, stream_id, rfc::H2_ERR_CANCEL, out_wire);
@@ -638,9 +639,9 @@ fn process_stream_data_ingress<B>(
 inline fn replenish_conn_window_direct<B>(sess: H2ServerSession&, length: u32, out_wire: B&) {
     guard length > 0 else { return; }
     if emit_window_update(0, length, out_wire) {
-        sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, length as i64);
+        sess.conn.conn_recv_window = goose_core::add_sat_i64(sess.conn.conn_recv_window, length as i64);
     } else {
-        sess.conn.unclaimed_recv_window = core::add_sat_i64(sess.conn.unclaimed_recv_window, length as i64);
+        sess.conn.unclaimed_recv_window = goose_core::add_sat_i64(sess.conn.unclaimed_recv_window, length as i64);
     }
 }
 
@@ -649,7 +650,7 @@ inline fn replenish_closed_stream_conn_window<B>(
     data_len: u32,
     out_wire: B&,
 ) -> bool {
-    sess.conn.conn_recv_window = core::sub_sat_i64(sess.conn.conn_recv_window, data_len as i64);
+    sess.conn.conn_recv_window = goose_core::sub_sat_i64(sess.conn.conn_recv_window, data_len as i64);
     guard sess.conn.conn_recv_window >= 0 else {
         let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_FLOW_CONTROL_ERROR, out_wire);
         return false;
@@ -676,11 +677,11 @@ inline fn replenish_ingress_data_windows<B>(
     } else {
         1
     };
-    sess.conn.unclaimed_recv_window = core::add_sat_i64(sess.conn.unclaimed_recv_window, f_len);
+    sess.conn.unclaimed_recv_window = goose_core::add_sat_i64(sess.conn.unclaimed_recv_window, f_len);
     if !sess.defer_ingress_window_updates && sess.conn.unclaimed_recv_window >= threshold {
         let conn_inc = sess.conn.unclaimed_recv_window;
         if emit_window_update(0, conn_inc as u32, out_wire) {
-            sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
+            sess.conn.conn_recv_window = goose_core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
             sess.conn.unclaimed_recv_window = 0;
         }
     }
@@ -688,7 +689,7 @@ inline fn replenish_ingress_data_windows<B>(
     let p_idx = h2_stream_pool_idx(sess, s_idx as i64);
     guard p_idx >= 0 && p_idx < g_h2_srv_streams.len else { return; }
     let st .= g_h2_srv_streams[p_idx].value;
-    st.unclaimed_local_window = core::add_sat_i64(st.unclaimed_local_window, f_len);
+    st.unclaimed_local_window = goose_core::add_sat_i64(st.unclaimed_local_window, f_len);
     guard !sess.defer_ingress_window_updates && st.unclaimed_local_window >= threshold else { return; }
     let st_inc = st.unclaimed_local_window;
     guard emit_window_update(stream_id, st_inc as u32, out_wire) else { return; }
@@ -698,7 +699,7 @@ inline fn replenish_ingress_data_windows<B>(
     let c_slot = c_idx as i64;
     if c_slot >= 0 && c_slot < sess.conn.streams.len {
         let cs .= sess.conn.streams[c_slot];
-        cs.recv_window = core::add_sat_i64(cs.recv_window, st_inc);
+        cs.recv_window = goose_core::add_sat_i64(cs.recv_window, st_inc);
     }
 }
 
@@ -713,7 +714,7 @@ fn flush_pending_ingress_windows<B>(sess: H2ServerSession&, out_wire: B&) {
     if sess.conn.unclaimed_recv_window >= threshold {
         let conn_inc = sess.conn.unclaimed_recv_window;
         if emit_window_update(0, conn_inc as u32, out_wire) {
-            sess.conn.conn_recv_window = core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
+            sess.conn.conn_recv_window = goose_core::add_sat_i64(sess.conn.conn_recv_window, conn_inc);
             sess.conn.unclaimed_recv_window = 0;
         }
     }
@@ -731,7 +732,7 @@ fn flush_pending_ingress_windows<B>(sess: H2ServerSession&, out_wire: B&) {
         if c_slot >= 0 && c_slot < sess.conn.streams.len {
             let cs .= sess.conn.streams[c_slot];
             let rw = cs.recv_window;
-            cs.recv_window = if rw <= core::I64_MAX - st_inc { rw + st_inc } else { core::I64_MAX };
+            cs.recv_window = if rw <= goose_core::I64_MAX - st_inc { rw + st_inc } else { goose_core::I64_MAX };
         }
     }
 }
@@ -757,7 +758,7 @@ fn extract_h2_data_payload_slice<B>(
         let _ = emit_goaway(sess.conn.last_peer_stream_id, rfc::H2_ERR_PROTOCOL_ERROR, out_wire);
         return "", false;
     }
-    let d_end = core::sub_sat_i64(frame_payload.len, pad_len);
+    let d_end = goose_core::sub_sat_i64(frame_payload.len, pad_len);
     guard d_end >= 1 && d_end <= frame_payload.len else { return "", true; }
     return frame_payload[1..d_end], true;
 }
@@ -846,7 +847,7 @@ inline fn emit_slab_promotion_window_update<B>(
     let c_idx, c_found = http2::find_stream_idx(sess.conn, stream_id);
     if c_found && c_idx >= 0 && c_idx < sess.conn.streams.len {
         let cs .= sess.conn.streams[c_idx];
-        cs.recv_window = core::add_sat_i64(cs.recv_window, H2_SLAB_WINDOW_INCREMENT);
+        cs.recv_window = goose_core::add_sat_i64(cs.recv_window, H2_SLAB_WINDOW_INCREMENT);
     }
 }
 

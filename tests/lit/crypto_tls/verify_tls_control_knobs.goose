@@ -13,6 +13,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -59,7 +61,7 @@ fn encode_pem(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -177,7 +179,7 @@ fn pump_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> i64 {
         if st_d != tls::TlsBackendStatus.Ok || n <= 0 { break; }
         let fed, st_f = tls::tls_endpoint_feed_wire(dst, wire[..n]);
         if st_f != tls::TlsBackendStatus.Ok || fed <= 0 { break; }
-        total = core::add_sat_i64(total, n);
+        total = goose_core::add_sat_i64(total, n);
     }
     return total;
 }
@@ -236,9 +238,9 @@ fn is_hex_token(s: const u8[:], expect_len_a: i64, expect_len_b: i64) -> bool {
 
 fn validate_nss_keylog(content: const u8[:]) -> bool {
     var mask: u32 = 0;
-    var tok = core::make_byte_tokenizer(content, '\n');
+    var tok = goose_core::make_byte_tokenizer(content, '\n');
     loop {
-        let raw_line, ok_l = core::token_next(tok);
+        let raw_line, ok_l = goose_core::token_next(tok);
         if !ok_l { break; }
         let line = raw_line.trim_end_byte('\r');
         if line.len == 0 { continue; }
@@ -329,7 +331,7 @@ fn test_ocsp_requirement_and_pq_propagation() {
     tls::tls_endpoint_close(pq_cli);
     let sg_ext, has_sg = client_hello_find_ext(ch_buf[..ch_n], rfc::TLS_EXT_SUPPORTED_GROUPS);
     let pq_group_offered = has_sg && sg_ext.len >= 4 &&
-        core::read_be_u16(sg_ext, 2) == rfc::GROUP_X25519_MLKEM768;
+        goose_core::read_be_u16(sg_ext, 2) == rfc::GROUP_X25519_MLKEM768;
 
     // Verify non-empty malformed CRL handle propagates into PureGoose verifier and fails closed.
     var crl_cfg = cli_allow_cfg;
@@ -827,7 +829,7 @@ fn test_handshake_timeout_and_server_mtls() {
     };
     let t0 = core::monotonic_now().nanos;
     let slot_to, ok_to = tls::client_handshake(fd_to, cli_to_cfg);
-    let elapsed_ms = core::sub_sat_u64(core::monotonic_now().nanos, t0) / 1000000;
+    let elapsed_ms = goose_core::sub_sat_u64(core::monotonic_now().nanos, t0) / 1000000;
     net::tcp_close(fd_to);
     assert(thread_wait(tid_to));
     net::tcp_close(lst_to);

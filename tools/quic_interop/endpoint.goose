@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -66,7 +68,7 @@ fn append_hex_bytes<B>(src: const u8[:], out: B&) -> bool {
     var tmp: u8[..4] = [];
     for b in src {
         tmp.clear();
-        core::format_u64_hex_fixed(b, 2, tmp, false);
+        goose_core::format_u64_hex_fixed(b, 2, tmp, false);
         guard out.try_append(tmp[..]) else { return false; }
     }
     return true;
@@ -125,7 +127,7 @@ fn append_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -321,12 +323,12 @@ fn parse_and_verify_retry_packet(
     let hdr, ok_hdr = quic::parse_header(pkt);
     guard ok_hdr && hdr.header_type == quic::QuicHeaderType.Retry else { return false; }
     let hdr_len = hdr.header_len as i64;
-    guard pkt.len >= core::add_sat_i64(hdr_len, 17) else { return false; }
-    let body_end = core::sub_sat_i64(pkt.len, 16);
+    guard pkt.len >= goose_core::add_sat_i64(hdr_len, 17) else { return false; }
+    let body_end = goose_core::sub_sat_i64(pkt.len, 16);
     let calc_tag, ok_tag = compute_retry_integrity_tag(odcid, pkt[..body_end]);
     guard ok_tag else { return false; }
     var wire_tag: u8[16] = [0; 16];
-    for i in 16 { wire_tag[i] = pkt[core::add_sat_i64(body_end, i)]; }
+    for i in 16 { wire_tag[i] = pkt[goose_core::add_sat_i64(body_end, i)]; }
     guard core::ct_eq_tag16(calc_tag, wire_tag) else { return false; }
     return out_scid.try_set(hdr.scid[..]) && out_token.try_set(pkt[hdr_len..body_end]);
 }
@@ -383,7 +385,7 @@ fn send_crypto_stream_packets(
     var plain: u8[..1350] = [];
     var wire:  u8[..2048] = [];
     while off < crypto_tx.len {
-        let end = min(core::add_sat_i64(off, CRYPTO_CHUNK_BYTES), crypto_tx.len);
+        let end = min(goose_core::add_sat_i64(off, CRYPTO_CHUNK_BYTES), crypto_tx.len);
         plain.clear();
         wire.clear();
         guard quic::encode_crypto_frame(off as u64, crypto_tx[off..end], plain) else { return false; }
@@ -405,7 +407,7 @@ fn send_crypto_stream_packets(
                 return false;
             }
         }
-        pn = core::add_sat_u64(pn, 1);
+        pn = goose_core::add_sat_u64(pn, 1);
         guard net::send(udp_tr, wire[..]) > 0 else { return false; }
         off = end;
     }
@@ -435,7 +437,7 @@ fn send_1rtt_frame_pkt(
     guard hdr.dcid.try_set(dcid) else { return false; }
     var wire: u8[..2048] = [];
     guard quic::seal_packet(conn.tx_app_space, hdr, 2, padded[..], wire) else { return false; }
-    pn = core::add_sat_u64(pn, 1);
+    pn = goose_core::add_sat_u64(pn, 1);
     quic::record_sent(conn, quic::PnSpaceId.ApplicationData, sent_pn, wire.len as u64, ack_eliciting, 3000);
     return net::send(udp_tr, wire[..]) > 0;
 }
@@ -597,13 +599,13 @@ fn build_chacha_client_hello(
 //   buf = [0x08, 0x00, 0x00, 0x02, 0x00, 0x00], off = 0
 //   returns: (type = 0x08, body = [0x00, 0x00], next_off = 6, true)
 fn parse_hs_msg_at(buf: const u8[:], off: i64) -> u8, const u8[:], i64, bool {
-    guard off >= 0 && core::add_sat_i64(off, 4) <= buf.len else { return 0, buf[..0], off, false; }
+    guard off >= 0 && goose_core::add_sat_i64(off, 4) <= buf.len else { return 0, buf[..0], off, false; }
     let mtype = buf[off];
     let mlen = ((buf[off + 1] as i64) << 16)
         | ((buf[off + 2] as i64) << 8)
         | (buf[off + 3]);
-    let body_start = core::add_sat_i64(off, 4);
-    let end = core::add_sat_i64(body_start, mlen);
+    let body_start = goose_core::add_sat_i64(off, 4);
+    let end = goose_core::add_sat_i64(body_start, mlen);
     guard mlen >= 0 && end <= buf.len else { return 0, buf[..0], off, false; }
     return mtype, buf[body_start..end], end, true;
 }
@@ -616,12 +618,12 @@ fn parse_hs_msg_at(buf: const u8[:], off: i64) -> u8, const u8[:], i64, bool {
 fn extract_first_cert_der(cert_body: const u8[:]) -> const u8[:], bool {
     guard cert_body.len >= 9 else { return cert_body[..0], false; }
     let ctx_len = cert_body[0] as i64;
-    let list_off = core::add_sat_i64(1, ctx_len);
-    let len_off = core::add_sat_i64(list_off, 3);
-    let der_start = core::add_sat_i64(list_off, 6);
+    let list_off = goose_core::add_sat_i64(1, ctx_len);
+    let len_off = goose_core::add_sat_i64(list_off, 3);
+    let der_start = goose_core::add_sat_i64(list_off, 6);
     guard der_start <= cert_body.len else { return cert_body[..0], false; }
-    let cert_len = core::read_be_u24(cert_body, len_off) as i64;
-    let der_end = core::add_sat_i64(der_start, cert_len);
+    let cert_len = goose_core::read_be_u24(cert_body, len_off) as i64;
+    let der_end = goose_core::add_sat_i64(der_start, cert_len);
     guard cert_len > 0 && der_end <= cert_body.len else { return cert_body[..0], false; }
     return cert_body[der_start..der_end], true;
 }
@@ -656,9 +658,9 @@ fn verify_chacha_server_cert_and_sig(
     guard alert == tls::Alert.CloseNotify else { return false; }
 
     guard cv_body.len >= 4 else { return false; }
-    let scheme = core::read_be_u16(cv_body, 0);
-    let sig_len = core::read_be_u16(cv_body, 2) as i64;
-    guard core::add_sat_i64(4, sig_len) == cv_body.len else { return false; }
+    let scheme = goose_core::read_be_u16(cv_body, 0);
+    let sig_len = goose_core::read_be_u16(cv_body, 2) as i64;
+    guard goose_core::add_sat_i64(4, sig_len) == cv_body.len else { return false; }
     var signed_in: u8[..160] = [];
     guard build_tls13_cv_signed_input(cert_hash, signed_in) else { return false; }
     var pub_key = tls::span_slice(leaf_der, leaf.spki_pubkey);
@@ -779,9 +781,9 @@ fn verify_and_finish_chacha_hs(
 fn join_dir_file(dir: const u8[:], name: const u8[:], out: u8[..512]&) -> bool {
     out.clear();
     let clean = name.trim_start_byte('/');
-    guard dir.len > 0 && clean.len > 0 && !core::contains(clean, "..") else { return false; }
+    guard dir.len > 0 && clean.len > 0 && !goose_core::contains(clean, "..") else { return false; }
     guard out.try_append(dir) else { return false; }
-    if !core::ends_with(dir, "/") && !core::ends_with(dir, "\\") {
+    if !goose_core::ends_with(dir, "/") && !goose_core::ends_with(dir, "\\") {
         guard out.try_push('/') else { return false; }
     }
     return out.try_append(clean);
@@ -834,7 +836,7 @@ fn decode_h3_response_stream(wire: const u8[:], out_body: u8[>..]&) -> bool {
     let h_hdr, ok_h = http3::parse_frame_header(wire, 0);
     guard ok_h && h_hdr.frame_type == rfc::H3_FRAME_HEADERS else { return false; }
     let h_start = h_hdr.header_len as i64;
-    let h_end = core::add_sat_i64(h_start, h_hdr.payload_len as i64);
+    let h_end = goose_core::add_sat_i64(h_start, h_hdr.payload_len as i64);
     guard h_end <= wire.len else { return false; }
 
     let qtbl = http3::new_qpack_table(0, 0, 0);
@@ -845,8 +847,8 @@ fn decode_h3_response_stream(wire: const u8[:], out_body: u8[>..]&) -> bool {
 
     let d_hdr, ok_d = http3::parse_frame_header(wire, h_end as u64);
     guard ok_d && d_hdr.frame_type == rfc::H3_FRAME_DATA else { return false; }
-    let d_start = core::add_sat_i64(h_end, d_hdr.header_len as i64);
-    let d_end = core::add_sat_i64(d_start, d_hdr.payload_len as i64);
+    let d_start = goose_core::add_sat_i64(h_end, d_hdr.header_len as i64);
+    let d_end = goose_core::add_sat_i64(d_start, d_hdr.payload_len as i64);
     guard d_end <= wire.len else { return false; }
     out_body.append(wire[d_start..d_end]);
     return true;
@@ -986,7 +988,7 @@ fn server_stream_1rtt_payload(
             guard quic::initiate_connection_key_update(srv) else { return false; }
             rotated = true;
         }
-        let end = min(core::add_sat_i64(off, INTEROP_CHUNK_BYTES), payload.len);
+        let end = min(goose_core::add_sat_i64(off, INTEROP_CHUNK_BYTES), payload.len);
         let is_fin = end >= payload.len;
         guard send_1rtt_stream_pkt(udp_tr, srv, peer_cid, tx_pn, 0, off as u64, payload[off..end], is_fin) else {
             write_stderr("SRV_ERR: stream_tx_failed\n");

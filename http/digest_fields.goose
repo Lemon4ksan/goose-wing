@@ -17,6 +17,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .request;
 import .response;
@@ -284,7 +285,7 @@ fn update_streaming_digest(v: StreamingDigestVerifier&, chunk: const u8[:]) -> b
     if v.has_sha512 {
         core::sha512_update(v.sha512_ctx, chunk);
     }
-    v.bytes_fed = core::add_sat_u64(v.bytes_fed, chunk.len as u64);
+    v.bytes_fed = goose_core::add_sat_u64(v.bytes_fed, chunk.len as u64);
     return true;
 }
 
@@ -331,7 +332,7 @@ struct ArenaSink {
 }
 
 inline fn emit<B>(sink: ArenaSink, chunk: const u8[:], out: B&) -> bool {
-    guard core::add_sat_i64(out.len, chunk.len) <= sink.max_bytes else { return false; }
+    guard goose_core::add_sat_i64(out.len, chunk.len) <= sink.max_bytes else { return false; }
     return out.try_append(chunk);
 }
 
@@ -354,7 +355,7 @@ fn new_hashing_sink<Inner>(inner: Inner) -> HashingSink<Inner> {
 inline fn emit<Inner, B>(sink: HashingSink<Inner>&, chunk: const u8[:], out: B&) -> bool {
     guard sink.inner.emit(chunk, out) else { return false; }
     core::sha256_update(sink.sha256_ctx, chunk);
-    sink.total_len = core::add_sat_u64(sink.total_len, chunk.len as u64);
+    sink.total_len = goose_core::add_sat_u64(sink.total_len, chunk.len as u64);
     return true;
 }
 

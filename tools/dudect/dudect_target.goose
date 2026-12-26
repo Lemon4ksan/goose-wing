@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace tls_internal = wing_tls_internal;
@@ -77,7 +79,7 @@ export fn wing_dudect_chacha20_poly1305(
 ) -> u8 {
     var k: u8[32] = [0; 32];
     var n: u8[12] = [0; 12];
-    let need = core::add_sat_i64(pt.len, 16);
+    let need = goose_core::add_sat_i64(pt.len, 16);
     guard copy_32(key, k) && copy_12(iv, n) && out.len >= need else { return 0; }
     let tag, written, ok = core::chacha20_poly1305_seal(k, n, pt, "", out[..pt.len]);
     guard ok && written == pt.len else { return 0; }
@@ -295,7 +297,7 @@ export fn wing_dudect_aes128_gcm_seal_pure(
     var k: u8[16] = [0; 16];
     var n: u8[12] = [0; 12];
     defer core::secure_zeroize_16(k);
-    let need = core::add_sat_i64(pt.len, 16);
+    let need = goose_core::add_sat_i64(pt.len, 16);
     guard copy_16(key, k) && copy_12(iv, n) && out.len >= need else { return 0; }
     let tag, written, ok = core::aes_gcm_seal_pure(k[..], n, pt, aad, out[..pt.len]);
     guard ok && written == pt.len else { return 0; }

@@ -10,12 +10,14 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import .oss_fuzz;
 
 namespace core = wing_core;
 
 fn parse_u64_or_default(raw: const u8[:], fallback: u64) -> u64 {
-    let val, ok = core::parse_u64_dec(raw);
+    let val, ok = goose_core::parse_u64_dec(raw);
     return if ok { val } else { fallback };
 }
 
@@ -29,7 +31,7 @@ fn record_state_and_evolve(
     let slot = (sig & 0xFF) as i64;
     if seen[slot] == sig { return; }
     seen[slot] = sig;
-    new_states = core::add_sat_u64(new_states, 1);
+    new_states = goose_core::add_sat_u64(new_states, 1);
 
     var entry: u8[..1024] = [];
     let take = min(mut_buf.len, entry.cap);
@@ -73,12 +75,12 @@ fn run_seed_and_mutations(
 
     var i: u64 = 0;
     while i < iters_per_seed {
-        i = core::add_sat_u64(i, 1);
+        i = goose_core::add_sat_u64(i, 1);
         reset_mut_buf_for_trial(rng, orig_buf, evolved_pool, mut_buf);
         libfuzzer_mutate_inplace(rng, mut_buf);
         let sig = oss_fuzz_run_target_id(target_id, mut_buf[..]);
         record_state_and_evolve(sig, mut_buf, seen, evolved_pool, new_states);
-        execs = core::add_sat_u64(execs, 1);
+        execs = goose_core::add_sat_u64(execs, 1);
     }
     return execs;
 }
@@ -108,10 +110,10 @@ fn main() {
         var idx: i64 = 4;
         while idx < a.len {
             let path = a[idx];
-            idx = core::add_sat_i64(idx, 1);
+            idx = goose_core::add_sat_i64(idx, 1);
             raw_file.clear();
             if read_file(path, raw_file) {
-                total_seeds = core::add_sat_u64(total_seeds, 1);
+                total_seeds = goose_core::add_sat_u64(total_seeds, 1);
                 let take = min(raw_file.len, orig_buf.cap);
                 orig_buf.clear();
                 orig_buf.append(raw_file[..take]);
@@ -125,12 +127,12 @@ fn main() {
                     evolved_pool,
                     new_states,
                 );
-                total_execs = core::add_sat_u64(total_execs, ran);
+                total_execs = goose_core::add_sat_u64(total_execs, ran);
             }
         }
     } else {
         for i in 24 {
-            total_seeds = core::add_sat_u64(total_seeds, 1);
+            total_seeds = goose_core::add_sat_u64(total_seeds, 1);
             let _ = orig_buf.try_set(OSS_FUZZ_DICT[i]);
             let ran = run_seed_and_mutations(
                 target_id,
@@ -142,7 +144,7 @@ fn main() {
                 evolved_pool,
                 new_states,
             );
-            total_execs = core::add_sat_u64(total_execs, ran);
+            total_execs = goose_core::add_sat_u64(total_execs, ran);
         }
     }
 

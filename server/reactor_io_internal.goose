@@ -16,6 +16,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import slice_pool;
 import core;
 import rfc.http;
@@ -269,7 +270,7 @@ inline fn reactor_arm_slot_write(
     if !armed && is_accel {
         armed = net::epoll_add(accel.epfd, conn, net::EPOLL_WRITE, ep_udata);
         if armed {
-            accel.epfd_registered_count = core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
+            accel.epfd_registered_count = goose_core::add_sat_i64(accel.epfd_registered_count, 1) as i32;
         }
     }
     if armed {
@@ -297,7 +298,7 @@ inline fn reactor_disarm_slot_write(
     guard accel.epfd >= 0 else { return; }
     if slot < net::REACTOR_ACCEL_SLOTS && accel.slot_accel[slot] {
         if net::epoll_del(accel.epfd, conn) {
-            accel.epfd_registered_count = max(0, core::sub_sat_i64(accel.epfd_registered_count, 1)) as i32;
+            accel.epfd_registered_count = max(0, goose_core::sub_sat_i64(accel.epfd_registered_count, 1)) as i32;
         }
         table.meta[slot].tx_write_armed = false;
         return;
@@ -313,7 +314,7 @@ inline fn reactor_arm_tx_stall_deadline(table: server::SoAConnTable&, slot: i64)
     guard slot >= 0 && slot < table.tx_stall_deadlines_ms.len else { return; }
     if table.tx_stall_deadlines_ms[slot] == 0 {
         let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
-        table.tx_stall_deadlines_ms[slot] = core::add_sat_i64(now_ms, 30000);
+        table.tx_stall_deadlines_ms[slot] = goose_core::add_sat_i64(now_ms, 30000);
     }
 }
 
@@ -779,7 +780,7 @@ inline fn reactor_close_and_inc(
     total_served:  i64&,
 ) {
     reactor_cleanup_slot(wk, epfd, table, leftover_pool, slot, slot_pool, server.pipeline);
-    total_served = core::add_sat_i64(total_served, 1);
+    total_served = goose_core::add_sat_i64(total_served, 1);
 }
 
 inline fn reactor_request_slot_close(
@@ -805,7 +806,7 @@ inline fn reactor_request_slot_close(
             server.half_close_timeout_ms > 0 &&
             table.meta[slot].half_close_deadline_ms == 0 {
             let now_ms = (core::monotonic_now().as_nanos() / 1000000) as i64;
-            table.meta[slot].half_close_deadline_ms = core::add_sat_i64(now_ms, server.half_close_timeout_ms);
+            table.meta[slot].half_close_deadline_ms = goose_core::add_sat_i64(now_ms, server.half_close_timeout_ms);
         }
         return;
     }
@@ -870,7 +871,7 @@ inline fn is_partial_proxy_preface(raw: const u8[:], max_len: i64) -> bool {
     }
     if ver == net::ProxyProtocolVersion.V2 {
         if raw.len < 16 { return true; }
-        let v2_total = core::add_sat_i64(16, core::read_be_u16(raw, 14));
+        let v2_total = goose_core::add_sat_i64(16, goose_core::read_be_u16(raw, 14));
         return v2_total <= max_len && raw.len < v2_total;
     }
     return false;
@@ -1292,7 +1293,7 @@ fn reactor_try_upgrade_h2c_slot<Stage>(
     }
     if slot >= 0 && slot < table.meta.len { table.meta[slot].is_h2 = true; }
     if slot >= 0 && slot < table.meta.len { table.meta[slot].sent_100_continue = false; }
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     clear_slot_phase_deadline(table, slot);
     shift_chunk_prefix(wk.chunk, consumed);
     if wk.chunk.len > 0 && !reactor_handle_h2_ingress(
@@ -1420,7 +1421,7 @@ inline fn reactor_finish_h1_dispatch<Stage>(
     let cons = outcome.consumed;
     if cons >= 0 && cons < raw.len {
         let rem_raw = raw[cons..];
-        let rem_hdr_end = core::fast_find_crlfcrlf(rem_raw);
+        let rem_hdr_end = goose_core::fast_find_crlfcrlf(rem_raw);
         guard reactor_try_prebody_100_continue(
             wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, rem_raw, rem_hdr_end, total_served,
         ) else {
@@ -1606,7 +1607,7 @@ fn reactor_process_slot_plaintext<Stage>(
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
     }
-    let hdr_end = core::fast_find_crlfcrlf(raw);
+    let hdr_end = goose_core::fast_find_crlfcrlf(raw);
     let sent_100 = slot < table.meta.len && table.meta[slot].sent_100_continue;
     let slot_sni = server::soa_table_get_tls_sni(table, slot);
     let skip_proxy = !server.accept_proxy_protocol || (slot < table.peers.len && table.peers[slot].proxy_verified);
@@ -1668,7 +1669,7 @@ fn reactor_process_slot_plaintext<Stage>(
     }
     let active_raw = chunk.bytes[..active_len];
     if raw_off > 0 {
-        active_hdr_end = core::fast_find_crlfcrlf(active_raw);
+        active_hdr_end = goose_core::fast_find_crlfcrlf(active_raw);
     }
     if active_hdr_end >= 0 {
         let probe = server_internal::scan_h1_framing_probe(active_raw, active_hdr_end, server.max_header_bytes);
@@ -1679,7 +1680,7 @@ fn reactor_process_slot_plaintext<Stage>(
         } else { true };
         let ready = !probe.ok ||
             (probe.has_te && probe.has_cl) ||
-            (if probe.has_cl { active_raw.len >= core::add_sat_i64(probe_bs, probe.parsed_cl) }
+            (if probe.has_cl { active_raw.len >= goose_core::add_sat_i64(probe_bs, probe.parsed_cl) }
              else { te_ready });
         let h1_step = ReactorH1DispatchMeta {
             epfd:          epfd,
@@ -1757,10 +1758,10 @@ fn calc_tls_hs_chunk_end(hs_state: i32, prev_ct: i64, start_off: i64, total_n: i
     } else {
         32768
     };
-    let step_cap = min(core::sub_sat_i64(cap_lim, prev_ct), 16384);
+    let step_cap = min(goose_core::sub_sat_i64(cap_lim, prev_ct), 16384);
     guard step_cap > 0 else { return 0, false; }
-    let take = min(core::sub_sat_i64(total_n, start_off), step_cap);
-    let end_off = core::add_sat_i64(start_off, take);
+    let take = min(goose_core::sub_sat_i64(total_n, start_off), step_cap);
+    let end_off = goose_core::add_sat_i64(start_off, take);
     return end_off, take > 0 && end_off <= total_n;
 }
 
@@ -2024,7 +2025,7 @@ fn reactor_unseal_tls_slot_step<B>(
     var fed_ct = false;
     if cur_off < rx_raw.len {
         let ct_cur = table.meta[slot].tls_ct_len as i64;
-        let space = core::sub_sat_i64(net::REACTOR_TLS_CT_CAP, ct_cur);
+        let space = goose_core::sub_sat_i64(net::REACTOR_TLS_CT_CAP, ct_cur);
         if space > 0 {
             let take = min(rx_raw.len - cur_off, space);
             let end_off = cur_off + take;
@@ -2414,9 +2415,9 @@ inline fn reactor_alpn_allowed(
     if alpn[0] < 32 {
         return reactor_alpn_wire_has(alpn, neg_alpn);
     }
-    var tok = core::make_byte_tokenizer(alpn, ',');
+    var tok = goose_core::make_byte_tokenizer(alpn, ',');
     for _ in 32 {
-        let item, ok_t = core::token_next(tok);
+        let item, ok_t = goose_core::token_next(tok);
         guard ok_t else { break; }
         if item.trim_ascii_space() == neg_alpn { return true; }
     }
@@ -2457,9 +2458,9 @@ inline fn reactor_csv_to_alpn_wire(alpn_csv: const u8[:], out_wire: u8[..64]&) {
         }
         return;
     }
-    var tok = core::make_byte_tokenizer(alpn_csv, ',');
+    var tok = goose_core::make_byte_tokenizer(alpn_csv, ',');
     for _ in 16 {
-        let item, ok_t = core::token_next(tok);
+        let item, ok_t = goose_core::token_next(tok);
         guard ok_t else { break; }
         let trimmed = item.trim_ascii_space();
         guard trimmed.len > 0 && trimmed.len <= 255 else { continue; }
@@ -2805,7 +2806,7 @@ fn reactor_reassemble_client_hello(ct: const u8[:], out_ch: u8[..16384]&) -> i32
     for _ in ct.len {
         guard rem.len >= 5 else { break; }
         guard rem[0] == rfc::TLS_CONTENT_HANDSHAKE else { return -1; }
-        let rec_len = core::read_be_u16(rem, 3) as i64;
+        let rec_len = goose_core::read_be_u16(rem, 3) as i64;
         guard rec_len > 0 && rec_len <= 16384 else { return -1; }
         let next_off = 5 + rec_len;
         if next_off > rem.len { return 0; }
@@ -2813,7 +2814,7 @@ fn reactor_reassemble_client_hello(ct: const u8[:], out_ch: u8[..16384]&) -> i32
         rem = rem[next_off..];
         guard out_ch.len >= 4 else { continue; }
         guard out_ch[0] == 0x01 else { return -1; }
-        let msg_len = core::read_be_u24(out_ch[..], 1) as i64;
+        let msg_len = goose_core::read_be_u24(out_ch[..], 1) as i64;
         guard msg_len <= 16380 else { return -1; }
         if out_ch.len >= 4 + msg_len {
             out_ch.resize(4 + msg_len);
@@ -2828,12 +2829,12 @@ fn reactor_is_partial_proxy_prefix(ct: const u8[:]) -> bool {
     if ct.len == 0 { return true; }
     let v1_sig: const u8[:] = "PROXY ";
     if ct.len < 6 && ct.len <= v1_sig.len && ct[..] == v1_sig[..ct.len] { return true; }
-    if ct.len >= 6 && ct[..6] == v1_sig && ct.len < 108 && core::find_crlf(ct) < 0 { return true; }
+    if ct.len >= 6 && ct[..6] == v1_sig && ct.len < 108 && goose_core::find_crlf(ct) < 0 { return true; }
     let v2_sig: const u8[:] = "\r\n\r\n\x00\r\nQUIT\n";
     if ct.len < 12 && ct.len <= v2_sig.len && ct[..] == v2_sig[..ct.len] { return true; }
     if ct.len >= 12 && ct[..12] == v2_sig {
         if ct.len < 16 { return true; }
-        let v2_len = core::read_be_u16(ct, 14) as i64;
+        let v2_len = goose_core::read_be_u16(ct, 14) as i64;
         return 16 + v2_len > ct.len && 16 + v2_len <= 536;
     }
     return false;

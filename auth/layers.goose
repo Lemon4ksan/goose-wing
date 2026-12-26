@@ -16,6 +16,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 
@@ -33,7 +34,7 @@ fn on_request<Req, Res>(layer: BearerAuthLayer&, req: Req&, _res: Res&) -> core:
     guard layer.token.len > 0 else {
         return core::LayerVerdict.Continue;
     }
-    guard core::swar_find_ctl(layer.token[..]) == layer.token.len && !layer.token[..].contains_byte(0x7F) else {
+    guard goose_core::swar_find_ctl(layer.token[..]) == layer.token.len && !layer.token[..].contains_byte(0x7F) else {
         return core::LayerVerdict.Abort { err_code: rfc::STATUS_BAD_REQUEST };
     }
     guard req.header("Authorization").len == 0 else {

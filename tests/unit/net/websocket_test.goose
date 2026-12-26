@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -57,7 +59,7 @@ fn test_frameforge_r1_websocket(t: lit::T&) {
         var decomp_text: u8[..2048] = [];
         let ok_d = realtime::ws_inflate_message(comp, view.payload, decomp_text, 65536, true);
         sub.assert_true(ok_d, "Inflate succeeds on received compressed payload");
-        sub.assert_true(core::validate_utf8(decomp_text[..]), "Decompressed payload is valid UTF-8 per RFC 7692 Section 6.1: Compression");
+        sub.assert_true(goose_core::validate_utf8(decomp_text[..]), "Decompressed payload is valid UTF-8 per RFC 7692 Section 6.1: Compression");
         sub.assert_bytes_eq(decomp_text[..], original_text, "Decompressed payload matches original plaintext");
     };
 
@@ -967,19 +969,19 @@ fn test_ws_streaming_utf8_invariants(t: lit::T&) {
     t.run("WS-SEC-07: Overlong Encodings and UTF-16 Surrogates Rejected") { sub =>
         // Overlong 2-byte NUL: 0xC0 0x80
         let overlong_nul: u8[2] = [0xC0, 0x80];
-        sub.assert_false(core::validate_utf8(overlong_nul[..]), "overlong NUL 0xC0 0x80 must be rejected");
+        sub.assert_false(goose_core::validate_utf8(overlong_nul[..]), "overlong NUL 0xC0 0x80 must be rejected");
 
         // Overlong 3-byte: 0xE0 0x80 0xAF
         let overlong_3: u8[3] = [0xE0, 0x80, 0xAF];
-        sub.assert_false(core::validate_utf8(overlong_3[..]), "overlong 3-byte sequence must be rejected");
+        sub.assert_false(goose_core::validate_utf8(overlong_3[..]), "overlong 3-byte sequence must be rejected");
 
         // High surrogate half: 0xED 0xA0 0x80 (U+D800)
         let surrogate_hi: u8[3] = [0xED, 0xA0, 0x80];
-        sub.assert_false(core::validate_utf8(surrogate_hi[..]), "UTF-16 high surrogate must be rejected");
+        sub.assert_false(goose_core::validate_utf8(surrogate_hi[..]), "UTF-16 high surrogate must be rejected");
 
         // Low surrogate half: 0xED 0xBF 0xBF (U+DFFF)
         let surrogate_lo: u8[3] = [0xED, 0xBF, 0xBF];
-        sub.assert_false(core::validate_utf8(surrogate_lo[..]), "UTF-16 low surrogate must be rejected");
+        sub.assert_false(goose_core::validate_utf8(surrogate_lo[..]), "UTF-16 low surrogate must be rejected");
     };
 
     t.run("WS-SEC-08: Streaming UTF-8 across Split Multi-Byte Characters") { sub =>
@@ -987,17 +989,17 @@ fn test_ws_streaming_utf8_invariants(t: lit::T&) {
         // Chunk 1: "a" + [0xE2, 0x82] (incomplete 3-byte sequence, is_fin=false)
         let chunk1: u8[3] = ['a', 0xE2, 0x82];
         var dfa_state: u8 = 0;
-        let ok1 = core::validate_utf8_dfa_chunk(chunk1[..], dfa_state, false);
+        let ok1 = goose_core::validate_utf8_dfa_chunk(chunk1[..], dfa_state, false);
         sub.assert_true(ok1, "partial UTF-8 sequence accepted when is_fin=false");
 
         // When is_fin=true on incomplete sequence, validation must fail
         var fin_state: u8 = 0;
-        let ok1_final = core::validate_utf8_dfa_chunk(chunk1[..], fin_state, true);
+        let ok1_final = goose_core::validate_utf8_dfa_chunk(chunk1[..], fin_state, true);
         sub.assert_false(ok1_final, "partial UTF-8 sequence rejected when is_fin=true");
 
         // Chunk 2: [0xAC] + "b" (completes Euro sign: 0xE2 0x82 0xAC + 'b')
         let chunk2: u8[2] = [0xAC, 'b'];
-        let ok_full = core::validate_utf8_dfa_chunk(chunk2[..], dfa_state, true);
+        let ok_full = goose_core::validate_utf8_dfa_chunk(chunk2[..], dfa_state, true);
         sub.assert_true(ok_full, "assembled message is fully valid UTF-8");
     };
 }
@@ -1635,7 +1637,7 @@ fn test_server_sent_events(t: lit::T&) {
         var sub_empty_path = realtime::new_sse_subscription("https://example.com");
         var hdr_out: u8[..256] = [];
         realtime::sse_build_request_headers(sub_empty_path, "example.com", "", hdr_out);
-        sub.assert_true(core::starts_with(hdr_out[..], "GET / HTTP/1.1\r\n"), "Empty SSE path defaults to '/'");
+        sub.assert_true(goose_core::starts_with(hdr_out[..], "GET / HTTP/1.1\r\n"), "Empty SSE path defaults to '/'");
     };
 }
 
@@ -1709,7 +1711,7 @@ fn test_ws_handshake_empty_path_defaults_to_slash(t: lit::T&) {
         let has_double_space = find(wire_out[..], "GET  HTTP/1.1") >= 0;
         sub.assert_false(has_double_space, "Must NOT format malformed 'GET  HTTP/1.1' with double space");
 
-        let starts_with_get_slash = core::starts_with(wire_out[..], "GET / HTTP/1.1\r\n");
+        let starts_with_get_slash = goose_core::starts_with(wire_out[..], "GET / HTTP/1.1\r\n");
         sub.assert_true(starts_with_get_slash, "Empty path MUST serialize as 'GET / HTTP/1.1\r\n' (Go #76635 / RFC 6455 §4.1)");
     };
 }
@@ -1946,8 +1948,8 @@ fn test_sse_w3c_spec_invariants(t: lit::T&) {
         var out: u8[>..] = [];
         realtime::sse_format_event(out, "custom\r\ndata: injected", "hello", "id1\r\nevil: true");
 
-        sub.assert_false(core::contains(out[..], "\r"), "CRLF injection in event_type/id must not produce raw CR");
-        sub.assert_false(core::contains(out[..], "data: injected"), "Injected data line in event_type must not appear");
+        sub.assert_false(goose_core::contains(out[..], "\r"), "CRLF injection in event_type/id must not produce raw CR");
+        sub.assert_false(goose_core::contains(out[..], "data: injected"), "Injected data line in event_type must not appear");
     };
 }
 
@@ -1972,7 +1974,7 @@ fn test_websocket_close_and_subprotocol(t: lit::T&) {
         let code, reason_slice, ok_parse = realtime::parse_close_payload(out[..]);
         sub.assert_true(ok_parse, "Parse close payload succeeds");
         sub.assert_eq(code, rfc::WS_STATUS_NORMAL, "Code matches 1000");
-        sub.assert_true(core::validate_utf8(reason_slice), "Truncated reason must be strictly valid UTF-8");
+        sub.assert_true(goose_core::validate_utf8(reason_slice), "Truncated reason must be strictly valid UTF-8");
         sub.assert_eq(reason_slice.len, 122, "Euro symbol split across 123B was peeled back cleanly");
     };
 
@@ -1993,7 +1995,7 @@ fn test_websocket_close_and_subprotocol(t: lit::T&) {
         sub.assert_eq(out.len, 2 + 123, "Status code (2B) + 123B reason");
         let _, reason_slice, ok_parse = realtime::parse_close_payload(out[..]);
         sub.assert_true(ok_parse, "Parse succeeds");
-        sub.assert_true(core::validate_utf8(reason_slice), "Valid UTF-8");
+        sub.assert_true(goose_core::validate_utf8(reason_slice), "Valid UTF-8");
         sub.assert_eq(reason_slice[120], 0xE2, "Euro byte 0");
         sub.assert_eq(reason_slice[121], 0x82, "Euro byte 1");
         sub.assert_eq(reason_slice[122], 0xAC, "Euro byte 2");

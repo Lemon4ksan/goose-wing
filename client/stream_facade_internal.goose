@@ -15,6 +15,8 @@
 namespace wing_client_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import rfc.dns;
@@ -66,7 +68,7 @@ fn set_chunk_decode_error(dec: client::ChunkedStreamDecoder&, err: http::Chunked
 }
 
 fn step_chunk_size_line(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
-    dec.bytes_consumed_total = core::add_sat_u64(dec.bytes_consumed_total, 1);
+    dec.bytes_consumed_total = goose_core::add_sat_u64(dec.bytes_consumed_total, 1);
     if b == '\n' {
         guard dec.line_buf.len > 0 else {
             return set_chunk_decode_error(dec, http::ChunkedDecodeError.BareLfInChunkSize);
@@ -98,7 +100,7 @@ fn step_chunk_size_line(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
 }
 
 fn step_chunk_data_crlf(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
-    dec.bytes_consumed_total = core::add_sat_u64(dec.bytes_consumed_total, 1);
+    dec.bytes_consumed_total = goose_core::add_sat_u64(dec.bytes_consumed_total, 1);
     if dec.crlf_step == 0 {
         if b == '\r' {
             dec.crlf_step = 1;
@@ -135,8 +137,8 @@ fn process_trailer_line(dec: client::ChunkedStreamDecoder&) -> bool {
         return true;
     }
 
-    let next_count_i64 = core::add_sat_i64(dec.trailer_count, 1);
-    let next_bytes = core::add_sat_i64(dec.total_trailer_bytes, tr_line.len);
+    let next_count_i64 = goose_core::add_sat_i64(dec.trailer_count, 1);
+    let next_bytes = goose_core::add_sat_i64(dec.total_trailer_bytes, tr_line.len);
     let hname, hval_raw, has_col = tr_line.split_once_byte(':');
     guard next_count_i64 <= 16 && next_bytes <= 4096 && has_col && hname.len > 0 else {
         return set_chunk_decode_error(dec, http::ChunkedDecodeError.DisallowedTrailer);
@@ -158,7 +160,7 @@ fn process_trailer_line(dec: client::ChunkedStreamDecoder&) -> bool {
 }
 
 fn step_chunk_trailer(dec: client::ChunkedStreamDecoder&, b: u8) -> bool {
-    dec.bytes_consumed_total = core::add_sat_u64(dec.bytes_consumed_total, 1);
+    dec.bytes_consumed_total = goose_core::add_sat_u64(dec.bytes_consumed_total, 1);
     if b == '\n' {
         return process_trailer_line(dec);
     }
@@ -190,15 +192,15 @@ fn read_chunk_chunked<B>(
         out,
         limit,
     );
-    reader.cursor = core::add_sat_i64(cur, consumed);
+    reader.cursor = goose_core::add_sat_i64(cur, consumed);
     guard ok_dec else {
         reader.finished = true;
         return client::StreamReadStatus.Error, false;
     }
 
-    let emitted_i64 = max(core::sub_sat_i64(out.len, prev_len), 0);
+    let emitted_i64 = max(goose_core::sub_sat_i64(out.len, prev_len), 0);
     let emitted = emitted_i64 as u64;
-    reader.bytes_read = core::add_sat_u64(reader.bytes_read, emitted);
+    reader.bytes_read = goose_core::add_sat_u64(reader.bytes_read, emitted);
 
     let is_eof = client::is_complete(reader.chunk_decoder);
     if is_eof {
@@ -235,7 +237,7 @@ fn read_chunk_identity<B>(
         return client::StreamReadStatus.Error, false;
     }
     reader.cursor = cur + take;
-    reader.bytes_read = core::add_sat_u64(reader.bytes_read, take as u64);
+    reader.bytes_read = goose_core::add_sat_u64(reader.bytes_read, take as u64);
 
     let is_eof = reader.cursor >= reader.raw_data.len;
     if is_eof {
@@ -437,7 +439,7 @@ fn execute_doh_mock_request(
     for &route in session.mock_routes {
         let method_ok = route.method.len == 0 || route.method[..].eq_ascii_fold(req.method[..]);
         let url_ok = route.pattern_url[..] == req.url[..] ||
-            core::starts_with(req.url[..], route.pattern_url[..]);
+            goose_core::starts_with(req.url[..], route.pattern_url[..]);
         guard method_ok && url_ok else { continue; }
         for &rip in route.resolved_ips {
             guard !is_ssrf_blocked_ip(session.ssrf_guard, rip[..]) else { return resp, false; }
@@ -458,7 +460,7 @@ fn execute_doh_live_request(
     req:        const http::Request&,
 ) -> http::Response, bool {
     var resp = http::Response { .. };
-    let target_url, _ = core::parse_url(req.url[..]);
+    let target_url, _ = url::parse(req.url[..]);
     guard target_url.valid && target_url.is_secure_scheme() else { return resp, false; }
 
     let host_str = target_url.hostname();
@@ -603,7 +605,7 @@ fn discover_ech_config_readonly(
 ) -> u8[..512], bool {
     var ech: u8[..512] = [];
     guard session.enable_doh && session.auto_ech_discovery else { return ech, false; }
-    let _, is_ip = core::parse_ip_addr(domain);
+    let _, is_ip = url::parse_ip_addr(domain);
     guard !is_ip else { return ech, false; }
 
     // RFC 8484 Section 4.1: DoH clients SHOULD set DNS ID to 0 for maximum HTTP cacheability.
@@ -673,11 +675,11 @@ inline fn is_secure_dict_origin(origin: const u8[:]) -> bool {
     if is_http {
         return is_localhost_dict_authority(rest_http);
     }
-    if core::contains(origin, "://") {
+    if goose_core::contains(origin, "://") {
         return false;
     }
     guard origin[0] != ':' else { return false; }
-    if core::ends_with(origin, ":80") {
+    if goose_core::ends_with(origin, ":80") {
         return is_localhost_dict_authority(origin);
     }
     return true;
@@ -696,7 +698,7 @@ inline fn is_dict_entry_usable_for_session(
         return true;
     }
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
-    return now_sec >= entry.inserted_at_sec && core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec;
+    return now_sec >= entry.inserted_at_sec && goose_core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec;
 }
 
 // Verifies the RFC 9842 `dcz` or `dcb` magic header and dictionary hash, then decompresses `raw_body` into `out`.

@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.message_internal;
 
@@ -228,7 +229,7 @@ fn decode_rfc5987_ext_value<B>(raw: const u8[:], out: B&) -> bool {
             guard decoded.try_push(b) else { return false; }
         }
     }
-    guard core::validate_utf8(decoded[..]) && out.try_append(decoded[..]) else { return false; }
+    guard goose_core::validate_utf8(decoded[..]) && out.try_append(decoded[..]) else { return false; }
     committed = true;
     return true;
 }

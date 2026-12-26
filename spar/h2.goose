@@ -28,9 +28,7 @@
 namespace wing_spar;
 
 import std;
-import core.math.arithmetic;
-import core.math.bits;
-import core.bytes.search;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.io.cursor;
 import core.time.airbrake;
 import .quill;
@@ -171,8 +169,8 @@ checkfree fn parse_h2_frame_header(src: const u8[:], idx: i64&) -> H2FrameHeader
     }
     let b = src[start..start + H2_FRAME_HEADER_LEN];
     guard b.len == H2_FRAME_HEADER_LEN else { return H2FrameHeader { .. }, false; }
-    let len = core::read_be_u24(b, 0);
-    let sid = core::read_be_u32(b, 5) & H2_MAX_STREAM_ID;
+    let len = goose_core::read_be_u24(b, 0);
+    let sid = goose_core::read_be_u32(b, 5) & H2_MAX_STREAM_ID;
     idx = start + H2_FRAME_HEADER_LEN;
     return H2FrameHeader { len: len, ftype: b[3], flags: b[4], stream_id: sid }, true;
 }
@@ -194,7 +192,7 @@ checkfree fn h2_write_frame_hdr(
     b[2] = (len & 0xFF) as! u8;
     b[3] = ftype;
     b[4] = flags;
-    core::write_be_u32_at(b, 5, sid & H2_MAX_STREAM_ID);
+    goose_core::write_be_u32_at(b, 5, sid & H2_MAX_STREAM_ID);
     return true;
 }
 
@@ -202,14 +200,14 @@ checkfree fn h2_write_u32_frame(out: u8[:], off: i64, ftype: u8, sid: u32, val: 
     let total = H2_FRAME_HEADER_LEN + 4;
     guard off >= 0 && off <= out.len - total else { return 0, false; }
     guard h2_write_frame_hdr(out, off, 4, ftype, H2_FLAG_NONE, sid) else { return 0, false; }
-    core::write_be_u32_at(out, off + H2_FRAME_HEADER_LEN, val);
+    goose_core::write_be_u32_at(out, off + H2_FRAME_HEADER_LEN, val);
     return off + total, true;
 }
 
 checkfree fn h2_write_setting(out: u8[:], off: i64, id: u16, val: u32) -> bool {
     guard off >= 0 && off <= out.len - 6 else { return false; }
-    core::write_be_u16_at(out, off, id);
-    core::write_be_u32_at(out, off + 2, val);
+    goose_core::write_be_u16_at(out, off, id);
+    goose_core::write_be_u32_at(out, off + 2, val);
     return true;
 }
 
@@ -245,8 +243,8 @@ fn h2_send_goaway(s: H2Conn&, last_sid: u32, code: u32, out: u8[:]) -> Effect {
     guard out.len >= total && h2_write_frame_hdr(out, 0, 8, H2_FRAME_GOAWAY, H2_FLAG_NONE, 0) else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
-    core::write_be_u32_at(out, H2_FRAME_HEADER_LEN, last_sid & H2_MAX_STREAM_ID);
-    core::write_be_u32_at(out, H2_FRAME_HEADER_LEN + 4, code);
+    goose_core::write_be_u32_at(out, H2_FRAME_HEADER_LEN, last_sid & H2_MAX_STREAM_ID);
+    goose_core::write_be_u32_at(out, H2_FRAME_HEADER_LEN + 4, code);
     return Effect.Send { data: out[..total] };
 }
 
@@ -370,7 +368,7 @@ fn h2_handle_preface(
 }
 
 fn h2_apply_init_window(s: H2Conn&, new_win: i64) -> ProtoError {
-    let delta = core::sub_sat_i64(new_win, s.peer_init_win);
+    let delta = goose_core::sub_sat_i64(new_win, s.peer_init_win);
     for i in MAX_H2_STREAMS {
         let st = s.streams[i].state;
         guard st == H2StreamState.Open || st == H2StreamState.HalfClosedRemote else { continue; }
@@ -382,7 +380,7 @@ fn h2_apply_init_window(s: H2Conn&, new_win: i64) -> ProtoError {
     for i in MAX_H2_STREAMS {
         let st = s.streams[i].state;
         guard st == H2StreamState.Open || st == H2StreamState.HalfClosedRemote else { continue; }
-        s.streams[i].send_win = core::add_sat_i64(s.streams[i].send_win, delta);
+        s.streams[i].send_win = goose_core::add_sat_i64(s.streams[i].send_win, delta);
     }
     return ProtoError.None;
 }
@@ -548,7 +546,7 @@ fn h2_strip_headers_prefix(f: H2FrameHeader, payload: const u8[:]) -> const u8[:
     }
     if (f.flags & H2_FLAG_PRIORITY) != 0 {
         guard end - off >= 5 else { return "", false; }
-        let dep = core::read_be_u32(payload, off) & H2_MAX_STREAM_ID;
+        let dep = goose_core::read_be_u32(payload, off) & H2_MAX_STREAM_ID;
         guard dep != f.stream_id else { return "", false; }
         off += 5;
     }
@@ -662,14 +660,14 @@ fn h2_handle_continuation(
 }
 
 fn h2_refund_conn_window(s: H2Conn&, out: u8[:]) -> Effect {
-    let inc = min(s.conn_recv_consumed, core::sub_sat_i64(H2_MAX_WINDOW, s.conn_recv_win));
+    let inc = min(s.conn_recv_consumed, goose_core::sub_sat_i64(H2_MAX_WINDOW, s.conn_recv_win));
     guard inc > 0 else { return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN }; }
     let n, ok = h2_write_u32_frame(out, 0, H2_FRAME_WINDOW_UPDATE, 0, inc as u32);
     guard ok && n >= 0 && n <= out.len else {
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
-    s.conn_recv_consumed = core::sub_sat_i64(s.conn_recv_consumed, inc);
-    s.conn_recv_win = core::add_sat_i64(s.conn_recv_win, inc);
+    s.conn_recv_consumed = goose_core::sub_sat_i64(s.conn_recv_consumed, inc);
+    s.conn_recv_win = goose_core::add_sat_i64(s.conn_recv_win, inc);
     return Effect.Send { data: out[..n] };
 }
 
@@ -688,8 +686,8 @@ fn h2_handle_data(
     guard frame_len <= s.conn_recv_win else {
         return h2_fail_conn(s, ProtoError.FlowControl, H2_ERR_FLOW_CONTROL_ERROR, out);
     }
-    s.conn_recv_win = core::sub_sat_i64(s.conn_recv_win, frame_len);
-    s.conn_recv_consumed = core::add_sat_i64(s.conn_recv_consumed, frame_len);
+    s.conn_recv_win = goose_core::sub_sat_i64(s.conn_recv_win, frame_len);
+    s.conn_recv_consumed = goose_core::add_sat_i64(s.conn_recv_consumed, frame_len);
     var app = payload;
     if (f.flags & H2_FLAG_PADDED) != 0 {
         guard payload.len > 0 && payload[0] < payload.len else {
@@ -729,13 +727,13 @@ fn h2_handle_data(
     guard frame_len <= st.recv_win else {
         return h2_reject_stream(s, f.stream_id, H2_ERR_FLOW_CONTROL_ERROR, out, now_ns);
     }
-    st.recv_win = core::sub_sat_i64(st.recv_win, frame_len);
-    st.recv_consumed = core::add_sat_i64(st.recv_consumed, frame_len);
+    st.recv_win = goose_core::sub_sat_i64(st.recv_win, frame_len);
+    st.recv_consumed = goose_core::add_sat_i64(st.recv_consumed, frame_len);
     if st.cl_rem >= 0 {
         guard app.len <= st.cl_rem else {
             return h2_reject_stream(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out, now_ns);
         }
-        st.cl_rem = core::sub_sat_i64(st.cl_rem, app.len);
+        st.cl_rem = goose_core::sub_sat_i64(st.cl_rem, app.len);
         if end_s && st.cl_rem != 0 {
             return h2_reject_stream(s, f.stream_id, H2_ERR_PROTOCOL_ERROR, out, now_ns);
         }
@@ -772,7 +770,7 @@ fn h2_handle_rst(
     }
     s.streams[idx].state = H2StreamState.Closed;
     s.streams[idx].flags = 0;
-    let code = core::read_be_u32(payload, 0);
+    let code = goose_core::read_be_u32(payload, 0);
     return Effect.Deliver { ev: HttpEvent.StreamReset { stream_id: f.stream_id, code: code } };
 }
 
@@ -786,7 +784,7 @@ fn h2_handle_window_update(
     guard payload.len == 4 else {
         return h2_fail_conn(s, ProtoError.FrameSize, H2_ERR_FRAME_SIZE_ERROR, out);
     }
-    let inc = (core::read_be_u32(payload, 0) & H2_MAX_STREAM_ID) as i64;
+    let inc = (goose_core::read_be_u32(payload, 0) & H2_MAX_STREAM_ID) as i64;
     if f.stream_id == 0 {
         guard inc > 0 else {
             return h2_fail_conn(s, ProtoError.ProtocolError, H2_ERR_PROTOCOL_ERROR, out);
@@ -794,7 +792,7 @@ fn h2_handle_window_update(
         guard s.conn_send_win <= H2_MAX_WINDOW - inc else {
             return h2_fail_conn(s, ProtoError.FlowControl, H2_ERR_FLOW_CONTROL_ERROR, out);
         }
-        s.conn_send_win = core::add_sat_i64(s.conn_send_win, inc);
+        s.conn_send_win = goose_core::add_sat_i64(s.conn_send_win, inc);
         return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };
     }
     guard !h2_is_idle_stream(s, f.stream_id) else {
@@ -810,7 +808,7 @@ fn h2_handle_window_update(
     if s.streams[idx].send_win > 0 && inc > H2_MAX_WINDOW - s.streams[idx].send_win {
         return h2_reject_stream(s, f.stream_id, H2_ERR_FLOW_CONTROL_ERROR, out, now_ns);
     }
-    s.streams[idx].send_win = core::add_sat_i64(s.streams[idx].send_win, inc);
+    s.streams[idx].send_win = goose_core::add_sat_i64(s.streams[idx].send_win, inc);
     return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN };
 }
 
@@ -872,8 +870,8 @@ fn h2_handle_goaway(s: H2Conn&, f: H2FrameHeader, payload: const u8[:], out: u8[
     s.preface = H2PrefaceState.GoAwaySent;
     return Effect.Deliver {
         ev: HttpEvent.GoAway {
-            last_stream_id: core::read_be_u32(payload, 0) & H2_MAX_STREAM_ID,
-            code:           core::read_be_u32(payload, 4),
+            last_stream_id: goose_core::read_be_u32(payload, 0) & H2_MAX_STREAM_ID,
+            code:           goose_core::read_be_u32(payload, 4),
         },
     };
 }
@@ -1017,7 +1015,7 @@ fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: 
     if !is_trailer && s.role == Role.Client {
         let m_idx = quill_find_id(view, KnownId.Method);
         is_head_req = m_idx >= 0 && m_idx < view.entries.len &&
-            core::equal_short(quill_val(view, view.entries[m_idx]), "HEAD");
+            goose_core::equal_short(quill_val(view, view.entries[m_idx]), "HEAD");
     }
     var enc_buf: u8[16384] = [0; 16384];
     let enc_len, enc_err = hpack_encode_block(s.hpack_enc, view, s.role, enc_buf[..]);
@@ -1078,8 +1076,8 @@ fn h2_send_data(
         return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
     }
     if take > 0 { out[H2_FRAME_HEADER_LEN..total].copy_from(data[..take]); }
-    s.conn_send_win = core::sub_sat_i64(s.conn_send_win, take);
-    st.send_win = core::sub_sat_i64(st.send_win, take);
+    s.conn_send_win = goose_core::sub_sat_i64(s.conn_send_win, take);
+    st.send_win = goose_core::sub_sat_i64(st.send_win, take);
     if send_end { h2_mark_end(st, true); }
     consumed = take;
     return Effect.Send { data: out[..total] };
@@ -1112,14 +1110,14 @@ fn h2_flush_pending(s: H2Conn&, out: u8[:]) -> Effect {
         let st .= s.streams[i];
         let open_r = st.state == H2StreamState.Open || st.state == H2StreamState.HalfClosedLocal;
         guard open_r && st.recv_consumed >= H2_WINDOW_UPDATE_THRESH else { continue; }
-        let inc = min(st.recv_consumed, core::sub_sat_i64(H2_MAX_WINDOW, st.recv_win));
+        let inc = min(st.recv_consumed, goose_core::sub_sat_i64(H2_MAX_WINDOW, st.recv_win));
         guard inc > 0 else { continue; }
         let n, ok = h2_write_u32_frame(out, 0, H2_FRAME_WINDOW_UPDATE, st.id, inc as u32);
         guard ok && n >= 0 && n <= out.len else {
             return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
         }
-        st.recv_consumed = core::sub_sat_i64(st.recv_consumed, inc);
-        st.recv_win = core::add_sat_i64(st.recv_win, inc);
+        st.recv_consumed = goose_core::sub_sat_i64(st.recv_consumed, inc);
+        st.recv_win = goose_core::add_sat_i64(st.recv_win, inc);
         return Effect.Send { data: out[..n] };
     }
     let need = if s.role == Role.Server && s.preface == H2PrefaceState.NeedClientPreface {

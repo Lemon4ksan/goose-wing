@@ -18,6 +18,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import slice_pool;
 import core;
 import .router;
@@ -511,7 +512,7 @@ inline fn h3_step_udp_timer_and_tx(
     last_timer_ns: u64&,
     served:        i64&,
 ) {
-    let timer_due = !got_any || last_timer_ns == 0 || core::sub_sat_u64(now_ns, last_timer_ns) >= 10000000;
+    let timer_due = !got_any || last_timer_ns == 0 || goose_core::sub_sat_u64(now_ns, last_timer_ns) >= 10000000;
     guard timer_due else { return; }
     last_timer_ns = now_ns;
     quic::quic_server_on_timeout(qep, now_ns);
@@ -653,7 +654,7 @@ fn handle_h3_quic_datagram_peer<B>(
     out_wire.clear();
 
     if datagram.len >= 5 && (datagram[0] & 0x80) != 0 {
-        let ver = core::read_be_u32(datagram, 1);
+        let ver = goose_core::read_be_u32(datagram, 1);
         if ver == rfc::QUIC_VERSION_NEGOTIATION {
             return false;
         }

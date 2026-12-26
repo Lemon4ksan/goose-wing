@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -803,7 +805,7 @@ fn test_h2_edge_security_and_aba() {
         let gh, gp, ok_g = wire::next_frame(gr);
         assert(ok_g);
         if gh.frame_type == rfc::H2_FRAME_GOAWAY && gp.len >= 8 {
-            let err_c = core::read_be_u32(gp, 4);
+            let err_c = goose_core::read_be_u32(gp, 4);
             if err_c == rfc::H2_ERR_ENHANCE_YOUR_CALM {
                 saw_goaway_calm = true;
             }
@@ -919,8 +921,8 @@ fn test_h2_edge_round1_regressions() {
     var r_init = wire::new_wire_h2_frame_reader(out1[..]);
     let init_h, init_p, ok_init = wire::next_frame(r_init);
     assert(ok_init && init_h.frame_type == rfc::H2_FRAME_SETTINGS && init_p.len == 24);
-    assert(core::read_be_u16(init_p, 18) == rfc::H2_SETTING_MAX_HEADER_LIST_SIZE);
-    assert(core::read_be_u32(init_p, 20) == 65535);
+    assert(goose_core::read_be_u16(init_p, 18) == rfc::H2_SETTING_MAX_HEADER_LIST_SIZE);
+    assert(goose_core::read_be_u32(init_p, 20) == 65535);
 
     var w1: u8[>..] = [];
     w1.append(rfc::H2_CLIENT_PREFACE[..]);
@@ -949,7 +951,7 @@ fn test_h2_edge_round1_regressions() {
             let dh, dp, ok_dh = wire::next_frame(rd);
             assert(ok_dh);
             if dh.frame_type == rfc::H2_FRAME_RST_STREAM && dp.len == 4 {
-                if core::read_be_u32(dp, 0) == rfc::H2_ERR_STREAM_CLOSED {
+                if goose_core::read_be_u32(dp, 0) == rfc::H2_ERR_STREAM_CLOSED {
                     saw_rst_sc = true;
                 }
             } else if dh.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && dh.stream_id == 0 {
@@ -1520,7 +1522,7 @@ fn test_h2_edge_stream_scoped_headers_error() {
         guard ok_f else { break; }
         if fh.frame_type == rfc::H2_FRAME_GOAWAY { saw_goaway = true; }
         if fh.frame_type == rfc::H2_FRAME_RST_STREAM && fh.stream_id == 1 {
-            assert(fp.len == 4 && core::read_be_u32(fp, 0) == rfc::H2_ERR_STREAM_CLOSED);
+            assert(fp.len == 4 && goose_core::read_be_u32(fp, 0) == rfc::H2_ERR_STREAM_CLOSED);
             saw_rst = true;
         }
     }

@@ -14,8 +14,7 @@
 namespace wing_core;
 
 import std;
-import core.math.bits;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.ufcs;
 import core.compress.deflate;
 import core.compress.brotli_dict;
@@ -188,7 +187,7 @@ inline fn brotli_fill_bits(r: BrotliBitReader&) {
     let n = r.src.len;
     guard pos >= 0 else { return; }
     while r.bit_count <= 32 && pos + 4 <= n {
-        r.bit_buf |= (read_le_u32(r.src, pos) as u64) << r.bit_count;
+        r.bit_buf |= (goose_core::read_le_u32(r.src, pos) as u64) << r.bit_count;
         pos += 4;
         r.bit_count += 32;
     }
@@ -210,7 +209,7 @@ inline fn brotli_read_bits(r: BrotliBitReader&, n: u32) -> u32 {
     let mask = if n >= 32 { 0xFFFFFFFF as u64 } else { ((1 as u64) << n) - 1 };
     let val = (r.bit_buf & mask) as u32;
     r.bit_buf >>= n;
-    r.bit_count = sub_sat_u32(r.bit_count, n);
+    r.bit_count = goose_core::sub_sat_u32(r.bit_count, n);
     return val;
 }
 
@@ -230,7 +229,7 @@ inline fn brotli_drop_bits(r: BrotliBitReader&, n: u32) {
         }
     }
     r.bit_buf >>= n;
-    r.bit_count = sub_sat_u32(r.bit_count, n);
+    r.bit_count = goose_core::sub_sat_u32(r.bit_count, n);
 }
 
 struct BrotliBitWriter {
@@ -945,7 +944,7 @@ fn decode_brotli_distance(
         let ridx = (BROTLI_DIST_RING_IDX[dcode as i64] as i64) & 3;
         let base = dist_ring[ridx];
         let delta = BROTLI_DIST_RING_DELTA[dcode as i64];
-        let dist = if delta < 0 { sub_sat_u32(base, (-delta) as u32) } else { base + (delta as u32) };
+        let dist = if delta < 0 { goose_core::sub_sat_u32(base, (-delta) as u32) } else { base + (delta as u32) };
         if dist == 0 { return 0; }
         if dcode > 0 { push_brotli_dist_ring(dist_ring, dist); }
         return dist;
@@ -993,7 +992,7 @@ fn encode_brotli_len_code(
         let code: u32 = code_64[len as i64];
         let ci = (code as i64) & 31;
         guard ci < base.len && ci < extra.len else { return 0, 0, 0; }
-        return code, extra[ci], sub_sat_u32(len, base[ci]);
+        return code, extra[ci], goose_core::sub_sat_u32(len, base[ci]);
     }
     for i in hi_steps {
         let idx = 23 - i;
@@ -1413,10 +1412,10 @@ var G_BROTLI_DICT_IDX: BrotliDictIndex = BrotliDictIndex {};
 
 inline fn lower4_le(buf: const u8[:], pos: i64) -> u32 {
     guard pos >= 0 && pos <= buf.len - 4 else { return 0; }
-    let b0 = to_lower_ascii_byte(buf[pos]) as u32;
-    let b1 = to_lower_ascii_byte(buf[pos + 1]) as u32;
-    let b2 = to_lower_ascii_byte(buf[pos + 2]) as u32;
-    let b3 = to_lower_ascii_byte(buf[pos + 3]) as u32;
+    let b0 = goose_core::ascii_to_lower(buf[pos]) as u32;
+    let b1 = goose_core::ascii_to_lower(buf[pos + 1]) as u32;
+    let b2 = goose_core::ascii_to_lower(buf[pos + 2]) as u32;
+    let b3 = goose_core::ascii_to_lower(buf[pos + 3]) as u32;
     return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
 }
 
@@ -1468,7 +1467,7 @@ fn match_dict_suffix_list(
         let tr = BROTLI_TRANSFORMS[tidx];
         let sfx = tr.suffix;
         let total = base_len + sfx.len;
-        if after + sfx.len <= limit && total > best_len && starts_with(src[after..limit], sfx) {
+        if after + sfx.len <= limit && total > best_len && goose_core::starts_with(src[after..limit], sfx) {
             best_len = total;
             best_tid = tid;
         }
@@ -1489,15 +1488,15 @@ fn eval_dict_candidate_at(
     guard wl >= 1 && wpos >= 0 && wpos <= wend && wend <= limit && limit <= src.len else { return 0, 0; }
     let seg = src[wpos..wend];
     if lead == 1 {
-        guard equal_short(seg, word) else { return 0, 0; }
+        guard goose_core::equal_short(seg, word) else { return 0, 0; }
         return match_dict_suffix_list(src, wend, limit, 1 + wl, SPACE_PREFIX_DICT_TRANSFORMS[..]);
     }
-    if equal_short(seg, word) {
+    if goose_core::equal_short(seg, word) {
         return match_dict_suffix_list(src, wend, limit, wl, SUFFIX_DICT_TRANSFORMS[..]);
     }
     guard word.len >= 1 && seg.len >= 1 else { return 0, 0; }
     let b0 = word[0];
-    if b0 >= 'a' && b0 <= 'z' && seg[0] == (b0 ^ 32) && equal_short(seg[1..], word[1..]) {
+    if b0 >= 'a' && b0 <= 'z' && seg[0] == (b0 ^ 32) && goose_core::equal_short(seg[1..], word[1..]) {
         return match_dict_suffix_list(src, wend, limit, wl, TITLE_DICT_TRANSFORMS[..]);
     }
     return 0, 0;
@@ -1549,7 +1548,7 @@ fn find_brotli_dict_match(src: const u8[:], pos: i64, limit: i64) -> u32, u32, u
 }
 
 inline fn hash4_brotli(chunk: const u8[:], pos: i64, shift: u32 = 20) -> i64 {
-    let v = read_le_u32(chunk, pos);
+    let v = goose_core::read_le_u32(chunk, pos);
     return (v * 0x1E35A7BD) >> shift;
 }
 
@@ -1568,18 +1567,18 @@ checkfree fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64, limit_e
     guard limit >= 0 && limit <= cs.len && limit <= ps.len else { return 0; }
     var mlen: i64 = 0;
     while mlen >= 0 && mlen + 32 <= limit {
-        let d0 = read_le_u64(cs, mlen) ^ read_le_u64(ps, mlen);
+        let d0 = goose_core::read_le_u64(cs, mlen) ^ goose_core::read_le_u64(ps, mlen);
         if d0 != 0 { return mlen + (ctz(d0) >> 3); }
-        let d1 = read_le_u64(cs, mlen + 8) ^ read_le_u64(ps, mlen + 8);
+        let d1 = goose_core::read_le_u64(cs, mlen + 8) ^ goose_core::read_le_u64(ps, mlen + 8);
         if d1 != 0 { return mlen + 8 + (ctz(d1) >> 3); }
-        let d2 = read_le_u64(cs, mlen + 16) ^ read_le_u64(ps, mlen + 16);
+        let d2 = goose_core::read_le_u64(cs, mlen + 16) ^ goose_core::read_le_u64(ps, mlen + 16);
         if d2 != 0 { return mlen + 16 + (ctz(d2) >> 3); }
-        let d3 = read_le_u64(cs, mlen + 24) ^ read_le_u64(ps, mlen + 24);
+        let d3 = goose_core::read_le_u64(cs, mlen + 24) ^ goose_core::read_le_u64(ps, mlen + 24);
         if d3 != 0 { return mlen + 24 + (ctz(d3) >> 3); }
         mlen += 32;
     }
     while mlen >= 0 && mlen + 8 <= limit {
-        let diff = read_le_u64(cs, mlen) ^ read_le_u64(ps, mlen);
+        let diff = goose_core::read_le_u64(cs, mlen) ^ goose_core::read_le_u64(ps, mlen);
         if diff != 0 {
             return mlen + (ctz(diff) >> 3);
         }
@@ -1974,13 +1973,13 @@ fn scan_brotli_lz77_l1_u16<C>(
 
     while pos + 4 <= chunk.len {
         if cmds.len >= max_cmds { break; }
-        let v4 = read_le_u32(chunk, pos);
+        let v4 = goose_core::read_le_u32(chunk, pos);
         let h = (((v4 * 0x1E35A7BD) >> (h_shift & 31)) & h_mask) as i64;
         guard h >= 0 && h < h_len else { break; }
         let stored = htable[h];
         htable[h] = (pos + 1) as u16;
         let cand = (stored as i64) - 1;
-        if stored > 0 && cand < pos && read_le_u32(chunk, cand) == v4 {
+        if stored > 0 && cand < pos && goose_core::read_le_u32(chunk, cand) == v4 {
             let mlen = 4 + measure_lz77_match(chunk, cand + 4, pos + 4);
             let cmd = BrotliLz77Cmd {
                 ins_start: lit_start as u32,
@@ -2026,11 +2025,11 @@ fn scan_brotli_lz77_l1_large(
 
     while pos + 4 <= chunk.len {
         if cmds.len >= 4094 { break; }
-        let v4 = read_le_u32(chunk, pos);
+        let v4 = goose_core::read_le_u32(chunk, pos);
         let h = (((v4 * 0x1E35A7BD) >> 20) & 4095) as i64;
         let cand = htable[h] as i64;
         htable[h] = pos as i32;
-        if cand >= 0 && cand < pos && (pos - cand) <= 65520 && read_le_u32(chunk, cand) == v4 {
+        if cand >= 0 && cand < pos && (pos - cand) <= 65520 && goose_core::read_le_u32(chunk, cand) == v4 {
             let mlen = 4 + measure_lz77_match(chunk, cand + 4, pos + 4);
             let cmd = BrotliLz77Cmd {
                 ins_start: lit_start as u32,
@@ -2286,7 +2285,7 @@ fn decode_brotli_block_len(
     guard ok && code >= 0 && code < 26 else { return 0, false; }
     let eb = BROTLI_BLOCK_LEN_EXTRA[code as i64] as u32;
     let extra = if eb > 0 { brotli_read_bits(r, eb) } else { 0 };
-    return add_sat_u32(BROTLI_BLOCK_LEN_BASE[code as i64], extra), !r.underflow;
+    return goose_core::add_sat_u32(BROTLI_BLOCK_LEN_BASE[code as i64], extra), !r.underflow;
 }
 
 // Switches to the next block of category `cat` (`0` = literal, `1` = command, `2` = distance)
@@ -2313,10 +2312,10 @@ fn switch_brotli_block(
     if tc == 0 {
         next_type = bs.prev_type0[cat];
     } else if tc == 1 {
-        let inc = add_sat_u32(bs.block_type[cat], 1);
+        let inc = goose_core::add_sat_u32(bs.block_type[cat], 1);
         next_type = if inc >= nbt { 0 } else { inc };
     } else {
-        next_type = sub_sat_u32(tc, 2);
+        next_type = goose_core::sub_sat_u32(tc, 2);
         guard next_type < nbt else { return false; }
     }
     bs.prev_type0[cat] = bs.prev_type1[cat];
@@ -2460,9 +2459,9 @@ fn decode_brotli_context_map<M>(
 
     let use_rle = brotli_read_bits(r, 1) != 0;
     guard !r.underflow else { return false; }
-    let rlemax = if use_rle { add_sat_u32(brotli_read_bits(r, 4), 1) } else { 0 };
+    let rlemax = if use_rle { goose_core::add_sat_u32(brotli_read_bits(r, 4), 1) } else { 0 };
     guard !r.underflow else { return false; }
-    let alphabet_size = add_sat_u32(num_trees, rlemax) as i32;
+    let alphabet_size = goose_core::add_sat_u32(num_trees, rlemax) as i32;
 
     var cmap_table = BrotliHuffmanTable { .. };
     guard read_brotli_prefix_code(r, alphabet_size, cmap_table) else { return false; }
@@ -2513,7 +2512,7 @@ inline fn resolve_distance_htree_idx(bs: const BrotliBlockState&, copy_len: u32)
     if bs.num_dist_htrees <= 1 {
         return 0;
     }
-    let dctx = if copy_len > 4 { 3 } else { (sub_sat_u32(copy_len, 2) & 3) as i64 };
+    let dctx = if copy_len > 4 { 3 } else { (goose_core::sub_sat_u32(copy_len, 2) & 3) as i64 };
     let btype = bs.block_type[2] as i64;
     guard btype >= 0 && btype < 256 else { return -1; }
     let map_idx = (btype << 2) | dctx;
@@ -2534,7 +2533,7 @@ fn read_brotli_tree_group(
 ) -> bool {
     guard read_brotli_tree_desc(r, alphabet_size, first_desc, tables, scratch_lens) else { return false; }
     if count > 1 {
-        let need = sub_sat_u32(count, 1) as i64;
+        let need = goose_core::sub_sat_u32(count, 1) as i64;
         guard need >= 0 && need <= extra_descs.cap else { return false; }
         if extra_descs.len < need {
             extra_descs.resize(need, BrotliTreeDesc { .. });
@@ -2726,14 +2725,14 @@ fn apply_brotli_dict_copy<B>(
     guard brotli_lookup_dictionary_word(distance, max_allowed_backward, copy_len, out) else {
         return CompressError.OutputBufferOverflow;
     }
-    let dict_len = sub_sat_i64(out.len, len_before) as u32;
+    let dict_len = goose_core::sub_sat_i64(out.len, len_before) as u32;
     guard meta_block_remaining >= dict_len else {
         return CompressError.CorruptedBitstream;
     }
-    if max_output_bytes >= 0 && sub_sat_i64(out.len, out_start_pos) > max_output_bytes {
+    if max_output_bytes >= 0 && goose_core::sub_sat_i64(out.len, out_start_pos) > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
-    meta_block_remaining = sub_sat_u32(meta_block_remaining, dict_len);
+    meta_block_remaining = goose_core::sub_sat_u32(meta_block_remaining, dict_len);
     update_brotli_prev_bytes(out[..], dict_len as i64, prev_p1, prev_p2);
     return CompressError.None;
 }
@@ -2804,12 +2803,12 @@ fn apply_brotli_copy<B>(
     guard meta_block_remaining >= copy_len else {
         return CompressError.CorruptedBitstream;
     }
-    let produced = sub_sat_i64(out.len, out_start_pos);
-    if max_output_bytes >= 0 && add_sat_i64(produced, copy_len as i64) > max_output_bytes {
+    let produced = goose_core::sub_sat_i64(out.len, out_start_pos);
+    if max_output_bytes >= 0 && goose_core::add_sat_i64(produced, copy_len as i64) > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
     let dist_offset = distance as i64;
-    guard dist_offset <= add_sat_i64(produced, dict.len) else { return CompressError.DistanceOutOfBounds; }
+    guard dist_offset <= goose_core::add_sat_i64(produced, dict.len) else { return CompressError.DistanceOutOfBounds; }
 
     if dist_offset <= produced {
         let err = apply_brotli_in_frame_copy(out, dist_offset, copy_len, prev_p1, prev_p2);
@@ -2822,7 +2821,7 @@ fn apply_brotli_copy<B>(
             prev_p1 = b;
         }
     }
-    meta_block_remaining = sub_sat_u32(meta_block_remaining, copy_len);
+    meta_block_remaining = goose_core::sub_sat_u32(meta_block_remaining, copy_len);
     return CompressError.None;
 }
 
@@ -2890,7 +2889,7 @@ fn insert_brotli_flat8_literals<B>(r: BrotliBitReader&, ins_len: u32, out: B&) -
     guard comp_has_room(out, n) else { return CompressError.OutputBufferOverflow; }
     while i + 4 <= n && r.pos + 4 <= r.src.len {
         if r.bit_count < 32 {
-            let w = read_le_u32(r.src, r.pos) as u64;
+            let w = goose_core::read_le_u32(r.src, r.pos) as u64;
             r.bit_buf |= w << r.bit_count;
             r.pos += 4;
             r.bit_count += 32;
@@ -2984,8 +2983,8 @@ fn insert_brotli_literals<B>(
     out_start_pos:    i64,
 ) -> CompressError {
     guard ins_len > 0 else { return CompressError.None; }
-    let produced = sub_sat_i64(out.len, out_start_pos);
-    if max_output_bytes >= 0 && add_sat_i64(produced, ins_len as i64) > max_output_bytes {
+    let produced = goose_core::sub_sat_i64(out.len, out_start_pos);
+    if max_output_bytes >= 0 && goose_core::add_sat_i64(produced, ins_len as i64) > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
     let err = if bs.num_lit_htrees > 1 || bs.num_block_types[0] > 1 {
@@ -3017,7 +3016,7 @@ fn read_brotli_command_distance(
             if r.underflow { return 0, CompressError.InputBufferTruncated; }
             return 0, CompressError.CorruptedBitstream;
         }
-        bs.block_len[2] = sub_sat_u32(bs.block_len[2], 1);
+        bs.block_len[2] = goose_core::sub_sat_u32(bs.block_len[2], 1);
     }
 
     let htree_idx = resolve_distance_htree_idx(bs, copy_len);
@@ -3054,7 +3053,7 @@ fn read_next_brotli_cmd_code(r: BrotliBitReader&, bs: BrotliBlockState&) -> u32,
         if bs.block_len[1] == 0 {
             guard switch_brotli_block(r, bs, 1) else { return 0, false; }
         }
-        bs.block_len[1] = sub_sat_u32(bs.block_len[1], 1);
+        bs.block_len[1] = goose_core::sub_sat_u32(bs.block_len[1], 1);
     }
 
     let cmd_code, err_c = decode_brotli_indexed_symbol(
@@ -3098,7 +3097,7 @@ fn execute_brotli_command_step<B>(
     guard !r.underflow else { return CompressError.InputBufferTruncated; }
     guard ins_err == CompressError.None else { return ins_err; }
 
-    meta_block_remaining = sub_sat_u32(meta_block_remaining, ins_len);
+    meta_block_remaining = goose_core::sub_sat_u32(meta_block_remaining, ins_len);
     if meta_block_remaining == 0 {
         return CompressError.None;
     }
@@ -3134,7 +3133,7 @@ fn read_brotli_htree_context_map<M>(
     num_htrees:      u32&,
     c_map:           M&,
 ) -> CompressError {
-    num_htrees = add_sat_u32(decode_varlen_uint8(r), 1);
+    num_htrees = goose_core::add_sat_u32(decode_varlen_uint8(r), 1);
     guard !r.underflow else { return CompressError.InputBufferTruncated; }
     guard num_block_types >= 1 && num_block_types <= 256 else {
         return CompressError.CorruptedBitstream;
@@ -3162,7 +3161,7 @@ fn read_brotli_meta_block_header(
     let dist_params = brotli_read_bits(r, 6);
     guard !r.underflow else { return CompressError.InputBufferTruncated; }
     let npostfix = dist_params & 3;
-    let ndirect = (shl_sat_u64(dist_params >> 2, npostfix) as u32) & 0xFFFF;
+    let ndirect = (goose_core::shl_sat_u64(dist_params >> 2, npostfix) as u32) & 0xFFFF;
     out_npostfix = npostfix;
     out_ndirect = ndirect;
 
@@ -3211,8 +3210,8 @@ fn execute_brotli_simple_step<B>(
     guard meta_block_remaining >= ins_len else { return CompressError.CorruptedBitstream; }
 
     if ins_len > 0 {
-        let produced = sub_sat_i64(out.len, out_start_pos);
-        if max_output_bytes >= 0 && add_sat_i64(produced, ins_len as i64) > max_output_bytes {
+        let produced = goose_core::sub_sat_i64(out.len, out_start_pos);
+        if max_output_bytes >= 0 && goose_core::add_sat_i64(produced, ins_len as i64) > max_output_bytes {
             return CompressError.OutputBufferOverflow;
         }
         let ins_err = insert_brotli_fast_literals(r, ins_len, lit_desc, tables, out);
@@ -3221,7 +3220,7 @@ fn execute_brotli_simple_step<B>(
         update_brotli_prev_bytes(out[..], ins_len as i64, prev_p1, prev_p2);
     }
 
-    meta_block_remaining = sub_sat_u32(meta_block_remaining, ins_len);
+    meta_block_remaining = goose_core::sub_sat_u32(meta_block_remaining, ins_len);
     if meta_block_remaining == 0 {
         return CompressError.None;
     }
@@ -3269,7 +3268,7 @@ fn decode_brotli_simple_metablock<B>(
     out_start_pos:       i64,
 ) -> CompressError {
     let npostfix = (hdr13 >> 3) & 3;
-    let ndirect = (shl_sat_u64((hdr13 >> 5) & 15, npostfix) as u32) & 0xFFFF;
+    let ndirect = (goose_core::shl_sat_u64((hdr13 >> 5) & 15, npostfix) as u32) & 0xFFFF;
     let dist_alpha = (16 + ndirect + ((48 as u32) << (npostfix & 3))) as i32;
 
     var lit_desc = BrotliTreeDesc { .. };
@@ -3384,8 +3383,8 @@ fn decode_brotli_meta_block<B>(
     guard !r.underflow else { return CompressError.InputBufferTruncated; }
     guard ok_len else { return CompressError.CorruptedBitstream; }
 
-    let produced_so_far = sub_sat_i64(out.len, out_start_pos);
-    if max_output_bytes >= 0 && add_sat_i64(produced_so_far, mlen as i64) > max_output_bytes {
+    let produced_so_far = goose_core::sub_sat_i64(out.len, out_start_pos);
+    if max_output_bytes >= 0 && goose_core::add_sat_i64(produced_so_far, mlen as i64) > max_output_bytes {
         return CompressError.OutputBufferOverflow;
     }
 

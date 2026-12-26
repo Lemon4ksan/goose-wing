@@ -15,6 +15,8 @@
 namespace wing_net_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import dns.svcb;
 import rfc.psl;
@@ -87,7 +89,7 @@ inline fn close_upstream_entry_fd(entry: net::UpstreamConnEntry&) {
 inline fn evict_upstream_rdhup(pool: net::UpstreamPool&, cur: net::UpstreamConnEntry&) {
     close_upstream_entry_fd(cur);
     cur.healthy = false;
-    pool.evicted_rdhup = core::add_sat_u64(pool.evicted_rdhup, 1);
+    pool.evicted_rdhup = goose_core::add_sat_u64(pool.evicted_rdhup, 1);
 }
 
 // ---- Happy Eyeballs Helpers ------------------------------------------------
@@ -106,12 +108,12 @@ fn populate_svcb_alpn_flags(rec: const dns::HttpsRecord&, meta: net::ConnectionE
 fn populate_svcb_ip_hints(rec: const dns::HttpsRecord&, meta: net::ConnectionEndpointMetadata&) {
     var ip6_buf: u8[..64] = [];
     for &ip6 in rec.ipv6_hints {
-        core::format_ipv6_bytes(ip6, ip6_buf);
+        url::format_ipv6_bytes(ip6, ip6_buf);
         guard meta.ipv6_hints.try_push(ip6_buf) else { break; }
     }
     var ip4_buf: u8[..64] = [];
     for ip4 in rec.ipv4_hints {
-        core::format_ipv4_u32(ip4, ip4_buf);
+        url::format_ipv4_u32(ip4, ip4_buf);
         guard meta.ipv4_hints.try_push(ip4_buf) else { break; }
     }
 }
@@ -139,7 +141,7 @@ inline fn maybe_arm_last_resort_nat64(
     }
     if !has_more_ipv6 {
         manager.last_resort_armed = true;
-        manager.last_resort_deadline_ms = core::add_sat_i64(now_ms, rfc::HE_LAST_RESORT_SYNTHESIS_DELAY_MS);
+        manager.last_resort_deadline_ms = goose_core::add_sat_i64(now_ms, rfc::HE_LAST_RESORT_SYNTHESIS_DELAY_MS);
     }
 }
 
@@ -192,7 +194,7 @@ fn launch_next_candidate_attempt(manager: net::AttemptManager&, now_ms: i64) -> 
         manager.attempts.push(attempt);
     }
 
-    manager.next_attempt_start_ms = core::add_sat_i64(now_ms, manager.effective_cad_ms);
+    manager.next_attempt_start_ms = goose_core::add_sat_i64(now_ms, manager.effective_cad_ms);
 
     maybe_arm_last_resort_nat64(manager, cand, now_ms);
 
@@ -293,7 +295,7 @@ fn pool_scheme_to_u64(s: net::PoolScheme) -> u64 {
 inline fn wyhash64_ascii_fold(data: const u8[:], seed: u64) -> u64 {
     var folded: u8[..256] = [];
     for b in data {
-        guard folded.try_push(core::to_lower_ascii_byte(b)) else { break; }
+        guard folded.try_push(goose_core::ascii_to_lower(b)) else { break; }
     }
     return core::wyhash64(folded[..], seed);
 }
@@ -305,7 +307,7 @@ inline fn has_empty_dns_label(name: const u8[:]) -> bool {
     if name[0] == '.' || name[last_idx] == '.' {
         return true;
     }
-    return core::contains(name, "..");
+    return goose_core::contains(name, "..");
 }
 
 inline fn is_all_numeric_dot_host(host: const u8[:]) -> bool {
@@ -314,7 +316,7 @@ inline fn is_all_numeric_dot_host(host: const u8[:]) -> bool {
         if b == '.' {
             continue;
         }
-        if !core::is_ascii_digit(b) {
+        if !goose_core::is_ascii_digit(b) {
             return false;
         }
         saw_digit = true;
@@ -363,11 +365,11 @@ fn group_record_closed(pool: net::StreamPool&, key: const net::PoolKey&, active:
     let grp .= pool.groups[grp_idx];
     if active {
         if grp.active_conns > 0 {
-            grp.active_conns = core::sub_sat_i64(grp.active_conns, 1) as i32;
+            grp.active_conns = goose_core::sub_sat_i64(grp.active_conns, 1) as i32;
         }
     } else {
         if grp.idle_conns > 0 {
-            grp.idle_conns = core::sub_sat_i64(grp.idle_conns, 1) as i32;
+            grp.idle_conns = goose_core::sub_sat_i64(grp.idle_conns, 1) as i32;
         }
     }
 }
@@ -376,9 +378,9 @@ fn group_record_acquired(pool: net::StreamPool&, key: const net::PoolKey&) {
     let grp_idx = pool.find_group_index(key);
     guard grp_idx >= 0 && grp_idx < pool.groups.len else { return; }
     let grp .= pool.groups[grp_idx];
-    grp.active_conns = core::add_sat_i64(grp.active_conns, 1) as i32;
+    grp.active_conns = goose_core::add_sat_i64(grp.active_conns, 1) as i32;
     if grp.idle_conns > 0 {
-        grp.idle_conns = core::sub_sat_i64(grp.idle_conns, 1) as i32;
+        grp.idle_conns = goose_core::sub_sat_i64(grp.idle_conns, 1) as i32;
     }
 }
 
@@ -387,9 +389,9 @@ fn group_record_released(pool: net::StreamPool&, key: const net::PoolKey&) {
     guard grp_idx >= 0 && grp_idx < pool.groups.len else { return; }
     let grp .= pool.groups[grp_idx];
     if grp.active_conns > 0 {
-        grp.active_conns = core::sub_sat_i64(grp.active_conns, 1) as i32;
+        grp.active_conns = goose_core::sub_sat_i64(grp.active_conns, 1) as i32;
     }
-    grp.idle_conns = core::add_sat_i64(grp.idle_conns, 1) as i32;
+    grp.idle_conns = goose_core::add_sat_i64(grp.idle_conns, 1) as i32;
 }
 
 fn evict_oldest_idle_connection(pool: net::StreamPool&, now_ns: i64) -> bool {
@@ -487,7 +489,7 @@ fn enforce_host_socket_quota(pool: net::StreamPool&, key: const net::PoolKey&) -
     let cap = min(pool.max_conns_per_host, 64);
     let host = key.origin_endpoint.host[..];
     let h_active, h_idle = count_host_sockets(pool, host);
-    let total_host = core::add_sat_i64(h_active, h_idle);
+    let total_host = goose_core::add_sat_i64(h_active, h_idle);
     guard total_host >= cap else { return true; }
     if h_idle > 0 {
         let _ = evict_oldest_idle_for_host(pool, host);
@@ -499,7 +501,7 @@ fn enforce_group_socket_quota(pool: net::StreamPool&, key: const net::PoolKey&) 
     let grp_idx = pool.find_group_index(key);
     guard grp_idx >= 0 && grp_idx < pool.groups.len && pool.max_sockets_per_group > 0 else { return true; }
     let grp .= pool.groups[grp_idx];
-    let total_grp = core::add_sat_i64(grp.active_conns, grp.idle_conns);
+    let total_grp = goose_core::add_sat_i64(grp.active_conns, grp.idle_conns);
     guard total_grp >= pool.max_sockets_per_group else { return true; }
     if grp.idle_conns > 0 {
         let _ = evict_oldest_idle_in_group(pool, key);
@@ -510,7 +512,7 @@ fn enforce_group_socket_quota(pool: net::StreamPool&, key: const net::PoolKey&) 
 fn enforce_proxy_chain_socket_quota(pool: net::StreamPool&, key: const net::PoolKey&) -> bool {
     guard !key.proxy_chain.is_direct && pool.max_sockets_per_proxy > 0 else { return true; }
     let p_active, p_idle = count_proxy_chain_sockets(pool, key.proxy_chain);
-    let total_proxy = core::add_sat_i64(p_active, p_idle);
+    let total_proxy = goose_core::add_sat_i64(p_active, p_idle);
     guard total_proxy >= pool.max_sockets_per_proxy else { return true; }
     if p_idle > 0 {
         let _ = evict_oldest_idle_for_proxy(pool, key.proxy_chain);
@@ -519,8 +521,8 @@ fn enforce_proxy_chain_socket_quota(pool: net::StreamPool&, key: const net::Pool
 }
 
 inline fn mark_multiplexed_acquired(c: net::PooledConnection&) {
-    c.active_allocations = core::add_sat_i64(c.active_allocations, 1) as i32;
-    c.use_count = core::add_sat_i64(c.use_count, 1);
+    c.active_allocations = goose_core::add_sat_i64(c.active_allocations, 1) as i32;
+    c.use_count = goose_core::add_sat_i64(c.use_count, 1);
 }
 
 fn try_acquire_direct_conn(
@@ -564,7 +566,7 @@ fn try_acquire_coalesced_conn(
     guard !c.closed && c.active_allocations < c.max_concurrent_streams else { return -1, false; }
     let can_coalesce, is_negative = c.can_coalesce_h2_connection(key, target_resolved_ip);
     if is_negative {
-        pool.negative_ip_pool_result_count = core::add_sat_i64(pool.negative_ip_pool_result_count, 1);
+        pool.negative_ip_pool_result_count = goose_core::add_sat_i64(pool.negative_ip_pool_result_count, 1);
     }
     guard can_coalesce else { return -1, false; }
     let was_idle = c.active_allocations == 0;
@@ -598,7 +600,7 @@ fn try_handoff_to_group_waiter(
           !pool.groups[grp_idx].wait_queue.is_queue_empty() else { return false; }
     let w_item, ok_w = pool.groups[grp_idx].wait_queue.pop_want();
     guard ok_w else { return false; }
-    c.use_count = core::add_sat_i64(c.use_count, 1);
+    c.use_count = goose_core::add_sat_i64(c.use_count, 1);
     out_waiter = w_item;
     out_waiter.ready = true;
     out_waiter.assigned_conn_id = c.conn_id;
@@ -629,13 +631,13 @@ inline fn is_origin_group_unused(grp: const net::ConnectionGroup&) -> bool {
 // Converts seconds from RFC 9110 Retry-After header to milliseconds with saturation.
 inline fn retry_after_sec_to_ms_sat(seconds: i64) -> i64 {
     let clamped_sec = max(seconds, 0) as! u64;
-    let ms_u64 = core::mul_sat_u64(clamped_sec, 1000);
-    return min(ms_u64, core::I64_MAX as! u64) as! i64;
+    let ms_u64 = goose_core::mul_sat_u64(clamped_sec, 1000);
+    return min(ms_u64, goose_core::I64_MAX as! u64) as! i64;
 }
 
 fn try_parse_retry_after_seconds(clean: const u8[:]) -> i64, bool {
     for ch in clean {
-        guard core::is_ascii_digit(ch) else { return 0, false; }
+        guard goose_core::is_ascii_digit(ch) else { return 0, false; }
     }
     let secs, ok_s = core::parse_digits(clean);
     guard ok_s && secs >= 0 else { return 0, false; }
@@ -650,5 +652,5 @@ fn try_parse_retry_after_http_date(clean: const u8[:], now_unix_ms: i64) -> i64,
     if target_unix_ms <= now_unix_ms {
         return 0, true;
     }
-    return core::sub_sat_i64(target_unix_ms, now_unix_ms), true;
+    return goose_core::sub_sat_i64(target_unix_ms, now_unix_ms), true;
 }

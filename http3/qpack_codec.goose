@@ -16,6 +16,7 @@
 namespace wing_http3;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import rfc.huffman;
@@ -346,7 +347,7 @@ checkfree fn validate_qpack_field_val(val: const u8[:]) -> bool {
     }
     var i: i64 = 0;
     while i >= 0 && i + 8 <= n {
-        let w = core::read_le_u64(val, i);
+        let w = goose_core::read_le_u64(val, i);
         let lo7 = w & 0x7F7F7F7F7F7F7F7F;
         let bad = ((lo7 - 0x2020202020202020) | (lo7 + 0x0101010101010101)) & (~w) & 0x8080808080808080;
         if bad != 0 {
@@ -377,7 +378,7 @@ checkfree fn validate_qpack_field_name(name: const u8[:]) -> bool {
     guard n > 0 && (n > 1 || name[0] != ':') else { return false; }
     var i: i64 = if name[0] == ':' { 1 } else { 0 };
     while i >= 0 && i + 8 <= n {
-        let w = core::read_le_u64(name, i);
+        let w = goose_core::read_le_u64(name, i);
         // Borrow-free SWAR check for 'a'..'z' and '-': `lo7` (bit 7 = 0) guarantees zero
         // carry/borrow between lanes so `'-'` in lane k cannot mask `','` (0x2C) in lane k+1.
         let is_non_ascii = w & 0x8080808080808080;

@@ -18,6 +18,7 @@
 namespace wing_http3;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import http.headers;
@@ -531,7 +532,7 @@ fn decode_qpack_section<F>(
         }
     }
 
-    let min_ric = if used_any_dyn { core::add_sat_u64(max_dyn_abs_used, 1) } else { 0 };
+    let min_ric = if used_any_dyn { goose_core::add_sat_u64(max_dyn_abs_used, 1) } else { 0 };
     let ric_ok = if strict_ric { ric == min_ric } else { ric >= min_ric };
     guard ric_ok && ric <= tbl.insert_count else {
         out_fields.clear();
@@ -666,7 +667,7 @@ fn decode_qpack_to_map_impl<A, B>(
         guard f_err == QpackError.None else { return f_err; }
     }
 
-    let min_ric = if used_any_dyn { core::add_sat_u64(max_dyn_abs_used, 1) } else { 0 };
+    let min_ric = if used_any_dyn { goose_core::add_sat_u64(max_dyn_abs_used, 1) } else { 0 };
     let ric_ok = if strict_ric { ric == min_ric } else { ric >= min_ric };
     guard ric_ok && ric <= tbl.insert_count else { return QpackError.DecompressionFailed; }
     committed = true;

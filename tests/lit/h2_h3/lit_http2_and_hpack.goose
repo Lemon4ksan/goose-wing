@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import wire_kit from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import os;
 
 namespace client = wing_client;
@@ -2128,7 +2130,7 @@ fn test_rfc9218_and_client_h2_edge_cases() {
         pad_hdr, pad_payload[..], 1, false, dummy_conn, enc_dt, dec_dt, resp, arena, st_d, out_ctrl,
     );
     assert(st_pad == client_internal::H2RecvStatus.Complete);
-    assert(out_ctrl.len >= 13 && core::read_be_u32(out_ctrl[..], 9) == 10);
+    assert(out_ctrl.len >= 13 && goose_core::read_be_u32(out_ctrl[..], 9) == 10);
 
     // 3. Client H2 1xx informational response with END_STREAM must be rejected (RFC 9113 §8.1)
     var st_1xx = client_internal::H2RecvState { .. };

@@ -16,6 +16,8 @@
 namespace wing_io;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import os;
 import core;
 import net.driver;
@@ -281,11 +283,11 @@ fn parse_strict_ipv4(ip_str: const u8[:]) -> bool {
     for _ in 3 {
         let head, tail, has_dot = rest.split_once_byte('.');
         guard has_dot && head.len > 0 else { return false; }
-        let _, ok = core::parse_ipv4_decimal_octet(head);
+        let _, ok = url::parse_ipv4_decimal_octet(head);
         guard ok else { return false; }
         rest = tail;
     }
-    let _, ok_last = core::parse_ipv4_decimal_octet(rest);
+    let _, ok_last = url::parse_ipv4_decimal_octet(rest);
     return ok_last;
 }
 
@@ -306,7 +308,7 @@ fn finish_endpoint(
     guard out.canonical.text.try_append(host) else { return out, false; }
     if bracket { guard out.canonical.text.try_push(']') else { return out, false; } }
     guard out.canonical.text.try_push(':') else { return out, false; }
-    core::format_u32_dec(port, out.canonical.text);
+    goose_core::format_u32_dec(port, out.canonical.text);
     out.port = port;
     return out, true;
 }
@@ -327,9 +329,9 @@ fn parse_bracketed_ipv6_endpoint(raw: const u8[:], rule: EndpointPortRule) -> Pa
     guard !ip_part.contains_byte('%') && !ip_part.contains_byte('[') else { return out, false; }
     let port, ok_port = parse_endpoint_port(port_part, rule);
     guard ok_port else { return out, false; }
-    let _, ok_oct = core::parse_ipv6_octets(ip_part);
+    let _, ok_oct = url::parse_ipv6_octets(ip_part);
     guard ok_oct else { return out, false; }
-    guard core::parse_and_compress_ipv6(ip_part, out.host) else { return out, false; }
+    guard url::parse_and_compress_ipv6(ip_part, out.host) else { return out, false; }
     return finish_endpoint(out, out.host[..], port, true);
 }
 
@@ -468,7 +470,7 @@ fn wing_core::on_link_event(batch: goose_io::PollBatch&, _host: net::Host&, ev: 
     };
     if ev.kind == core::LinkEventKind.Data && ev.data.len > 0 {
         let start = batch.bytes.len;
-        if start <= 0xFFFFFFFF && core::add_sat_i64(start, ev.data.len) <= 0xFFFFFFFF {
+        if start <= 0xFFFFFFFF && goose_core::add_sat_i64(start, ev.data.len) <= 0xFFFFFFFF {
             batch.bytes.append(ev.data);
             item.data_off = start as u32;
             item.data_len = ev.data.len as u32;
@@ -523,14 +525,14 @@ fn pool_alloc_run(io: HostLoop&, min_cap: i64) -> u32, u32 {
         let full_cap = io.out_free_runs[match_k].cap;
         let rem_cap = full_cap - cap;
         if rem_cap >= HOST_LOOP_MIN_POOL_ALLOC {
-            io.out_free_runs[match_k].off = core::add_sat_u64(alloc_off, cap as u64) as u32;
+            io.out_free_runs[match_k].off = goose_core::add_sat_u64(alloc_off, cap as u64) as u32;
             io.out_free_runs[match_k].cap = rem_cap as u32;
             return alloc_off, cap as u32;
         }
         let _ = swap_remove(io.out_free_runs, match_k);
         return alloc_off, full_cap;
     }
-    guard io.out_bytes.len <= 0xFFFFFFFF && core::add_sat_i64(io.out_bytes.len, cap) <= 0xFFFFFFFF else {
+    guard io.out_bytes.len <= 0xFFFFFFFF && goose_core::add_sat_i64(io.out_bytes.len, cap) <= 0xFFFFFFFF else {
         return 0, 0;
     }
     let off = io.out_bytes.len as u32;
@@ -565,7 +567,7 @@ inline fn maybe_reclaim_empty_pool(io: HostLoop&) {
 fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
     guard cap > 0 else { return; }
     let left_idx, right_idx = find_adjacent_free_runs(
-        io.out_free_runs[..], off, core::add_sat_u64(off, cap),
+        io.out_free_runs[..], off, goose_core::add_sat_u64(off, cap),
     );
     let n_runs = io.out_free_runs.len;
     if left_idx >= 0 && left_idx < n_runs {
@@ -574,8 +576,8 @@ fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
         } else {
             0
         };
-        let extra = core::add_sat_u64(cap, right_extra);
-        let merged = core::add_sat_u64(io.out_free_runs[left_idx].cap, extra);
+        let extra = goose_core::add_sat_u64(cap, right_extra);
+        let merged = goose_core::add_sat_u64(io.out_free_runs[left_idx].cap, extra);
         io.out_free_runs[left_idx].cap = min(merged, 0xFFFFFFFF) as u32;
         if right_idx >= 0 && right_idx < n_runs {
             let _ = swap_remove(io.out_free_runs, right_idx);
@@ -584,7 +586,7 @@ fn pool_free_run(io: HostLoop&, off: u32, cap: u32) {
         return;
     }
     if right_idx >= 0 && right_idx < n_runs {
-        let merged = core::add_sat_u64(io.out_free_runs[right_idx].cap, cap);
+        let merged = goose_core::add_sat_u64(io.out_free_runs[right_idx].cap, cap);
         io.out_free_runs[right_idx].off = off;
         io.out_free_runs[right_idx].cap = min(merged, 0xFFFFFFFF) as u32;
         maybe_reclaim_empty_pool(io);
@@ -636,7 +638,7 @@ fn now_ms(io: HostLoop&) -> i64 {
 }
 
 inline fn next_slot_gen(cur: u32) -> u32 {
-    return if cur >= MAX_GEN_VALUE { 1 } else { core::add_sat_u64(cur, 1) as u32 };
+    return if cur >= MAX_GEN_VALUE { 1 } else { goose_core::add_sat_u64(cur, 1) as u32 };
 }
 
 fn slot_link_handle(io: const HostLoop&, idx: i64) -> Link {
@@ -705,7 +707,7 @@ fn alloc_adapter_slot(io: HostLoop&, tag: u16, state: AdapterSlotState) -> i64 {
     }
     guard idx >= 0 && idx < io.slots.len else { return -1; }
     io.slots[idx] = AdapterSlot { gen: gen, tag: tag, state: state, in_use: true, .. };
-    io.active_slot_count = core::add_sat_i64(io.active_slot_count, 1);
+    io.active_slot_count = goose_core::add_sat_i64(io.active_slot_count, 1);
     return idx;
 }
 
@@ -738,7 +740,7 @@ fn finalize_closed_slot(io: HostLoop&, idx: i64) {
     io.slots[idx] = AdapterSlot { gen: next_g, .. };
     io.free_slots.push(idx as u32);
     if io.active_slot_count > 0 {
-        io.active_slot_count = core::sub_sat_i64(io.active_slot_count, 1);
+        io.active_slot_count = goose_core::sub_sat_i64(io.active_slot_count, 1);
     }
 }
 
@@ -771,14 +773,14 @@ fn close_host_loop(io: HostLoop&) {
 
 inline fn slot_queued_bytes(slot: const AdapterSlot&) -> i64 {
     guard slot.tx.active && slot.tx.len > slot.tx.head else { return 0; }
-    return core::sub_sat_i64(slot.tx.len, slot.tx.head);
+    return goose_core::sub_sat_i64(slot.tx.len, slot.tx.head);
 }
 
 inline fn calc_slot_send_room(slot: const AdapterSlot&) -> i64 {
     guard slot.in_use && slot.state == AdapterSlotState.Open && !slot.local_write_shut else {
         return 0;
     }
-    return core::sub_sat_i64(HOST_LOOP_MAX_SEND, slot_queued_bytes(slot));
+    return goose_core::sub_sat_i64(HOST_LOOP_MAX_SEND, slot_queued_bytes(slot));
 }
 
 fn record_refused_send(slot: AdapterSlot&, attempted_len: i64) {
@@ -795,7 +797,7 @@ fn check_writable_episode(io: HostLoop&, idx: i64) {
     slot.writable_episode = false;
     slot.max_refused = 0;
     slot.pending_writable = true;
-    slot.writable_pass = core::add_sat_u64(io.pass_seq, 1);
+    slot.writable_pass = goose_core::add_sat_u64(io.pass_seq, 1);
 }
 
 fn write_pool_bytes(out_bytes: u8[>..]&, off: u32, cur_len: i64, data: const u8[:]) -> i64, bool {
@@ -837,17 +839,17 @@ fn compact_slot_tx_in_place(io: HostLoop&, idx: i64) {
 
 fn enqueue_slot_tx(io: HostLoop&, idx: i64, data: const u8[:]) -> bool {
     guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return data.len == 0; }
-    if io.slots[idx].tx.active && core::add_sat_i64(io.slots[idx].tx.len, data.len) > io.slots[idx].tx.cap {
+    if io.slots[idx].tx.active && goose_core::add_sat_i64(io.slots[idx].tx.len, data.len) > io.slots[idx].tx.cap {
         compact_slot_tx_in_place(io, idx);
     }
     guard idx < io.slots.len else { return false; }
     var tx = io.slots[idx].tx;
-    let needed = core::add_sat_i64(tx.len, data.len);
+    let needed = goose_core::add_sat_i64(tx.len, data.len);
     if !tx.active || needed > tx.cap {
         let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_SEND);
         tx = ensure_span_cap(io, tx, target_cap);
     }
-    guard tx.active && core::add_sat_i64(tx.len, data.len) <= tx.cap else { return false; }
+    guard tx.active && goose_core::add_sat_i64(tx.len, data.len) <= tx.cap else { return false; }
     let next_len, ok_w = write_pool_bytes(io.out_bytes, tx.off, tx.len, data);
     guard ok_w else { return false; }
     tx.len = next_len;
@@ -881,7 +883,7 @@ fn mark_broken_pipe_close(io: HostLoop&, idx: i64) {
     if core::io_link_is_valid(h_link) {
         let _ = net::link_close(io.host, h_link);
     }
-    teardown_slot_to_closing(io, idx, why, core::add_sat_u64(io.pass_seq, 1));
+    teardown_slot_to_closing(io, idx, why, goose_core::add_sat_u64(io.pass_seq, 1));
 }
 
 fn flush_slot_tx_step(io: HostLoop&, idx: i64) -> i32 {
@@ -901,7 +903,7 @@ fn flush_slot_tx_step(io: HostLoop&, idx: i64) -> i32 {
     }
     let sent, err = net::link_send(io.host, h_link, io.out_bytes[abs_head..abs_end]);
     if sent > 0 && idx < io.slots.len {
-        io.slots[idx].tx.head = min(tx.len, core::add_sat_i64(tx.head, sent));
+        io.slots[idx].tx.head = min(tx.len, goose_core::add_sat_i64(tx.head, sent));
     }
     if err == core::IoError.Closed || err == core::IoError.InvalidArgument {
         mark_broken_pipe_close(io, idx);
@@ -964,7 +966,7 @@ fn send2_immediate_or_queue(io: HostLoop&, idx: i64, head: const u8[:], tail: co
         guard enqueue_slot_tx(io, idx, head[written..]) else { return SendStatus.Full; }
         return if enqueue_slot_tx(io, idx, tail) { SendStatus.Sent } else { SendStatus.Full };
     }
-    let tail_off = core::sub_sat_i64(written, head.len);
+    let tail_off = goose_core::sub_sat_i64(written, head.len);
     if tail_off < tail.len {
         guard tail_off >= 0 && tail_off <= tail.len else { return SendStatus.Full; }
         return if enqueue_slot_tx(io, idx, tail[tail_off..]) { SendStatus.Sent } else { SendStatus.Full };
@@ -975,12 +977,12 @@ fn send2_immediate_or_queue(io: HostLoop&, idx: i64, head: const u8[:], tail: co
 fn stash_paused_rx(io: HostLoop&, idx: i64, data: const u8[:]) -> bool {
     guard idx >= 0 && idx < io.slots.len && data.len > 0 else { return true; }
     let cur_len = io.slots[idx].rx.len;
-    let room = core::sub_sat_i64(HOST_LOOP_MAX_PAUSED_RX, cur_len);
+    let room = goose_core::sub_sat_i64(HOST_LOOP_MAX_PAUSED_RX, cur_len);
     guard data.len <= room else { return false; }
-    let needed = core::add_sat_i64(cur_len, data.len);
+    let needed = goose_core::add_sat_i64(cur_len, data.len);
     let target_cap = min(max(next_pow2(needed), HOST_LOOP_MIN_POOL_ALLOC), HOST_LOOP_MAX_PAUSED_RX);
     var rx = ensure_span_cap(io, io.slots[idx].rx, target_cap);
-    guard rx.active && core::add_sat_i64(rx.len, data.len) <= rx.cap else { return false; }
+    guard rx.active && goose_core::add_sat_i64(rx.len, data.len) <= rx.cap else { return false; }
     let next_len, ok_w = write_pool_bytes(io.out_bytes, rx.off, rx.len, data);
     guard ok_w else { return false; }
     rx.len = next_len;
@@ -1051,7 +1053,7 @@ fn listen(io: HostLoop&, address: const u8[:], tag: u16) -> Listener, ListenErro
     guard err == core::IoError.None && core::io_link_is_valid(h_link) else {
         return Listener { .. }, classify_listen_failure(ep, err);
     }
-    io.next_listener_id = core::add_sat_u64(id, 1) as u32;
+    io.next_listener_id = goose_core::add_sat_u64(id, 1) as u32;
     let bound_port = net::link_local_port(io.host, h_link);
     let final_port = if bound_port != 0 { bound_port } else { ep.port };
     var entry = ListenerEntry {
@@ -1095,7 +1097,7 @@ fn queue_deferred_connect_fail(io: HostLoop&, idx: i64, kind: ConnectFailure) ->
     let slot .= io.slots[idx];
     slot.state = AdapterSlotState.PendingConnectFail;
     slot.close_why = CloseReason.ConnectFailed { kind: kind };
-    slot.ready_pass = core::add_sat_u64(io.pass_seq, 1);
+    slot.ready_pass = goose_core::add_sat_u64(io.pass_seq, 1);
     return slot_link_handle(io, idx);
 }
 
@@ -1147,11 +1149,11 @@ fn dial(io: HostLoop&, address: const u8[:], tag: u16, connect_ms: i64) -> Link 
     }
     bind_host_link(io, idx, h_link);
     if st == core::ConnectStatus.Connected {
-        return arm_deferred_slot_open(io, idx, h_link, core::add_sat_u64(io.pass_seq, 1));
+        return arm_deferred_slot_open(io, idx, h_link, goose_core::add_sat_u64(io.pass_seq, 1));
     }
     if connect_ms > 0 && idx < io.slots.len {
         io.slots[idx].has_connect_tmo = true;
-        io.slots[idx].connect_deadline_ms = core::add_sat_i64(io.last_now_ms, connect_ms);
+        io.slots[idx].connect_deadline_ms = goose_core::add_sat_i64(io.last_now_ms, connect_ms);
     }
     return slot_link_handle(io, idx);
 }
@@ -1170,7 +1172,7 @@ fn open_virtual_pair(io: HostLoop&, tag_a: u16, tag_b: u16) -> Link, Link, bool 
     let idx_b = alloc_adapter_slot(io, tag_b, AdapterSlotState.Connecting);
     bind_host_link(io, idx_a, ha);
     bind_host_link(io, idx_b, hb);
-    let next_p = core::add_sat_u64(io.pass_seq, 1);
+    let next_p = goose_core::add_sat_u64(io.pass_seq, 1);
     return arm_deferred_slot_open(io, idx_a, ha, next_p), arm_deferred_slot_open(io, idx_b, hb, next_p), true;
 }
 
@@ -1230,7 +1232,7 @@ fn send(io: HostLoop&, link: Link, bytes: const u8[:]) -> SendStatus {
 }
 
 fn send2(io: HostLoop&, link: Link, head: const u8[:], tail: const u8[:]) -> SendStatus {
-    let total = core::add_sat_i64(head.len, tail.len);
+    let total = goose_core::add_sat_i64(head.len, tail.len);
     let idx, status, proceed = precheck_send(io, link, total);
     guard proceed else { return status; }
     let tx_st = send2_immediate_or_queue(io, idx, head, tail);
@@ -1254,7 +1256,7 @@ fn pause_reading(io: HostLoop&, link: Link, paused: bool) {
         let _ = net::link_set_rx_paused(io.host, slot.host_link, paused);
     }
     if !paused && (slot.rx.active || slot.paused_eof_pending) {
-        slot.unpause_pass = core::add_sat_u64(io.pass_seq, 1);
+        slot.unpause_pass = goose_core::add_sat_u64(io.pass_seq, 1);
     }
 }
 
@@ -1305,7 +1307,7 @@ fn shutdown_write(io: HostLoop&, link: Link) {
     io.slots[idx].writable_episode = false;
     guard flush_slot_tx(io, idx) else { return; }
     guard idx < io.slots.len && io.slots[idx].state == AdapterSlotState.Open else { return; }
-    complete_write_shutdown(io, idx, core::add_sat_u64(io.pass_seq, 1));
+    complete_write_shutdown(io, idx, goose_core::add_sat_u64(io.pass_seq, 1));
 }
 
 fn begin_graceful_slot_close(io: HostLoop&, idx: i64, why: CloseReason, pass_target: u64) {
@@ -1346,7 +1348,7 @@ fn close(io: HostLoop&, link: Link) {
     let idx = match_live_slot(io, link);
     guard idx >= 0 && idx < io.slots.len && !io.slots[idx].delivering_closed else { return; }
     if io.slots[idx].state != AdapterSlotState.Closing {
-        begin_graceful_slot_close(io, idx, CloseReason.Local, core::add_sat_u64(io.pass_seq, 1));
+        begin_graceful_slot_close(io, idx, CloseReason.Local, goose_core::add_sat_u64(io.pass_seq, 1));
     }
 }
 
@@ -1356,7 +1358,7 @@ fn reset(io: HostLoop&, link: Link) {
     if io.slots[idx].state == AdapterSlotState.Closing && io.slots[idx].ready_to_close {
         return;
     }
-    abort_slot_to_closing(io, idx, CloseReason.Local, core::add_sat_u64(io.pass_seq, 1));
+    abort_slot_to_closing(io, idx, CloseReason.Local, goose_core::add_sat_u64(io.pass_seq, 1));
 }
 
 fn set_user(io: HostLoop&, link: Link, user_val: u32) {
@@ -1396,7 +1398,7 @@ fn stop_all_active_listeners(io: HostLoop&) {
 fn stop(io: HostLoop&, grace_ms: i64) {
     let cur_ms = now_ms(io);
     let clamped_grace = max(0, grace_ms);
-    let deadline = core::add_sat_i64(cur_ms, clamped_grace);
+    let deadline = goose_core::add_sat_i64(cur_ms, clamped_grace);
     if io.run_state == LoopRunState.Draining && io.has_grace_deadline {
         io.grace_deadline_ms = min(io.grace_deadline_ms, deadline);
     } else {
@@ -1454,7 +1456,7 @@ fn compute_pass_timeout_ms(io: HostLoop&, cur_ms: i64, next_pass: u64) -> i64 {
         }
     }
     let deadline = compute_next_deadline_ms(io, cur_ms);
-    let wait_ms = min(HOST_LOOP_TICK_PERIOD_MS, max(0, core::sub_sat_i64(deadline, cur_ms)));
+    let wait_ms = min(HOST_LOOP_TICK_PERIOD_MS, max(0, goose_core::sub_sat_i64(deadline, cur_ms)));
     if wait_ms > 0 {
         let _ = net::link_add_timer(
             io.host, HOST_LOOP_TIMER_ID, wait_ms as u64, HOST_LOOP_OWNER_ID, 0, false, io.last_now_ns,
@@ -1876,7 +1878,7 @@ fn step_due_tick_event(io: HostLoop&) -> Event, bool {
     if user_due {
         io.has_user_tick = false;
     }
-    io.next_periodic_tick_ms = core::add_sat_i64(cur_ms, HOST_LOOP_TICK_PERIOD_MS);
+    io.next_periodic_tick_ms = goose_core::add_sat_i64(cur_ms, HOST_LOOP_TICK_PERIOD_MS);
     return Event.Tick { now_ms: cur_ms }, true;
 }
 
@@ -1925,7 +1927,7 @@ fn after_pass_event(io: HostLoop&, cur: PassCursor&) {
 
 fn begin_pass(io: HostLoop&, batch: PollBatch&, cur: PassCursor&) {
     let pre_ms = now_ms(io);
-    let next_pass = core::add_sat_u64(io.pass_seq, 1);
+    let next_pass = goose_core::add_sat_u64(io.pass_seq, 1);
     let timeout_ms = compute_pass_timeout_ms(io, pre_ms, next_pass);
     batch.events.clear();
     batch.bytes.clear();
@@ -1942,7 +1944,7 @@ fn serve<F>(io: HostLoop&) {
     }
     defer reset_loop_session(io);
     let start_ms = now_ms(io);
-    io.next_periodic_tick_ms = core::add_sat_i64(start_ms, HOST_LOOP_TICK_PERIOD_MS);
+    io.next_periodic_tick_ms = goose_core::add_sat_i64(start_ms, HOST_LOOP_TICK_PERIOD_MS);
     var batch = PollBatch { .. };
     var cur = PassCursor { .. };
     while !(io.run_state == LoopRunState.Draining && io.active_slot_count == 0) {

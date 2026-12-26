@@ -27,6 +27,7 @@
 
 import std;
 import wing_spar from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 namespace spar = wing_spar;
@@ -365,7 +366,7 @@ fn h2_expect_goaway_close(
 ) -> bool {
     let go_ok = match eff {
         Send sn => sn.data.len == 17 && sn.data[3] == spar::H2_FRAME_GOAWAY &&
-            core::read_be_u32(sn.data, 13) == exp_code,
+            goose_core::read_be_u32(sn.data, 13) == exp_code,
         _ => false,
     };
     guard go_ok else { return false; }
@@ -1490,15 +1491,15 @@ fn test_s12_h2_response_metadata() -> bool {
 fn raw_resp_has_header_ci(wire: const u8[:], name: const u8[:]) -> bool {
     var rest = wire;
     while rest.len > 0 {
-        let line, tail, has_nl = core::split_once_byte(rest, '\n');
+        let line, tail, has_nl = goose_core::split_once_byte(rest, '\n');
         let stripped = if line.len > 0 && line[line.len - 1] == '\r' {
             line[..line.len - 1]
         } else {
             line
         };
         guard stripped.len > 0 else { break; }
-        let h_name, _, has_col = core::split_once_byte(stripped, ':');
-        if has_col && core::eq_ascii_fold(core::trim_lws(h_name), name) { return true; }
+        let h_name, _, has_col = goose_core::split_once_byte(stripped, ':');
+        if has_col && goose_core::eq_ascii_fold(goose_core::trim_lws(h_name), name) { return true; }
         guard has_nl else { break; }
         rest = tail;
     }
@@ -1536,7 +1537,7 @@ fn test_s13_h1_chunk_ext_and_empty_status_cl() -> bool {
         c, out[..], DST_BASE_NS,
     );
     let ok_204 = match eff {
-        Send s => core::contains(s.data, "HTTP/1.1 204 ") &&
+        Send s => goose_core::contains(s.data, "HTTP/1.1 204 ") &&
             !raw_resp_has_header_ci(s.data, "content-length") &&
             !raw_resp_has_header_ci(s.data, "transfer-encoding"),
         _ => false,

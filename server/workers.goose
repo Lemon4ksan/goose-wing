@@ -25,6 +25,7 @@
 namespace wing_server;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import net.accel;
 import net.tcp;
@@ -91,10 +92,10 @@ fn serve_workers(
     for _ in eff_workers {
         let res = qget<ReactorWorkerResult>();
         if res.served > 0 {
-            total_served = if total_served <= core::I64_MAX - res.served {
+            total_served = if total_served <= goose_core::I64_MAX - res.served {
                 total_served + res.served
             } else {
-                core::I64_MAX
+                goose_core::I64_MAX
             };
         }
     }

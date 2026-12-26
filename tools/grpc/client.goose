@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -18,7 +20,7 @@ namespace net = wing_net;
 fn make_grpc_h2_client(port: u16) -> client::Client {
     var base: u8[..128] = [];
     base.append("http://127.0.0.1:");
-    core::format_u64_dec(port, base);
+    goose_core::format_u64_dec(port, base);
 
     var s = client::new_client(client::Config {
         base_url:   base[..],
@@ -79,7 +81,7 @@ fn run_h2_unauthenticated(s: client::Client&) -> bool {
     guard grpc::extract_status(resp.headers, resp.trailers, st, msg) else {
         return false;
     }
-    return st == grpc::StatusCode.Unauthenticated && core::contains(msg[..], "Invalid authorization token");
+    return st == grpc::StatusCode.Unauthenticated && goose_core::contains(msg[..], "Invalid authorization token");
 }
 
 fn run_h2_permission_denied(s: client::Client&) -> bool {
@@ -96,7 +98,7 @@ fn run_h2_permission_denied(s: client::Client&) -> bool {
     guard grpc::extract_status(resp.headers, resp.trailers, st, msg) else {
         return false;
     }
-    return st == grpc::StatusCode.PermissionDenied && core::contains(msg[..], "Access denied");
+    return st == grpc::StatusCode.PermissionDenied && goose_core::contains(msg[..], "Access denied");
 }
 
 fn run_h2_large_32kb_payload(s: client::Client&) -> bool {

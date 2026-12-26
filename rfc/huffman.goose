@@ -19,8 +19,7 @@
 namespace wing_rfc;
 
 import std;
-import core.math.arithmetic;
-import core.math.bits;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.ufcs_base;
 import .h2;
 import .huffman_tables_internal;
@@ -294,7 +293,7 @@ checkfree fn huff_decode_canon_at(
     let rem_sh = bitpos & 7;
     var st = HuffBitState { pos: p0, out_idx: out_idx, bitbuf: 0, nbits: 0 };
     if p0 >= 0 && p0 <= s_len - 8 {
-        st.bitbuf = core::read_be_u64(src, p0) << (rem_sh as u32);
+        st.bitbuf = goose_core::read_be_u64(src, p0) << (rem_sh as u32);
         st.nbits = 64 - rem_sh;
         st.pos = p0 + 8;
     } else if rem_sh != 0 && p0 >= 0 && p0 < s_len {
@@ -382,7 +381,7 @@ checkfree fn huff_decode_packed(src: const u8[:], dst: u8[:]) -> i64 {
 
     while bitpos >= 0 && (bitpos >> 3) <= s_len - 8 && out_idx >= 0 && out_idx <= d_len - 8 {
         let byte_off = bitpos >> 3;
-        let bitbuf = core::read_be_u64(src, byte_off) << ((bitpos & 7) as u32);
+        let bitbuf = goose_core::read_be_u64(src, byte_off) << ((bitpos & 7) as u32);
         let hit_canon = huff_decode_4x_fast12(dst, out_idx, bitpos, bitbuf);
         if hit_canon {
             let next_bp, canon_oi, ok_c = huff_decode_canon_at(src, dst, bitpos, out_idx);
@@ -402,7 +401,7 @@ checkfree fn huff_decode_packed(src: const u8[:], dst: u8[:]) -> i64 {
 
     var bitbuf = 0 as u64;
     if s_len >= 8 {
-        bitbuf = core::read_be_u64(src, s_len - 8) << ((64 - rem_bits) as u32);
+        bitbuf = goose_core::read_be_u64(src, s_len - 8) << ((64 - rem_bits) as u32);
     } else {
         var sh: u32 = 56;
         for i in s_len {
@@ -431,10 +430,10 @@ fn huff_decode_bytes<B>(src: const u8[:], out: B&) -> bool {
     if start_len < 0 || start_len >= out.cap {
         return false;
     }
-    let avail = core::sub_sat_i64(out.cap, start_len);
-    let max_out = core::add_sat_i64(src.len, src.len);
+    let avail = goose_core::sub_sat_i64(out.cap, start_len);
+    let max_out = goose_core::add_sat_i64(src.len, src.len);
     let probe = min(avail, max_out);
-    out.resize(core::add_sat_i64(start_len, probe), 0);
+    out.resize(goose_core::add_sat_i64(start_len, probe), 0);
     guard start_len >= 0 && start_len <= out.len else {
         out.resize(start_len);
         return false;
@@ -444,7 +443,7 @@ fn huff_decode_bytes<B>(src: const u8[:], out: B&) -> bool {
         out.resize(start_len);
         return false;
     }
-    out.resize(core::add_sat_i64(start_len, n));
+    out.resize(goose_core::add_sat_i64(start_len, n));
     return true;
 }
 
@@ -458,12 +457,12 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
         return true;
     }
     let start_len = out.len;
-    let max_out = core::add_sat_i64(src.len, src.len);
+    let max_out = goose_core::add_sat_i64(src.len, src.len);
     guard src.len <= HPACK_MAX_HUFF_OUT_BYTES &&
         start_len >= 0 && start_len < HPACK_MAX_HUFF_OUT_BYTES else {
         return false;
     }
-    let target_len = min(core::add_sat_i64(start_len, max_out), HPACK_MAX_HUFF_OUT_BYTES);
+    let target_len = min(goose_core::add_sat_i64(start_len, max_out), HPACK_MAX_HUFF_OUT_BYTES);
     out.resize(target_len, 0);
     guard start_len >= 0 && start_len <= out.len else {
         out.resize(start_len);
@@ -474,7 +473,7 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
         out.resize(start_len);
         return false;
     }
-    out.resize(core::add_sat_i64(start_len, n));
+    out.resize(goose_core::add_sat_i64(start_len, n));
     return true;
 }
 

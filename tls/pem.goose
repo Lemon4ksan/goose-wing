@@ -16,6 +16,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import os;
 import core;
 import rfc.tls;
@@ -98,7 +99,7 @@ fn add_trust_anchors_pem(store: TrustAnchorStore&, pem_bundle: const u8[:]) -> i
     var der:   u8[..8192] = [];
 
     while cur.buf.len > 0 {
-        if core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
+        if goose_core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
         guard pem_advance_cursor(cur, label, der) else { return count, false; }
         if label[..] == "CERTIFICATE" {
             guard add_trust_anchor_cert_der(store, der[..]) else { return count, false; }
@@ -276,7 +277,7 @@ fn pem_load_extra_certs(
     defer core::secure_zeroize_slice(der[..]);
     var parsed = ParsedCert { .. };
     while cur.buf.len > 0 {
-        if core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
+        if goose_core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
         guard pem_advance_cursor(cur, label, der) else { return false; }
         if label[..] == "CERTIFICATE" {
             guard parse_x509_certificate(der[..], parsed) else { return false; }
@@ -350,7 +351,7 @@ fn cert_expires_within_sec(
     var der:       u8[..4096] = [];
     var not_after: i64        = 0;
     while cur.buf.len > 0 {
-        if core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
+        if goose_core::find(cur.buf, tls_internal::PEM_PRE_EB) < 0 { break; }
         guard pem_advance_cursor(cur, label, der) else { return true; }
         if label[..] == "CERTIFICATE" {
             var parsed = ParsedCert { .. };
@@ -362,7 +363,7 @@ fn cert_expires_within_sec(
         }
     }
     guard not_after > 0 else { return true; }
-    return core::sub_sat_i64(not_after, now_unix) <= max(0, renew_before_sec);
+    return goose_core::sub_sat_i64(not_after, now_unix) <= max(0, renew_before_sec);
 }
 
 extern fn native_tls_system_roots_by_subject(
@@ -413,7 +414,7 @@ fn load_matching_roots_from_pem_file(
     var der:   u8[..8192] = [];
     var parsed = ParsedCert { .. };
     while cur.buf.len > 0 && store.anchors.len < store.anchors.cap {
-        let rel = core::find(cur.buf, tls_internal::PEM_PRE_EB);
+        let rel = goose_core::find(cur.buf, tls_internal::PEM_PRE_EB);
         if rel < 0 { break; }
         if !pem_advance_cursor(cur, label, der) {
             let skip = rel + tls_internal::PEM_PRE_EB.len;

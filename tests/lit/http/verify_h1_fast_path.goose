@@ -7,6 +7,8 @@
 // Pure zero-crypto, zero-global wing_h1 fast-path verification suite.
 import std;
 import wing_h1 from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace h1 = wing_h1;
@@ -259,11 +261,11 @@ fn test_memo_and_batch() {
 
     // Invalid server_hdr omitted; status_phrase used for 429; mid-batch Connection: close stops.
     let evil_ctx = h1::init_fast_ctx(BenchApp { .. }, "X-Evil: 1\r\n", 0);
-    let ok_srv = !core::contains(evil_ctx.date.common_200[..evil_ctx.date.common_len], "X-Evil");
+    let ok_srv = !goose_core::contains(evil_ctx.date.common_200[..evil_ctx.date.common_len], "X-Evil");
     var rep429 = h1::H1Reply { tx: tx[..], start: 0, pos: 0, status: 429, flags: 0, .. };
     let ok_429 = h1::fast_reply_begin(rep429, 429, "text/plain") &&
         h1::fast_reply_end(rep429, "slow") &&
-        core::starts_with(tx[..rep429.pos], "HTTP/1.1 429 Too Many Requests\r\n");
+        goose_core::starts_with(tx[..rep429.pos], "HTTP/1.1 429 Too Many Requests\r\n");
     let mid_cl = "GET /plaintext HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\nGET /json HTTP/1.1\r\nHost: local\r\n\r\n";
     let cmid, tmid, clmid, nmmid = h1::on_conn_data(ctx, mid_cl, tx[..], 784111777);
     let rmid, nmid, smid = h1::parse_response_view(tx[..tmid], false);

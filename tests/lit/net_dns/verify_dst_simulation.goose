@@ -11,6 +11,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import os;
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -159,13 +161,13 @@ fn run_http1_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
     assert(world.stats.tcp_segments_delivered >= (pipe_req.len as u64));
 
     // Verify both pipelined requests parse cleanly from reassembled stream.
-    let idx1 = core::fast_find_crlfcrlf(srv_rx[..]);
+    let idx1 = goose_core::fast_find_crlfcrlf(srv_rx[..]);
     assert(idx1 > 0);
     let req1_end = idx1 + 4;
-    let idx2 = core::fast_find_crlfcrlf(srv_rx[req1_end..]);
+    let idx2 = goose_core::fast_find_crlfcrlf(srv_rx[req1_end..]);
     assert(idx2 > 0);
-    assert(core::starts_with(srv_rx[..req1_end], "GET /one HTTP/1.1\r\n"));
-    assert(core::starts_with(srv_rx[req1_end..], "GET /two HTTP/1.1\r\n"));
+    assert(goose_core::starts_with(srv_rx[..req1_end], "GET /one HTTP/1.1\r\n"));
+    assert(goose_core::starts_with(srv_rx[req1_end..], "GET /two HTTP/1.1\r\n"));
 
     // Send 2 pipelined HTTP/1.1 responses back through 1-byte fragmentation and decode.
     var pipe_resp: u8[..1024] = [];
@@ -338,7 +340,7 @@ fn run_http2_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
     var srv_rx: u8[>..] = [];
     let _ = pump_tcp_all(world, lid, net::DstDir.AToB, srv_rx);
     assert(srv_rx.len == wire_tx.len);
-    assert(core::starts_with(srv_rx[..], rfc::H2_CLIENT_PREFACE[..]));
+    assert(goose_core::starts_with(srv_rx[..], rfc::H2_CLIENT_PREFACE[..]));
 
     // Server reads frames incrementally from fragmented wire bytes.
     var cursor: i64 = rfc::H2_CLIENT_PREFACE.len;
@@ -376,7 +378,7 @@ fn run_http2_dst_scenario(world: net::DstWorld&, ep_c: u16, ep_s: u16) {
     for _ in 2 {
         let wfh, wpl, wok = wire::read_wire_h2_frame(cli_wu[..], wu_cur);
         assert(wok && wfh.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && wpl.len == 4);
-        let inc = core::read_be_u32(wpl, 0) & 0x7FFFFFFF;
+        let inc = goose_core::read_be_u32(wpl, 0) & 0x7FFFFFFF;
         assert(http2::apply_window_update(cli_h2, wfh.stream_id, inc) == rfc::H2_ERR_NO_ERROR);
     }
 
@@ -1036,8 +1038,8 @@ fn main() {
         let seed_val = (s + 1) as u64;
         let res = run_full_stack_dst(seed_val);
         digests[s] = res.trace_digest;
-        total_virtual_ns = core::add_sat_u64(total_virtual_ns, res.virtual_skipped_ns);
-        total_events = core::add_sat_u64(total_events, res.events_dispatched);
+        total_virtual_ns = goose_core::add_sat_u64(total_virtual_ns, res.virtual_skipped_ns);
+        total_events = goose_core::add_sat_u64(total_events, res.events_dispatched);
         for prev in s {
             assert(digests[prev] != digests[s]);
         }

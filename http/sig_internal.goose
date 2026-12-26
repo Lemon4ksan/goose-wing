@@ -13,6 +13,8 @@
 namespace wing_http_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.headers;
 import http.request;
@@ -69,7 +71,7 @@ inline fn is_valid_component_base(base: const u8[:]) -> bool {
         return is_valid_derived_sig_component(base);
     }
     for b in base {
-        guard core::is_tchar(b) && !(b >= 'A' && b <= 'Z') else { return false; }
+        guard goose_core::is_tchar(b) && !(b >= 'A' && b <= 'Z') else { return false; }
     }
     return true;
 }
@@ -284,7 +286,7 @@ fn has_valid_unique_components(components: const u8[..96][..16]&) -> bool {
     return true;
 }
 
-fn format_url_authority<B>(view: const core::UrlView&, out: B&) -> bool {
+fn format_url_authority<B>(view: const url::UrlView&, out: B&) -> bool {
     guard out.try_append(view.host) else { return false; }
     to_lower(out[..]);
     if view.port > 0 && !is_default_port(view.scheme, view.port) {
@@ -295,7 +297,7 @@ fn format_url_authority<B>(view: const core::UrlView&, out: B&) -> bool {
     return true;
 }
 
-fn format_url_scheme<B>(view: const core::UrlView&, out: B&) -> bool {
+fn format_url_scheme<B>(view: const url::UrlView&, out: B&) -> bool {
     guard out.try_set(view.scheme) else { return false; }
     to_lower(out[..]);
     return true;
@@ -307,7 +309,7 @@ fn append_rfc9421_qparam_encoded<B>(raw_val: const u8[:], out: B&) -> bool {
         '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
     ];
     for b in raw_val {
-        let safe = core::is_ascii_alphanumeric(b) || b == '-' || b == '.' || b == '_' || b == '*';
+        let safe = goose_core::is_ascii_alphanumeric(b) || b == '-' || b == '.' || b == '_' || b == '*';
         if safe {
             guard out.try_push(b) else { return false; }
         } else {
@@ -328,7 +330,7 @@ fn form_decode_query_part<B>(src: const u8[:], out: B&) -> bool {
         let ch = if b == '+' { ' ' as u8 } else { b };
         guard plus_fixed.try_push(ch) else { return false; }
     }
-    return core::percent_decode_query(plus_fixed[..], out);
+    return url::percent_decode_query(plus_fixed[..], out);
 }
 
 // Extracts and canonicalizes a single @query-param value per RFC 9421 Section 2.2.8.
@@ -341,11 +343,11 @@ fn extract_query_param_component<B>(raw_query: const u8[:], target_name: const u
     out.clear();
     let q_body, _ = raw_query.strip_prefix("?");
     guard q_body.len > 0 else { return false; }
-    var tok = core::make_byte_tokenizer(q_body, '&');
+    var tok = goose_core::make_byte_tokenizer(q_body, '&');
     var found = false;
     var decoded_val: u8[..2048] = [];
     loop {
-        let pair, has_next = core::token_next(tok);
+        let pair, has_next = goose_core::token_next(tok);
         guard has_next else { break; }
         if pair.len == 0 { continue; }
         let k_raw, v_raw, has_eq = pair.split_once_byte('=');
@@ -403,8 +405,8 @@ fn extract_req_url_parts(
     out_path.clear();
     out_query.clear();
     let raw_url = req.url[..];
-    guard core::swar_find_ctl(raw_url) == raw_url.len else { return false; }
-    let view, _ = core::parse_url_view(raw_url);
+    guard goose_core::swar_find_ctl(raw_url) == raw_url.len else { return false; }
+    let view, _ = url::parse_view(raw_url);
     if view.valid && view.host.len > 0 {
         guard format_url_scheme(view, out_scheme) &&
               format_url_authority(view, out_auth) &&
@@ -445,11 +447,11 @@ fn extract_req_url_parts(
 }
 
 inline fn is_valid_sig_request_target(raw_target: const u8[:]) -> bool {
-    guard raw_target.len > 0 && core::swar_find_ctl(raw_target) == raw_target.len else { return false; }
+    guard raw_target.len > 0 && goose_core::swar_find_ctl(raw_target) == raw_target.len else { return false; }
     if raw_target == "*" || raw_target[0] == '/' {
         return true;
     }
-    let view, _ = core::parse_url_view(raw_target);
+    let view, _ = url::parse_view(raw_target);
     if view.valid && view.host.len > 0 {
         return true;
     }
@@ -518,11 +520,11 @@ fn consume_obs_fold_wsp(s: const u8[:], start: i64) -> i64, bool {
     guard start >= 0 && start + 2 < limit else { return start, false; }
     let lf_idx = start + 1;
     let ws_start = start + 2;
-    guard s[lf_idx] == '\n' && core::is_lws(s[ws_start]) else {
+    guard s[lf_idx] == '\n' && goose_core::is_lws(s[ws_start]) else {
         return start, false;
     }
     var next = ws_start + 1;
-    while next < limit && core::is_lws(s[next]) {
+    while next < limit && goose_core::is_lws(s[next]) {
         next += 1;
     }
     return next, true;
@@ -795,7 +797,7 @@ fn extract_response_component_value<B>(
 
 fn append_escaped_string_param<B>(s: const u8[:], out: B&) -> bool {
     for b in s {
-        guard core::is_ascii_printable(b) else { return false; }
+        guard goose_core::is_ascii_printable(b) else { return false; }
         if (b == '"' || b == '\\') && !out.try_push('\\' as u8) {
             return false;
         }
@@ -1013,13 +1015,13 @@ fn validate_wire_signature_timestamps(
     let eff_now = resolve_sig_verify_now_sec(now_sec);
     guard eff_now > 0 else { return false; }
     if ts.has_created {
-        guard core::add_sat_i64(eff_now, 60) >= ts.created else { return false; }
+        guard goose_core::add_sat_i64(eff_now, 60) >= ts.created else { return false; }
         if max_age_sec > 0 {
-            guard core::sub_sat_i64(eff_now, ts.created) <= max_age_sec else { return false; }
+            guard goose_core::sub_sat_i64(eff_now, ts.created) <= max_age_sec else { return false; }
         }
     }
     if ts.has_expires {
-        guard core::sub_sat_i64(eff_now, 60) <= ts.expires else { return false; }
+        guard goose_core::sub_sat_i64(eff_now, 60) <= ts.expires else { return false; }
     }
     return true;
 }

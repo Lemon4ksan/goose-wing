@@ -13,6 +13,8 @@ import std;
 import json;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -202,7 +204,7 @@ fn parse_jwt_error_strict(name: const u8[:]) -> auth::JwtError, bool {
 
 fn read_json_i64(reader: json::Reader&, out_val: i64&) -> bool {
     let p = json::peek(reader);
-    guard p == '-' || core::is_ascii_digit(p) else {
+    guard p == '-' || goose_core::is_ascii_digit(p) else {
         json::skip(reader);
         return false;
     }
@@ -440,79 +442,79 @@ fn eval_jwt_vector(vec: const JwtVector&, runner: VectorRunner&) {
 
 fn assign_jwt_field(reader: json::Reader&, key: const u8[:], vec: JwtVector&, bad: bool&) {
     let _ = json::peek(reader);
-    if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
-    if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
-    if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
+    if key == "id" { if !goose_core::read_json_string_into(reader, vec.id) { bad = true; } return; }
+    if key == "rfc" { if !goose_core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
+    if key == "mode" { if !goose_core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
     if key == "polarity" {
-        if !core::read_json_string_into(reader, vec.polarity) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.polarity) { bad = true; }
         return;
     }
-    if key == "token" { if !core::read_json_string_into(reader, vec.token) { bad = true; } return; }
+    if key == "token" { if !goose_core::read_json_string_into(reader, vec.token) { bad = true; } return; }
     if key == "secret" {
-        if !core::read_json_string_into(reader, vec.secret) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.secret) { bad = true; }
         return;
     }
     if key == "expected_alg" {
-        if !core::read_json_string_into(reader, vec.expected_alg) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_alg) { bad = true; }
         return;
     }
     if key == "expected_issuer" {
-        if !core::read_json_string_into(reader, vec.expected_issuer) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_issuer) { bad = true; }
         return;
     }
     if key == "expected_audience" {
-        if !core::read_json_string_into(reader, vec.expected_audience) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_audience) { bad = true; }
         return;
     }
     if key == "expected_subject" {
-        if !core::read_json_string_into(reader, vec.expected_subject) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_subject) { bad = true; }
         return;
     }
     if key == "expected_typ" {
-        if !core::read_json_string_into(reader, vec.expected_typ) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_typ) { bad = true; }
         return;
     }
     if key == "supported_crit" {
-        if !core::read_json_string_into(reader, vec.supported_crit) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.supported_crit) { bad = true; }
         return;
     }
     if key == "expected_error" {
-        if !core::read_json_string_into(reader, vec.expected_error) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_error) { bad = true; }
         return;
     }
-    if key == "alg" { if !core::read_json_string_into(reader, vec.alg) { bad = true; } return; }
+    if key == "alg" { if !goose_core::read_json_string_into(reader, vec.alg) { bad = true; } return; }
     if key == "key_b64u" {
-        if !core::read_json_string_into(reader, vec.key_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.key_b64u) { bad = true; }
         return;
     }
     if key == "signing_input" {
-        if !core::read_json_string_into(reader, vec.signing_input) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.signing_input) { bad = true; }
         return;
     }
     if key == "sig_b64u" {
-        if !core::read_json_string_into(reader, vec.sig_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.sig_b64u) { bad = true; }
         return;
     }
     if key == "n_b64u" {
-        if !core::read_json_string_into(reader, vec.n_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.n_b64u) { bad = true; }
         return;
     }
     if key == "e_b64u" {
-        if !core::read_json_string_into(reader, vec.e_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.e_b64u) { bad = true; }
         return;
     }
     if key == "seed_b64u" {
-        if !core::read_json_string_into(reader, vec.seed_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.seed_b64u) { bad = true; }
         return;
     }
     if key == "pub_b64u" {
-        if !core::read_json_string_into(reader, vec.pub_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.pub_b64u) { bad = true; }
         return;
     }
-    if key == "kid" { if !core::read_json_string_into(reader, vec.kid) { bad = true; } return; }
-    if key == "iss" { if !core::read_json_string_into(reader, vec.iss) { bad = true; } return; }
-    if key == "sub" { if !core::read_json_string_into(reader, vec.sub) { bad = true; } return; }
-    if key == "aud" { if !core::read_json_string_into(reader, vec.aud) { bad = true; } return; }
+    if key == "kid" { if !goose_core::read_json_string_into(reader, vec.kid) { bad = true; } return; }
+    if key == "iss" { if !goose_core::read_json_string_into(reader, vec.iss) { bad = true; } return; }
+    if key == "sub" { if !goose_core::read_json_string_into(reader, vec.sub) { bad = true; } return; }
+    if key == "aud" { if !goose_core::read_json_string_into(reader, vec.aud) { bad = true; } return; }
     if key == "now_sec" { if !read_json_i64(reader, vec.now_sec) { bad = true; } return; }
     if key == "exp" { if !read_json_i64(reader, vec.exp) { bad = true; } return; }
     if key == "leeway_seconds" {
@@ -716,58 +718,58 @@ fn eval_dpop_proof_mode(vec: const DpopVector&, stats: SuiteStats&) {
 
 fn assign_dpop_field(reader: json::Reader&, key: const u8[:], vec: DpopVector&, bad: bool&) {
     let _ = json::peek(reader);
-    if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
-    if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
-    if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
+    if key == "id" { if !goose_core::read_json_string_into(reader, vec.id) { bad = true; } return; }
+    if key == "rfc" { if !goose_core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
+    if key == "mode" { if !goose_core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
     if key == "polarity" {
-        if !core::read_json_string_into(reader, vec.polarity) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.polarity) { bad = true; }
         return;
     }
     if key == "seed_b64u" {
-        if !core::read_json_string_into(reader, vec.seed_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.seed_b64u) { bad = true; }
         return;
     }
     if key == "pub_b64u" {
-        if !core::read_json_string_into(reader, vec.pub_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.pub_b64u) { bad = true; }
         return;
     }
     if key == "header_json" {
-        if !core::read_json_string_into(reader, vec.header_json) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.header_json) { bad = true; }
         return;
     }
     if key == "claims_json" {
-        if !core::read_json_string_into(reader, vec.claims_json) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.claims_json) { bad = true; }
         return;
     }
     if key == "method" {
-        if !core::read_json_string_into(reader, vec.method) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.method) { bad = true; }
         return;
     }
-    if key == "uri" { if !core::read_json_string_into(reader, vec.uri) { bad = true; } return; }
+    if key == "uri" { if !goose_core::read_json_string_into(reader, vec.uri) { bad = true; } return; }
     if key == "expected_method" {
-        if !core::read_json_string_into(reader, vec.expected_method) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_method) { bad = true; }
         return;
     }
     if key == "expected_uri" {
-        if !core::read_json_string_into(reader, vec.expected_uri) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_uri) { bad = true; }
         return;
     }
     if key == "access_token" {
-        if !core::read_json_string_into(reader, vec.access_token) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.access_token) { bad = true; }
         return;
     }
-    if key == "nonce" { if !core::read_json_string_into(reader, vec.nonce) { bad = true; } return; }
-    if key == "jti" { if !core::read_json_string_into(reader, vec.jti) { bad = true; } return; }
+    if key == "nonce" { if !goose_core::read_json_string_into(reader, vec.nonce) { bad = true; } return; }
+    if key == "jti" { if !goose_core::read_json_string_into(reader, vec.jti) { bad = true; } return; }
     if key == "alt_jti" {
-        if !core::read_json_string_into(reader, vec.alt_jti) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.alt_jti) { bad = true; }
         return;
     }
     if key == "expected_jkt" {
-        if !core::read_json_string_into(reader, vec.expected_jkt) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_jkt) { bad = true; }
         return;
     }
     if key == "expected_alg" {
-        if !core::read_json_string_into(reader, vec.expected_alg) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_alg) { bad = true; }
         return;
     }
     if key == "now_sec" { if !read_json_i64(reader, vec.now_sec) { bad = true; } return; }
@@ -862,17 +864,17 @@ fn eval_digest_vector(vec: const DigestVector&, runner: VectorRunner&) {
 
 fn assign_digest_field(reader: json::Reader&, key: const u8[:], vec: DigestVector&, bad: bool&) {
     let _ = json::peek(reader);
-    if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
-    if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
-    if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
+    if key == "id" { if !goose_core::read_json_string_into(reader, vec.id) { bad = true; } return; }
+    if key == "rfc" { if !goose_core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
+    if key == "mode" { if !goose_core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
     if key == "polarity" {
-        if !core::read_json_string_into(reader, vec.polarity) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.polarity) { bad = true; }
         return;
     }
-    if key == "alg" { if !core::read_json_string_into(reader, vec.alg) { bad = true; } return; }
-    if key == "body" { if !core::read_json_string_into(reader, vec.body) { bad = true; } return; }
+    if key == "alg" { if !goose_core::read_json_string_into(reader, vec.alg) { bad = true; } return; }
+    if key == "body" { if !goose_core::read_json_string_into(reader, vec.body) { bad = true; } return; }
     if key == "header_value" {
-        if !core::read_json_string_into(reader, vec.header_value) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.header_value) { bad = true; }
         return;
     }
     if key == "chunks" {
@@ -880,7 +882,7 @@ fn assign_digest_field(reader: json::Reader&, key: const u8[:], vec: DigestVecto
         json::each_element(reader) {
             let _ = json::peek(reader);
             var ch: u8[..128] = [];
-            if !core::read_json_string_into(reader, ch) || !vec.chunks.try_push(ch) {
+            if !goose_core::read_json_string_into(reader, ch) || !vec.chunks.try_push(ch) {
                 bad = true;
             }
         };
@@ -1011,55 +1013,55 @@ fn eval_sig_vector(vec: const SigVector&, runner: VectorRunner&) {
 
 fn assign_sig_field(reader: json::Reader&, key: const u8[:], vec: SigVector&, bad: bool&) {
     let _ = json::peek(reader);
-    if key == "id" { if !core::read_json_string_into(reader, vec.id) { bad = true; } return; }
-    if key == "rfc" { if !core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
-    if key == "mode" { if !core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
+    if key == "id" { if !goose_core::read_json_string_into(reader, vec.id) { bad = true; } return; }
+    if key == "rfc" { if !goose_core::read_json_string_into(reader, vec.rfc) { bad = true; } return; }
+    if key == "mode" { if !goose_core::read_json_string_into(reader, vec.mode) { bad = true; } return; }
     if key == "polarity" {
-        if !core::read_json_string_into(reader, vec.polarity) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.polarity) { bad = true; }
         return;
     }
     if key == "method" {
-        if !core::read_json_string_into(reader, vec.method) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.method) { bad = true; }
         return;
     }
-    if key == "url" { if !core::read_json_string_into(reader, vec.url) { bad = true; } return; }
+    if key == "url" { if !goose_core::read_json_string_into(reader, vec.url) { bad = true; } return; }
     if key == "content_type" {
-        if !core::read_json_string_into(reader, vec.content_type) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.content_type) { bad = true; }
         return;
     }
-    if key == "label" { if !core::read_json_string_into(reader, vec.label) { bad = true; } return; }
+    if key == "label" { if !goose_core::read_json_string_into(reader, vec.label) { bad = true; } return; }
     if key == "key_id" {
-        if !core::read_json_string_into(reader, vec.key_id) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.key_id) { bad = true; }
         return;
     }
-    if key == "alg" { if !core::read_json_string_into(reader, vec.alg) { bad = true; } return; }
-    if key == "key" { if !core::read_json_string_into(reader, vec.key) { bad = true; } return; }
+    if key == "alg" { if !goose_core::read_json_string_into(reader, vec.alg) { bad = true; } return; }
+    if key == "key" { if !goose_core::read_json_string_into(reader, vec.key) { bad = true; } return; }
     if key == "verify_key" {
-        if !core::read_json_string_into(reader, vec.verify_key) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.verify_key) { bad = true; }
         return;
     }
     if key == "seed_b64u" {
-        if !core::read_json_string_into(reader, vec.seed_b64u) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.seed_b64u) { bad = true; }
         return;
     }
     if key == "signature_input" {
-        if !core::read_json_string_into(reader, vec.signature_input) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.signature_input) { bad = true; }
         return;
     }
     if key == "signature" {
-        if !core::read_json_string_into(reader, vec.signature) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.signature) { bad = true; }
         return;
     }
     if key == "expected_sig_base" {
-        if !core::read_json_string_into(reader, vec.expected_sig_base) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.expected_sig_base) { bad = true; }
         return;
     }
     if key == "tamper_content_type" {
-        if !core::read_json_string_into(reader, vec.tamper_content_type) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.tamper_content_type) { bad = true; }
         return;
     }
     if key == "tamper_method" {
-        if !core::read_json_string_into(reader, vec.tamper_method) { bad = true; }
+        if !goose_core::read_json_string_into(reader, vec.tamper_method) { bad = true; }
         return;
     }
     if key == "components" {
@@ -1067,7 +1069,7 @@ fn assign_sig_field(reader: json::Reader&, key: const u8[:], vec: SigVector&, ba
         json::each_element(reader) {
             let _ = json::peek(reader);
             var comp: u8[..96] = [];
-            if !core::read_json_string_into(reader, comp) || !vec.components.try_push(comp) {
+            if !goose_core::read_json_string_into(reader, comp) || !vec.components.try_push(comp) {
                 bad = true;
             }
         };

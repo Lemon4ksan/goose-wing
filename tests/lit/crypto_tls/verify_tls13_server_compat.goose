@@ -16,6 +16,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -1392,7 +1394,7 @@ fn test_pure_endpoint_compat() {
     let hn, h_st = tls::tls_endpoint_drain_wire(hrr_srv, hrr_wire[..]);
     assert(h_st == tls::TlsBackendStatus.Ok && hn > 43);
     assert(hrr_wire[0] == rfc::TLS_CONTENT_HANDSHAKE);
-    let rec_len = core::read_be_u16(hrr_wire[..], 3) as i64;
+    let rec_len = goose_core::read_be_u16(hrr_wire[..], 3) as i64;
     var parsed_hrr = tls::ParsedServerHello { .. };
     assert(tls::parse_live_server_hello(hrr_wire[5..5 + rec_len], parsed_hrr));
     assert(parsed_hrr.is_hrr && parsed_hrr.selected_group == rfc::GROUP_X25519);
@@ -1417,8 +1419,8 @@ fn append_sealed_hs_chunks(
     var ct_rec: u8[16640] = [0; 16640];
     var off:    i64       = 0;
     while off < hs_msg.len {
-        let end_off = min(core::add_sat_i64(off, chunk_limit), hs_msg.len);
-        let needed = core::add_sat_i64(end_off - off, 32);
+        let end_off = min(goose_core::add_sat_i64(off, chunk_limit), hs_msg.len);
+        let needed = goose_core::add_sat_i64(end_off - off, 32);
         let s_len, _, ok_s = tls::record_seal_into(
             cipher_suite,
             hs_key,
@@ -1562,7 +1564,7 @@ thread_fn slow_trickle_server_worker(listener_fd: i64) {
     var off: i64 = 0;
     while off < sh_rec.len {
         sleep_ms(80);
-        let end_off = min(core::add_sat_i64(off, step_len), sh_rec.len);
+        let end_off = min(goose_core::add_sat_i64(off, step_len), sh_rec.len);
         if net::fd_send(conn, sh_rec[off..end_off]) <= 0 { break; }
         off = end_off;
     }
@@ -1623,7 +1625,7 @@ fn drive_pure_client_with_big_cert(
     var ch_wire: u8[4096] = [0; 4096];
     let ch_n, st_cw = tls::tls_endpoint_drain_wire(cli, ch_wire[..]);
     assert(st_cw == tls::TlsBackendStatus.Ok && ch_n > 5);
-    let ch_rec_len = core::read_be_u16(ch_wire[..], 3) as i64;
+    let ch_rec_len = goose_core::read_be_u16(ch_wire[..], 3) as i64;
     let ch_msg = ch_wire[5..5 + ch_rec_len];
 
     var ch_choice = tls_internal::ServerClientHelloChoice { .. };
@@ -1727,10 +1729,10 @@ fn drive_pure_client_with_big_cert(
 
     var woff: i64 = 0;
     while woff < wire_in.len {
-        let step_sz = min(core::add_sat_i64(woff, 12000), wire_in.len);
+        let step_sz = min(goose_core::add_sat_i64(woff, 12000), wire_in.len);
         let fed, st_f = tls::tls_endpoint_feed_wire(cli, wire_in[woff..step_sz]);
         assert(st_f == tls::TlsBackendStatus.Ok && fed > 0);
-        woff = core::add_sat_i64(woff, fed);
+        woff = goose_core::add_sat_i64(woff, fed);
         let st_h = tls::tls_endpoint_step_handshake(cli);
         assert(st_h == tls::TlsBackendStatus.Ok || st_h == tls::TlsBackendStatus.WantRead);
     }

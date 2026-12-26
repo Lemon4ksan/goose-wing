@@ -6,6 +6,7 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.math;
 import core.io.types;
 
@@ -36,7 +37,7 @@ fn cap(rb: const RingBuffer&) -> i64 {
 }
 
 fn available(rb: const RingBuffer&) -> i64 {
-    return core::sub_sat_i64(4096, rb.count);
+    return goose_core::sub_sat_i64(4096, rb.count);
 }
 
 fn is_empty(rb: const RingBuffer&) -> bool {
@@ -153,8 +154,8 @@ fn peek(rb: const RingBuffer&, dst: u8[:]) -> i64 {
 fn discard(rb: RingBuffer&, n: i64) -> i64 {
     guard n > 0 && rb.count > 0 else { return 0; }
     let to_drop = min(n, rb.count);
-    rb.head = core::add_sat_i64(rb.head, to_drop) & 4095;
-    rb.count = core::sub_sat_i64(rb.count, to_drop);
+    rb.head = goose_core::add_sat_i64(rb.head, to_drop) & 4095;
+    rb.count = goose_core::sub_sat_i64(rb.count, to_drop);
     if rb.count == 0 {
         rb.head = 0;
         rb.tail = 0;
@@ -206,8 +207,8 @@ fn commit_written(rb: RingBuffer&, n: i64) -> IoError {
     guard n >= 0 else { return IoError.InvalidArgument; }
     guard n <= available(rb) else { return IoError.BufferFull; }
     guard n > 0 else { return IoError.None; }
-    rb.tail = core::add_sat_i64(rb.tail, n) & 4095;
-    rb.count = core::add_sat_i64(rb.count, n);
+    rb.tail = goose_core::add_sat_i64(rb.tail, n) & 4095;
+    rb.count = goose_core::add_sat_i64(rb.count, n);
     return IoError.None;
 }
 
@@ -225,7 +226,7 @@ fn contiguous_readable(rb: const RingBuffer&) -> const u8[:] {
 //   returns: rb.storage[0..8], post: rb.head = 0, rb.tail = 8
 fn contiguous_readable_slice(rb: RingBuffer&) -> const u8[:] {
     guard rb.count > 0 else { return ""; }
-    if core::add_sat_i64(rb.head, rb.count) > rb.storage.len {
+    if goose_core::add_sat_i64(rb.head, rb.count) > rb.storage.len {
         realign_ring(rb);
     }
     return contiguous_readable(rb);

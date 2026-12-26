@@ -17,6 +17,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .frames;
@@ -115,7 +116,7 @@ fn on_probe_acked(d: Dplpmtud&, acked_size: u32, now_ms: u64 = 0) -> bool {
             d.probed_size = quic_internal::get_candidate_pmtu(d.probe_idx);
         } else {
             d.state = DplpmtudState.SearchComplete;
-            d.search_timer_ms = core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
+            d.search_timer_ms = goose_core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
         }
         return true;
     }
@@ -141,7 +142,7 @@ fn on_probe_lost(d: Dplpmtud&, lost_size: u32, now_ms: u64 = 0) -> bool {
             d.state = DplpmtudState.SearchComplete;
             d.probe_count = 0;
             d.probed_size = d.current_pmtu;
-            d.search_timer_ms = core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
+            d.search_timer_ms = goose_core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
             return false;
         }
         if d.state == DplpmtudState.SearchComplete {
@@ -150,7 +151,7 @@ fn on_probe_lost(d: Dplpmtud&, lost_size: u32, now_ms: u64 = 0) -> bool {
             d.probed_size = rfc::PMTU_BASE;
             d.probe_count = 0;
             d.probe_idx = 0;
-            d.search_timer_ms = core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
+            d.search_timer_ms = goose_core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
             return false;
         }
     }
@@ -161,7 +162,7 @@ fn on_probe_lost(d: Dplpmtud&, lost_size: u32, now_ms: u64 = 0) -> bool {
 fn on_search_timer(d: Dplpmtud&, now_ms: u64) {
     guard d.state == DplpmtudState.SearchComplete else { return; }
     if now_ms >= d.search_timer_ms {
-        d.search_timer_ms = core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
+        d.search_timer_ms = goose_core::add_sat_u64(now_ms, d.pmtu_raise_timer_ms);
         guard d.current_pmtu < d.max_pmtu else { return; }
         var next_idx: u32 = 1;
         if d.current_pmtu >= rfc::PMTU_INTERMEDIATE {

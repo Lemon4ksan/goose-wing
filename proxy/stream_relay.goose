@@ -18,6 +18,7 @@
 namespace wing_proxy;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -244,7 +245,7 @@ inline fn decode_single_head_block(
     tmp_hdrs:        http::HeaderMap&,
     out_sc:          i32&,
 ) -> i32 {
-    let hdr_end = core::fast_find_crlfcrlf(tail);
+    let hdr_end = goose_core::fast_find_crlfcrlf(tail);
     guard hdr_end >= 0 else {
         return if tail.len <= MAX_UPSTREAM_HEAD_BYTES { 0 } else { -1 };
     }
@@ -384,11 +385,11 @@ fn relay_init(
 }
 
 inline fn prepare_ring_space(ring: StreamRing&, wanted: i64) -> i64 {
-    let tail_avail = core::sub_sat_i64(ring.buf.cap, ring.buf.len);
+    let tail_avail = goose_core::sub_sat_i64(ring.buf.cap, ring.buf.len);
     if wanted > tail_avail && ring.read_pos > 0 {
         compact_stream_ring(ring);
     }
-    return core::sub_sat_i64(ring.buf.cap, ring.buf.len);
+    return goose_core::sub_sat_i64(ring.buf.cap, ring.buf.len);
 }
 
 fn relay_feed_chunked_dir(
@@ -451,7 +452,7 @@ fn relay_feed_dir(
         let take = min(capped, avail);
         guard take > 0 else { return 0, true; }
         guard feed_stream_chunk(ring, data[..take]) else { return 0, false; }
-        remaining = core::sub_sat_i64(remaining, take);
+        remaining = goose_core::sub_sat_i64(remaining, take);
         if remaining == 0 {
             done = true;
         }
@@ -537,15 +538,15 @@ inline fn calc_rate_limited_cap_for_elapsed(
     let rem_ns = eff_ns % 1000000000;
     let bps_hi = limit_rate_bps / 1000000000;
     let bps_lo = limit_rate_bps % 1000000000;
-    let whole_earned = core::mul_sat_u64(sec, limit_rate_bps);
-    let frac_earned = core::add_sat_u64(
-        core::mul_sat_u64(rem_ns, bps_hi),
-        core::mul_sat_u64(rem_ns, bps_lo) / 1000000000,
+    let whole_earned = goose_core::mul_sat_u64(sec, limit_rate_bps);
+    let frac_earned = goose_core::add_sat_u64(
+        goose_core::mul_sat_u64(rem_ns, bps_hi),
+        goose_core::mul_sat_u64(rem_ns, bps_lo) / 1000000000,
     );
-    let earned = core::add_sat_u64(whole_earned, frac_earned);
-    let allowed_total = core::add_sat_u64(burst, earned);
+    let earned = goose_core::add_sat_u64(whole_earned, frac_earned);
+    let allowed_total = goose_core::add_sat_u64(burst, earned);
     guard total_sent < allowed_total else { return 0; }
-    let budget = core::sub_sat_u64(allowed_total, total_sent);
+    let budget = goose_core::sub_sat_u64(allowed_total, total_sent);
     return min(slice_len, min(budget, 0x7FFFFFFF) as i64);
 }
 

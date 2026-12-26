@@ -17,9 +17,9 @@
 namespace wing_auth;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import json;
 import core;
-import security.ssrf;
 import rfc.http;
 import .types;
 import .internal;
@@ -33,8 +33,6 @@ import .jwks_internal;
 namespace auth_internal = wing_auth_internal;
 namespace core = wing_core;
 namespace rfc = wing_rfc;
-namespace security = wing_security;
-
 // Appends an Ed25519 verification key to `jwks` (RFC 8037 Section 2).
 fn add_ed25519_key(jwks: Jwks&, kid: const u8[:], pub_key: const u8[32]) -> bool {
     guard jwks.keys.len < jwks.keys.cap && kid.len <= 64 && auth_internal::has_nonzero_byte_32(pub_key) else {
@@ -260,8 +258,8 @@ fn zeroize_jwks(jwks: Jwks&) {
 // RFC 8725 Section 3.12: Validates that a remote JWKS URL uses HTTPS and targets no internal/SSRF host.
 fn is_safe_remote_jwks_url(raw_url: const u8[:]) -> bool {
     guard raw_url.len > 0 && raw_url.len <= 2048 else { return false; }
-    let view, err = core::parse_url_view(raw_url);
-    guard err == core::UrlParseError.None && view.valid && view.host.len > 0 && view.host.len <= 255 else {
+    let view, err = url::parse_view(raw_url);
+    guard err == url::ParseError.None && view.valid && view.host.len > 0 && view.host.len <= 255 else {
         return false;
     }
     guard view.scheme.eq_ascii_fold("https") else { return false; }
@@ -272,5 +270,5 @@ fn is_safe_remote_jwks_url(raw_url: const u8[:]) -> bool {
     view.host.to_lower_ascii(norm_host);
     let trimmed_host = norm_host[..].trim_end_byte('.');
     guard trimmed_host.len > 0 else { return false; }
-    return !security::is_forbidden_internal_host(trimmed_host);
+    return !url::is_forbidden_internal_host(trimmed_host);
 }

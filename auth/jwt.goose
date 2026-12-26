@@ -16,6 +16,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import json;
 import core;
 import rfc.http;
@@ -184,7 +185,8 @@ fn validate_jwt_claims_rules(
         return JwtError.TokenExpired;
     }
     if options.min_remaining_ttl_seconds > 0 {
-        guard claims.exp >= 0 && claims.exp >= core::add_sat_i64(now_unix_sec, options.min_remaining_ttl_seconds) else {
+        guard claims.exp >= 0
+            && claims.exp >= goose_core::add_sat_i64(now_unix_sec, options.min_remaining_ttl_seconds) else {
             return JwtError.TokenExpired;
         }
     }

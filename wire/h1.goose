@@ -17,6 +17,7 @@
 namespace wing_wire;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 
 namespace core = wing_core;
@@ -41,20 +42,20 @@ checkfree inline fn is_valid_h1_authority_target(target: const u8[:]) -> bool {
     guard target.len >= 3 && is_valid_h1_host_value(target) else { return false; }
     var port_off: i64 = 0;
     if target[0] == '[' {
-        let close_idx = core::index_of_byte(target, ']');
+        let close_idx = goose_core::index_of_byte(target, ']');
         guard close_idx > 1 && close_idx < target.len - 2 else { return false; }
         let rest = target[close_idx + 1..];
         guard rest.len >= 2 && rest[0] == ':' else { return false; }
         port_off = target.len - rest.len + 1;
     } else {
-        let col = core::index_of_byte(target, ':');
+        let col = goose_core::index_of_byte(target, ':');
         guard col > 0 && col < target.len - 1 else { return false; }
         port_off = col + 1;
     }
     guard port_off > 0 && port_off < target.len else { return false; }
     var port_val: i64 = 0;
     for b in target[port_off..] {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
         port_val = port_val * 10 + (b - '0');
         guard port_val <= 65535 else { return false; }
     }
@@ -472,7 +473,7 @@ fn scan_h1_wire_field_name(src: const u8[:]) -> i64, bool {
             guard j > 0 else { return 0, false; }
             return j, true;
         }
-        guard core::is_tchar(b) else { return 0, false; }
+        guard goose_core::is_tchar(b) else { return 0, false; }
     }
     return 0, false;
 }
@@ -536,12 +537,12 @@ fn decode_h1_response_head(
         out_headers.clear();
     };
 
-    let crlfcrlf_off = core::fast_find_crlfcrlf(raw);
+    let crlfcrlf_off = goose_core::fast_find_crlfcrlf(raw);
     guard crlfcrlf_off >= 0 && crlfcrlf_off <= raw.len else {
         return 0, http::HeaderParseError.Incomplete;
     }
     let head_no_end = raw[..crlfcrlf_off];
-    let body_offset = core::add_sat_i64(crlfcrlf_off, 4);
+    let body_offset = goose_core::add_sat_i64(crlfcrlf_off, 4);
 
     let status_line, headers_no_end, has_crlf = head_no_end.split_once("\r\n");
     if !has_crlf {
@@ -552,7 +553,7 @@ fn decode_h1_response_head(
         }
         out_headers.status_code = out_status;
         out_headers.http_major = 1;
-        out_headers.http_minor = if core::starts_with(head_no_end, "HTTP/1.0 ") { 0 } else { 1 };
+        out_headers.http_minor = if goose_core::starts_with(head_no_end, "HTTP/1.0 ") { 0 } else { 1 };
         committed = true;
         return body_offset, http::HeaderParseError.None;
     }
@@ -562,7 +563,7 @@ fn decode_h1_response_head(
           parse_h1_wire_status_line(status_line, out_status) else {
         return 0, http::HeaderParseError.MalformedStatusLine;
     }
-    let minor: u8 = if core::starts_with(status_line, "HTTP/1.0 ") { 0 } else { 1 };
+    let minor: u8 = if goose_core::starts_with(status_line, "HTTP/1.0 ") { 0 } else { 1 };
 
     if headers_no_end.len == 0 {
         out_headers.status_code = out_status;

@@ -16,6 +16,8 @@
 namespace wing_client;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import json;
 import core;
 import rfc.http;
@@ -101,8 +103,8 @@ inline fn is_allowed_acme_session_url(
     let eff_ref = if ref_url.len > 0 { ref_url } else { url };
     let allow_http = acme_allow_http(sess, eff_ref);
     guard auth::is_valid_acme_http_url(url, allow_http) else { return false; }
-    let parsed, err = core::parse_url(url);
-    guard err == core::UrlParseError.None && parsed.valid else { return false; }
+    let parsed, err = url::parse(url);
+    guard err == url::ParseError.None && parsed.valid else { return false; }
     if !allow_http && parsed.scheme() != "https" { return false; }
     return validate_url_against_ssrf(parsed, sess.ssrf_guard) == RedirectError.None;
 }
@@ -147,7 +149,7 @@ fn is_acme_bad_nonce_problem(body: const u8[:]) -> bool {
     var err_type: u8[..128] = [];
     json::each_member(reader) { key =>
         if !key.contains('\\') && key == "type" && json::peek(reader) == '"' {
-            if core::read_json_string_into(reader, err_type) &&
+            if goose_core::read_json_string_into(reader, err_type) &&
                 err_type[..] == ACME_ERR_BAD_NONCE {
                 is_bad_nonce = true;
             }
@@ -292,7 +294,7 @@ fn build_acme_new_account_json(contact_email: const u8[:], out: u8[>..]&) -> boo
     out.append("{\"termsOfServiceAgreed\":true");
     if contact_email.len > 0 {
         guard contact_email.validate_utf8() &&
-            core::swar_find_ctl(contact_email) == contact_email.len &&
+            goose_core::swar_find_ctl(contact_email) == contact_email.len &&
             !contact_email.contains_byte(0x7F) &&
             !contact_email.contains_byte(' ') else {
             out.clear();
@@ -304,7 +306,7 @@ fn build_acme_new_account_json(contact_email: const u8[:], out: u8[>..]&) -> boo
             return false;
         }
         out.append(",\"contact\":[");
-        core::format_json_string(out, mailto_buf[..]);
+        goose_core::format_json_string(out, mailto_buf[..]);
         out.push(']');
     }
     out.push('}');
@@ -363,7 +365,7 @@ fn build_acme_new_order_json(domains: const u8[..255][:], out: u8[>..]&) -> bool
     for &dom, idx in domains {
         if idx > 0 { out.push(','); }
         out.append("{\"type\":\"dns\",\"value\":");
-        core::format_json_string(out, dom[..]);
+        goose_core::format_json_string(out, dom[..]);
         out.push('}');
     }
     out.append("]}");
@@ -486,8 +488,8 @@ inline fn is_pollable_order_status(status: auth::AcmeOrderStatus) -> bool {
 }
 
 inline fn sleep_acme_poll_interval(poll_interval_ms: i64, idx: i64, attempts: i64) {
-    guard poll_interval_ms > 0 && core::add_sat_i64(idx, 1) < attempts else { return; }
-    let sleep_ns = core::mul_sat_i64(poll_interval_ms, core::MILLISECOND);
+    guard poll_interval_ms > 0 && goose_core::add_sat_i64(idx, 1) < attempts else { return; }
+    let sleep_ns = goose_core::mul_sat_i64(poll_interval_ms, core::MILLISECOND);
     core::sleep(core::Duration { nanos: sleep_ns });
 }
 
@@ -532,7 +534,7 @@ fn finalize_acme_order(
     core::base64url_encode(csr_der, csr_b64);
 
     var payload: u8[>..] = "{\"csr\":";
-    core::format_json_string(payload, csr_b64[..]);
+    goose_core::format_json_string(payload, csr_b64[..]);
     payload.push('}');
 
     var resp = http::Response { .. };
@@ -571,7 +573,7 @@ fn download_acme_cert_pem(
     }
     guard resp.status_code == rfc::STATUS_OK else { return false; }
     guard resp.body.len > 0 && resp.body.len <= ACME_MAX_PEM_CERT_BYTES else { return false; }
-    guard core::contains(resp.body[..], "BEGIN CERTIFICATE") else { return false; }
+    guard goose_core::contains(resp.body[..], "BEGIN CERTIFICATE") else { return false; }
     out_fullchain_pem.append(resp.body[..]);
     committed = true;
     return true;

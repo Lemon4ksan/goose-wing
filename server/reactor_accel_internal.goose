@@ -39,6 +39,7 @@
 namespace wing_server_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import slice_pool;
 import core;
 import rfc.http;
@@ -661,11 +662,11 @@ fn requeue_uring_short_tx_span(
     guard bid >= 0 else { return false; }
     let base_off, buf_cap = net::uring_tx_buf_span(bid);
     let total_rem = rem_len;
-    let left_len = core::sub_sat_i64(total_rem, sent);
+    let left_len = goose_core::sub_sat_i64(total_rem, sent);
     guard buf_cap > 0 && sent > 0 && total_rem <= buf_cap && left_len > 0 else { return false; }
-    let src_off = core::add_sat_i64(base_off, sent);
-    let src_end = core::add_sat_i64(base_off, total_rem);
-    let dst_end = core::add_sat_i64(base_off, left_len);
+    let src_off = goose_core::add_sat_i64(base_off, sent);
+    let src_end = goose_core::add_sat_i64(base_off, total_rem);
+    let dst_end = goose_core::add_sat_i64(base_off, left_len);
     guard base_off >= 0 && base_off <= dst_end && dst_end <= accel.slab.len
         && src_off >= base_off && src_off <= src_end && src_end <= accel.slab.len else {
         return false;
@@ -967,13 +968,13 @@ fn reactor_step_uring_completions<Stage>(
 }
 
 inline fn format_ipv4_octets<B>(a: u64, b: u64, c: u64, d: u64, out: B&) {
-    core::format_u64_dec(a, out);
+    goose_core::format_u64_dec(a, out);
     let _ = out.try_push('.');
-    core::format_u64_dec(b, out);
+    goose_core::format_u64_dec(b, out);
     let _ = out.try_push('.');
-    core::format_u64_dec(c, out);
+    goose_core::format_u64_dec(c, out);
     let _ = out.try_push('.');
-    core::format_u64_dec(d, out);
+    goose_core::format_u64_dec(d, out);
 }
 
 struct H3EncryptedConn {
@@ -1163,7 +1164,7 @@ inline fn h3_flush_single_edge_tx(
     let rem = full[pos..];
     let written, ok_w = quic::quic_server_stream_write(qep, tx.conn_id, tx.stream_id, rem, tx.fin);
     if written > 0 && written <= rem.len {
-        tx.sent = core::add_sat_i64(pos, written) as i32;
+        tx.sent = goose_core::add_sat_i64(pos, written) as i32;
     }
     if ok_w && written == rem.len {
         let was_resp = tx.is_resp;
@@ -1473,7 +1474,7 @@ fn h3_dispatch_edge_pipeline(
     var res = http::Response { .. };
     var future = server_internal::new_inline_handler_future(0);
     server::execute_pipeline(server.pipeline, server.timer, req_meta.peer_ip, req, req_meta.now_ns, res, future);
-    server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     return h3_encode_and_send_edge_response(
         qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, res, resp_wire, qpack_tx, served,
     );
@@ -2047,7 +2048,7 @@ inline fn h3_small_send_response(
         if req_rec.body.len > 0 { req.body.append(req_rec.body[..]); }
         var future = server_internal::new_inline_handler_future(0);
         server::execute_pipeline(server.pipeline, server.timer, conn_slot.peer_ip[..], req, now_ns, res, future);
-        server.requests_processed = core::add_sat_u64(server.requests_processed, 1);
+        server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
     }
     var extra_map = http::HeaderMap { .. };
     for &e in res.headers.entries {

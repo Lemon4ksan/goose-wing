@@ -17,6 +17,7 @@
 namespace wing_auth;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import http.request;
@@ -224,7 +225,7 @@ fn verify_dpop_token_request<B>(
 
 inline fn is_all_ascii_vchar(s: const u8[:]) -> bool {
     for b in s {
-        guard core::is_ascii_vchar(b) else { return false; }
+        guard goose_core::is_ascii_vchar(b) else { return false; }
     }
     return true;
 }
@@ -379,8 +380,8 @@ inline fn dpop_purge_and_scan_jti(
 ) -> bool {
     var write_idx: i64 = 0;
     var is_dup = false;
-    var same_lru_seq = core::U64_MAX;
-    var global_lru_seq = core::U64_MAX;
+    var same_lru_seq = goose_core::U64_MAX;
+    var global_lru_seq = goose_core::U64_MAX;
     same_jkt_count = 0;
     same_lru_idx = -1;
     global_lru_idx = -1;
@@ -429,7 +430,7 @@ fn check_and_record_dpop_jti_for_jkt(
     guard now_sec > 0 && ttl_sec >= 0 && max_skew_sec >= 0 else { return false; }
     guard jkt.len > 0 && jkt.len <= 128 && jti.len > 0 && jti.len <= 512 else { return false; }
 
-    cache.next_seq = core::add_sat_u64(cache.next_seq, 1);
+    cache.next_seq = goose_core::add_sat_u64(cache.next_seq, 1);
     let tick = cache.next_seq;
     let jkt_hash = core::sha256(jkt);
     let jti_hash = core::sha256(jti);
@@ -447,7 +448,7 @@ fn check_and_record_dpop_jti_for_jkt(
     let entry = DPoPJtiEntry {
         jkt_hash:       jkt_hash,
         jti_hash:       jti_hash,
-        expires_at_sec: core::add_sat_i64(base_sec, core::add_sat_i64(ttl_sec, max_skew_sec)),
+        expires_at_sec: goose_core::add_sat_i64(base_sec, goose_core::add_sat_i64(ttl_sec, max_skew_sec)),
         last_used_seq:  tick,
     };
     // RFC 9449 Section 11.1: Fail closed on saturation rather than evicting unexpired JTI entries.
@@ -469,7 +470,7 @@ fn check_and_record_dpop_jti(
     guard now_sec > 0 && ttl_sec >= 0 && max_skew_sec >= 0 else { return false; }
     guard jti.len > 0 && jti.len <= 512 else { return false; }
 
-    cache.next_seq = core::add_sat_u64(cache.next_seq, 1);
+    cache.next_seq = goose_core::add_sat_u64(cache.next_seq, 1);
     let tick = cache.next_seq;
     let zero_jkt: u8[32] = [0; 32];
     let jti_hash = core::sha256(jti);
@@ -490,7 +491,7 @@ fn check_and_record_dpop_jti(
     let entry = DPoPJtiEntry {
         jkt_hash:       zero_jkt,
         jti_hash:       jti_hash,
-        expires_at_sec: core::add_sat_i64(base_sec, core::add_sat_i64(ttl_sec, max_skew_sec)),
+        expires_at_sec: goose_core::add_sat_i64(base_sec, goose_core::add_sat_i64(ttl_sec, max_skew_sec)),
         last_used_seq:  tick,
     };
     return cache.entries.try_push(entry);

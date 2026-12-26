@@ -9,6 +9,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -25,7 +27,7 @@ fn fill_pattern(len: i64, out: u8[>..]&) {
 fn assert_digest_hex(actual: const u8[:], expected_hex: const u8[:]) {
     var got: u8[..256] = [];
     for i in actual.len {
-        core::format_u8_hex(actual[i], got, false);
+        goose_core::format_u8_hex(actual[i], got, false);
     }
     assert(got[..] == expected_hex);
 }

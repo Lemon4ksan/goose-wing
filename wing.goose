@@ -8,6 +8,8 @@ namespace wing;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import json;
 
 // ---- core & rfc subsystems (Layers 0-1) ------------------------------------
@@ -20,7 +22,6 @@ import rfc.h3_quic;
 import rfc.tls;
 import rfc.ws;
 import rfc.grpc;
-import rfc.dafsa;
 import rfc.psl;
 import rfc.huffman_tables_internal;
 import rfc.huffman;
@@ -48,7 +49,6 @@ import dns.doh;
 import dns.dot;
 
 import security.gcra;
-import security.ssrf;
 import security.crypto_jar;
 import security.csrf;
 import security.cors;

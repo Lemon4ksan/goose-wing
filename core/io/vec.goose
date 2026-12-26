@@ -7,8 +7,8 @@
 namespace wing_core;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.io.types;
-import core.math.arithmetic;
 
 struct IoVec {
     base: const u8[:] = "",
@@ -75,7 +75,7 @@ fn iovec_push(arr: IoVecArray&, chunk: const u8[:]) -> bool {
         iovec_compact(arr);
     }
     guard arr.entries.try_push(IoVec { base: chunk }) else { return false; }
-    arr.total_bytes = add_sat_i64(arr.total_bytes, chunk.len);
+    arr.total_bytes = goose_core::add_sat_i64(arr.total_bytes, chunk.len);
     return true;
 }
 
@@ -112,13 +112,13 @@ fn iovec_consume_head(arr: IoVecArray&, avail: i64, needed: i64) -> i64 {
         return 0;
     }
     if needed < eff_avail {
-        arr.head_offset = add_sat_i64(arr.head_offset, needed);
-        arr.total_bytes = max(0, sub_sat_i64(arr.total_bytes, needed));
+        arr.head_offset = goose_core::add_sat_i64(arr.head_offset, needed);
+        arr.total_bytes = max(0, goose_core::sub_sat_i64(arr.total_bytes, needed));
         return needed;
     }
-    arr.total_bytes = max(0, sub_sat_i64(arr.total_bytes, eff_avail));
+    arr.total_bytes = max(0, goose_core::sub_sat_i64(arr.total_bytes, eff_avail));
     if eff_avail < rem {
-        arr.head_offset = add_sat_i64(arr.head_offset, eff_avail);
+        arr.head_offset = goose_core::add_sat_i64(arr.head_offset, eff_avail);
     } else {
         arr.head += 1;
         arr.head_offset = 0;

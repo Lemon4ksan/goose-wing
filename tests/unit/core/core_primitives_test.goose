@@ -8,8 +8,10 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import json;
-import core from "../../..";
+import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import os;
 
 namespace core = wing_core;
@@ -570,65 +572,65 @@ fn test_http_date_rfc9110_and_attack_vectors(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_branchless_constant_time(t: lit::T&) {
     t.run("ct_is_zero_u32 and ct_is_zero_u64") { sub =>
-        sub.assert_eq(core::ct_is_zero_u32(0), 1, "0 is zero (u32)");
-        sub.assert_eq(core::ct_is_zero_u32(1), 0, "1 is not zero (u32)");
-        sub.assert_eq(core::ct_is_zero_u32(0x80000000), 0, "MSB set is not zero (u32)");
-        sub.assert_eq(core::ct_is_zero_u32(0xFFFFFFFF), 0, "all ones is not zero (u32)");
+        sub.assert_eq(goose_core::ct_is_zero_u32(0), 1, "0 is zero (u32)");
+        sub.assert_eq(goose_core::ct_is_zero_u32(1), 0, "1 is not zero (u32)");
+        sub.assert_eq(goose_core::ct_is_zero_u32(0x80000000), 0, "MSB set is not zero (u32)");
+        sub.assert_eq(goose_core::ct_is_zero_u32(0xFFFFFFFF), 0, "all ones is not zero (u32)");
 
-        sub.assert_eq(core::ct_is_zero_u64(0), 1, "0 is zero (u64)");
-        sub.assert_eq(core::ct_is_zero_u64(1), 0, "1 is not zero (u64)");
-        sub.assert_eq(core::ct_is_zero_u64(0x8000000000000000), 0, "MSB set is not zero (u64)");
-        sub.assert_eq(core::ct_is_zero_u64(0xFFFFFFFFFFFFFFFF), 0, "all ones is not zero (u64)");
+        sub.assert_eq(goose_core::ct_is_zero_u64(0), 1, "0 is zero (u64)");
+        sub.assert_eq(goose_core::ct_is_zero_u64(1), 0, "1 is not zero (u64)");
+        sub.assert_eq(goose_core::ct_is_zero_u64(0x8000000000000000), 0, "MSB set is not zero (u64)");
+        sub.assert_eq(goose_core::ct_is_zero_u64(0xFFFFFFFFFFFFFFFF), 0, "all ones is not zero (u64)");
     };
 
     t.run("ct_eq and ct_lt") { sub =>
-        sub.assert_eq(core::ct_eq_u32(42, 42), 1, "42 == 42");
-        sub.assert_eq(core::ct_eq_u32(42, 43), 0, "42 != 43");
+        sub.assert_eq(goose_core::ct_eq_u32(42, 42), 1, "42 == 42");
+        sub.assert_eq(goose_core::ct_eq_u32(42, 43), 0, "42 != 43");
 
-        sub.assert_eq(core::ct_lt_u32(10, 20), 1, "10 < 20 (u32)");
-        sub.assert_eq(core::ct_lt_u32(20, 20), 0, "20 !< 20 (u32)");
-        sub.assert_eq(core::ct_lt_u32(30, 20), 0, "30 !< 20 (u32)");
+        sub.assert_eq(goose_core::ct_lt_u32(10, 20), 1, "10 < 20 (u32)");
+        sub.assert_eq(goose_core::ct_lt_u32(20, 20), 0, "20 !< 20 (u32)");
+        sub.assert_eq(goose_core::ct_lt_u32(30, 20), 0, "30 !< 20 (u32)");
 
-        sub.assert_eq(core::ct_lt_u64(100, 200), 1, "100 < 200 (u64)");
-        sub.assert_eq(core::ct_lt_u64(200, 200), 0, "200 !< 200 (u64)");
-        sub.assert_eq(core::ct_lt_u64(300, 200), 0, "300 !< 200 (u64)");
+        sub.assert_eq(goose_core::ct_lt_u64(100, 200), 1, "100 < 200 (u64)");
+        sub.assert_eq(goose_core::ct_lt_u64(200, 200), 0, "200 !< 200 (u64)");
+        sub.assert_eq(goose_core::ct_lt_u64(300, 200), 0, "300 !< 200 (u64)");
     };
 
     t.run("ct_mask, ct_select, ct_min, ct_max") { sub =>
-        sub.assert_eq(core::ct_mask_u32(1), 0xFFFFFFFF, "mask(1) u32");
-        sub.assert_eq(core::ct_mask_u32(0), 0, "mask(0) u32");
-        sub.assert_eq(core::ct_mask_u64(1), 0xFFFFFFFFFFFFFFFF, "mask(1) u64");
-        sub.assert_eq(core::ct_mask_u64(0), 0, "mask(0) u64");
+        sub.assert_eq(goose_core::ct_mask_u32(1), 0xFFFFFFFF, "mask(1) u32");
+        sub.assert_eq(goose_core::ct_mask_u32(0), 0, "mask(0) u32");
+        sub.assert_eq(goose_core::ct_mask_u64(1), 0xFFFFFFFFFFFFFFFF, "mask(1) u64");
+        sub.assert_eq(goose_core::ct_mask_u64(0), 0, "mask(0) u64");
 
-        let mask_t = core::ct_mask_u32(1);
-        let mask_f = core::ct_mask_u32(0);
-        sub.assert_eq(core::ct_select_u32(mask_t, 555, 999), 555, "ct_select true (u32)");
-        sub.assert_eq(core::ct_select_u32(mask_f, 555, 999), 999, "ct_select false (u32)");
+        let mask_t = goose_core::ct_mask_u32(1);
+        let mask_f = goose_core::ct_mask_u32(0);
+        sub.assert_eq(goose_core::ct_select_u32(mask_t, 555, 999), 555, "ct_select true (u32)");
+        sub.assert_eq(goose_core::ct_select_u32(mask_f, 555, 999), 999, "ct_select false (u32)");
 
-        let mask64_t = core::ct_mask_u64(1);
-        let mask64_f = core::ct_mask_u64(0);
-        sub.assert_eq(core::ct_select_u64(mask64_t, 123456789012, 987654321098), 123456789012, "ct_select true (u64)");
-        sub.assert_eq(core::ct_select_u64(mask64_f, 123456789012, 987654321098), 987654321098, "ct_select false (u64)");
+        let mask64_t = goose_core::ct_mask_u64(1);
+        let mask64_f = goose_core::ct_mask_u64(0);
+        sub.assert_eq(goose_core::ct_select_u64(mask64_t, 123456789012, 987654321098), 123456789012, "ct_select true (u64)");
+        sub.assert_eq(goose_core::ct_select_u64(mask64_f, 123456789012, 987654321098), 987654321098, "ct_select false (u64)");
 
-        sub.assert_eq(core::ct_min_u64(500, 1000), 500, "min_u64");
-        sub.assert_eq(core::ct_max_u64(500, 1000), 1000, "max_u64");
+        sub.assert_eq(goose_core::ct_min_u64(500, 1000), 500, "min_u64");
+        sub.assert_eq(goose_core::ct_max_u64(500, 1000), 1000, "max_u64");
     };
 
     t.run("ct_abs_i64, ct_min_i64, ct_max_i64, and clamp_i64") { sub =>
-        sub.assert_eq(core::ct_abs_i64(500), 500, "abs(500)");
-        sub.assert_eq(core::ct_abs_i64(-500), 500, "abs(-500)");
-        sub.assert_eq(core::ct_abs_i64(0), 0, "abs(0)");
+        sub.assert_eq(goose_core::ct_abs_i64(500), 500, "abs(500)");
+        sub.assert_eq(goose_core::ct_abs_i64(-500), 500, "abs(-500)");
+        sub.assert_eq(goose_core::ct_abs_i64(0), 0, "abs(0)");
 
-        sub.assert_eq(core::ct_min_i64(core::I64_MIN, core::I64_MAX), core::I64_MIN, "ct_min_i64 extremes");
-        sub.assert_eq(core::ct_min_i64(core::I64_MAX, core::I64_MIN), core::I64_MIN, "ct_min_i64 extremes rev");
-        sub.assert_eq(core::ct_max_i64(core::I64_MIN, core::I64_MAX), core::I64_MAX, "ct_max_i64 extremes");
-        sub.assert_eq(core::ct_max_i64(core::I64_MAX, core::I64_MIN), core::I64_MAX, "ct_max_i64 extremes rev");
+        sub.assert_eq(goose_core::ct_min_i64(goose_core::I64_MIN, goose_core::I64_MAX), goose_core::I64_MIN, "ct_min_i64 extremes");
+        sub.assert_eq(goose_core::ct_min_i64(goose_core::I64_MAX, goose_core::I64_MIN), goose_core::I64_MIN, "ct_min_i64 extremes rev");
+        sub.assert_eq(goose_core::ct_max_i64(goose_core::I64_MIN, goose_core::I64_MAX), goose_core::I64_MAX, "ct_max_i64 extremes");
+        sub.assert_eq(goose_core::ct_max_i64(goose_core::I64_MAX, goose_core::I64_MIN), goose_core::I64_MAX, "ct_max_i64 extremes rev");
 
-        sub.assert_eq(core::clamp_i64(-5, 10, 20), 10, "clamp_i64 below");
-        sub.assert_eq(core::clamp_i64(15, 10, 20), 15, "clamp_i64 within");
-        sub.assert_eq(core::clamp_i64(25, 10, 20), 20, "clamp_i64 above");
-        sub.assert_eq(core::clamp_i64(core::I64_MIN, -100, 100), -100, "clamp_i64 I64_MIN");
-        sub.assert_eq(core::clamp_i64(core::I64_MAX, -100, 100), 100, "clamp_i64 I64_MAX");
+        sub.assert_eq(goose_core::clamp_i64(-5, 10, 20), 10, "clamp_i64 below");
+        sub.assert_eq(goose_core::clamp_i64(15, 10, 20), 15, "clamp_i64 within");
+        sub.assert_eq(goose_core::clamp_i64(25, 10, 20), 20, "clamp_i64 above");
+        sub.assert_eq(goose_core::clamp_i64(goose_core::I64_MIN, -100, 100), -100, "clamp_i64 I64_MIN");
+        sub.assert_eq(goose_core::clamp_i64(goose_core::I64_MAX, -100, 100), 100, "clamp_i64 I64_MAX");
     };
 }
 
@@ -637,49 +639,49 @@ fn test_branchless_constant_time(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_saturation_and_checked_arithmetic(t: lit::T&) {
     t.run("Unsigned Saturation (add_sat, sub_sat, mul_sat)") { sub =>
-        sub.assert_eq(core::add_sat_u32(0xFFFFFFFF, 1), 0xFFFFFFFF, "add_sat_u32 overflow");
-        sub.assert_eq(core::add_sat_u32(100, 200), 300, "add_sat_u32 normal");
+        sub.assert_eq(goose_core::add_sat_u32(0xFFFFFFFF, 1), 0xFFFFFFFF, "add_sat_u32 overflow");
+        sub.assert_eq(goose_core::add_sat_u32(100, 200), 300, "add_sat_u32 normal");
 
-        sub.assert_eq(core::sub_sat_u32(10, 20), 0, "sub_sat_u32 underflow");
-        sub.assert_eq(core::sub_sat_u32(30, 10), 20, "sub_sat_u32 normal");
+        sub.assert_eq(goose_core::sub_sat_u32(10, 20), 0, "sub_sat_u32 underflow");
+        sub.assert_eq(goose_core::sub_sat_u32(30, 10), 20, "sub_sat_u32 normal");
 
-        sub.assert_eq(core::add_sat_u64(core::U64_MAX, 1), core::U64_MAX, "add_sat_u64 overflow");
-        sub.assert_eq(core::add_sat_u64(500, 500), 1000, "add_sat_u64 normal");
+        sub.assert_eq(goose_core::add_sat_u64(goose_core::U64_MAX, 1), goose_core::U64_MAX, "add_sat_u64 overflow");
+        sub.assert_eq(goose_core::add_sat_u64(500, 500), 1000, "add_sat_u64 normal");
 
-        sub.assert_eq(core::sub_sat_u64(10, 20), 0, "sub_sat_u64 underflow");
-        sub.assert_eq(core::sub_sat_u64(50, 20), 30, "sub_sat_u64 normal");
+        sub.assert_eq(goose_core::sub_sat_u64(10, 20), 0, "sub_sat_u64 underflow");
+        sub.assert_eq(goose_core::sub_sat_u64(50, 20), 30, "sub_sat_u64 normal");
 
-        sub.assert_eq(core::mul_sat_u32(0x80000000, 2), 0xFFFFFFFF, "mul_sat_u32 overflow");
-        sub.assert_eq(core::mul_sat_u32(20, 30), 600, "mul_sat_u32 normal");
+        sub.assert_eq(goose_core::mul_sat_u32(0x80000000, 2), 0xFFFFFFFF, "mul_sat_u32 overflow");
+        sub.assert_eq(goose_core::mul_sat_u32(20, 30), 600, "mul_sat_u32 normal");
 
-        sub.assert_eq(core::mul_sat_u64(0x8000000000000000, 2), core::U64_MAX, "mul_sat_u64 overflow");
-        sub.assert_eq(core::mul_sat_u64(1000, 2000), 2000000, "mul_sat_u64 normal");
+        sub.assert_eq(goose_core::mul_sat_u64(0x8000000000000000, 2), goose_core::U64_MAX, "mul_sat_u64 overflow");
+        sub.assert_eq(goose_core::mul_sat_u64(1000, 2000), 2000000, "mul_sat_u64 normal");
     };
 
     t.run("shl_sat_u64 and Signed Saturation") { sub =>
-        sub.assert_eq(core::shl_sat_u64(1, 64), core::U64_MAX, "shl_sat shift == 64");
-        sub.assert_eq(core::shl_sat_u64(1, 100), core::U64_MAX, "shl_sat shift > 64");
-        sub.assert_eq(core::shl_sat_u64(0x8000000000000000, 1), core::U64_MAX, "shl_sat bit loss");
-        sub.assert_eq(core::shl_sat_u64(10, 3), 80, "shl_sat normal 10 << 3");
-        sub.assert_eq(core::shl_sat_u64(0, 100), 0, "shl_sat 0 shifted is 0");
+        sub.assert_eq(goose_core::shl_sat_u64(1, 64), goose_core::U64_MAX, "shl_sat shift == 64");
+        sub.assert_eq(goose_core::shl_sat_u64(1, 100), goose_core::U64_MAX, "shl_sat shift > 64");
+        sub.assert_eq(goose_core::shl_sat_u64(0x8000000000000000, 1), goose_core::U64_MAX, "shl_sat bit loss");
+        sub.assert_eq(goose_core::shl_sat_u64(10, 3), 80, "shl_sat normal 10 << 3");
+        sub.assert_eq(goose_core::shl_sat_u64(0, 100), 0, "shl_sat 0 shifted is 0");
 
-        sub.assert_eq(core::add_sat_i64(core::I64_MAX - 5, 10), core::I64_MAX, "add_sat_i64 positive ovf");
-        sub.assert_eq(core::add_sat_i64(core::I64_MIN + 5, -10), core::I64_MIN, "add_sat_i64 negative ovf");
-        sub.assert_eq(core::add_sat_i64(100, -30), 70, "add_sat_i64 normal");
+        sub.assert_eq(goose_core::add_sat_i64(goose_core::I64_MAX - 5, 10), goose_core::I64_MAX, "add_sat_i64 positive ovf");
+        sub.assert_eq(goose_core::add_sat_i64(goose_core::I64_MIN + 5, -10), goose_core::I64_MIN, "add_sat_i64 negative ovf");
+        sub.assert_eq(goose_core::add_sat_i64(100, -30), 70, "add_sat_i64 normal");
 
-        sub.assert_eq(core::sub_sat_i64(core::I64_MIN + 5, 10), core::I64_MIN, "sub_sat_i64 negative ovf");
-        sub.assert_eq(core::sub_sat_i64(core::I64_MAX - 5, -10), core::I64_MAX, "sub_sat_i64 positive ovf");
-        sub.assert_eq(core::sub_sat_i64(100, 30), 70, "sub_sat_i64 normal");
+        sub.assert_eq(goose_core::sub_sat_i64(goose_core::I64_MIN + 5, 10), goose_core::I64_MIN, "sub_sat_i64 negative ovf");
+        sub.assert_eq(goose_core::sub_sat_i64(goose_core::I64_MAX - 5, -10), goose_core::I64_MAX, "sub_sat_i64 positive ovf");
+        sub.assert_eq(goose_core::sub_sat_i64(100, 30), 70, "sub_sat_i64 normal");
     };
 
     t.run("Checked Arithmetic") { sub =>
-        let c_u64_ovf = core::add_checked_u64(core::U64_MAX, 1);
+        let c_u64_ovf = goose_core::add_checked_u64(goose_core::U64_MAX, 1);
         sub.assert_eq(c_u64_ovf.overflow, true, "add_checked_u64 ovf flag");
 
-        let c_i64_ovf = core::mul_checked_i64(core::I64_MAX, 2);
+        let c_i64_ovf = goose_core::mul_checked_i64(goose_core::I64_MAX, 2);
         sub.assert_eq(c_i64_ovf.overflow, true, "mul_checked_i64 ovf flag");
 
-        let c_i64_ok = core::mul_checked_i64(10, -5);
+        let c_i64_ok = goose_core::mul_checked_i64(10, -5);
         sub.assert_eq(c_i64_ok.overflow, false, "mul_checked_i64 ok flag");
         sub.assert_eq(c_i64_ok.value, -50, "mul_checked_i64 ok val");
     };
@@ -690,36 +692,36 @@ fn test_saturation_and_checked_arithmetic(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_wide_multiplication_and_wymum(t: lit::T&) {
     t.run("mul_wide_u64 Standard Vectors") { sub =>
-        let lo0, hi0 = core::mul_wide_u64(0, 123456789);
+        let lo0, hi0 = goose_core::mul_wide_u64(0, 123456789);
         sub.assert_eq(lo0, 0, "mul_wide 0 * X lo");
         sub.assert_eq(hi0, 0, "mul_wide 0 * X hi");
 
-        let lo1, hi1 = core::mul_wide_u64(1, 123456789);
+        let lo1, hi1 = goose_core::mul_wide_u64(1, 123456789);
         sub.assert_eq(lo1, 123456789, "mul_wide 1 * X lo");
         sub.assert_eq(hi1, 0, "mul_wide 1 * X hi");
 
         // 2^32 * 2^32 = 2^64 (lo = 0, hi = 1)
-        let lo2, hi2 = core::mul_wide_u64(0x100000000, 0x100000000);
+        let lo2, hi2 = goose_core::mul_wide_u64(0x100000000, 0x100000000);
         sub.assert_eq(lo2, 0, "2^32 * 2^32 lo");
         sub.assert_eq(hi2, 1, "2^32 * 2^32 hi");
 
         // (2^64 - 1) * (2^64 - 1) = 2^128 - 2^65 + 1 -> lo = 1, hi = 0xFFFFFFFFFFFFFFFE
-        let lo_max, hi_max = core::mul_wide_u64(core::U64_MAX, core::U64_MAX);
+        let lo_max, hi_max = goose_core::mul_wide_u64(goose_core::U64_MAX, goose_core::U64_MAX);
         sub.assert_eq(lo_max, 1, "MAX * MAX lo");
         sub.assert_eq(hi_max, 0xFFFFFFFFFFFFFFFE, "MAX * MAX hi");
     };
 
     t.run("wymum Invariant and Folding") { sub =>
-        let w0 = core::wymum(0, 0);
+        let w0 = goose_core::wymum(0, 0);
         sub.assert_eq(w0, 0, "wymum(0, 0) == 0");
 
-        let w1 = core::wymum(1, 1);
+        let w1 = goose_core::wymum(1, 1);
         sub.assert_eq(w1, 1, "wymum(1, 1) == 1");
 
         // wymum must mix lo ^ hi
-        let lo_m, hi_m = core::mul_wide_u64(0x100000000, 0x100000000);
+        let lo_m, hi_m = goose_core::mul_wide_u64(0x100000000, 0x100000000);
         let expected = lo_m ^ hi_m;
-        let w_cross = core::wymum(0x100000000, 0x100000000);
+        let w_cross = goose_core::wymum(0x100000000, 0x100000000);
         sub.assert_eq(w_cross, expected, "wymum mixes lo ^ hi correctly");
     };
 }
@@ -730,37 +732,37 @@ fn test_wide_multiplication_and_wymum(t: lit::T&) {
 fn test_bit_manipulation_and_endianness(t: lit::T&) {
     t.run("rotl32, rotr32, rotl64, rotr64") { sub =>
         let val32: u32 = 0x12345678;
-        let rot8 = core::rotl32(val32, 8);
+        let rot8 = goose_core::rotl32(val32, 8);
         sub.assert_eq(rot8, 0x34567812, "rotl32 by 8");
-        sub.assert_eq(core::rotr32(rot8, 8), val32, "rotr32 invert rotl32");
+        sub.assert_eq(goose_core::rotr32(rot8, 8), val32, "rotr32 invert rotl32");
 
-        sub.assert_eq(core::rotl32(val32, 0), val32, "rotl32 by 0");
-        sub.assert_eq(core::rotl32(val32, 32), val32, "rotl32 by 32");
+        sub.assert_eq(goose_core::rotl32(val32, 0), val32, "rotl32 by 0");
+        sub.assert_eq(goose_core::rotl32(val32, 32), val32, "rotl32 by 32");
 
         let val64: u64 = 0x0123456789ABCDEF;
-        let rot16 = core::rotl64(val64, 16);
+        let rot16 = goose_core::rotl64(val64, 16);
         sub.assert_eq(rot16, 0x456789ABCDEF0123, "rotl64 by 16");
-        sub.assert_eq(core::rotr64(rot16, 16), val64, "rotr64 invert rotl64");
+        sub.assert_eq(goose_core::rotr64(rot16, 16), val64, "rotr64 invert rotl64");
     };
 
     t.run("is_pow2_u64 and next_pow2_u64") { sub =>
-        sub.assert_eq(core::is_pow2_u64(0), false, "0 is not pow2 (u64)");
-        sub.assert_eq(core::is_pow2_u64(1), true, "1 is pow2 (u64)");
-        sub.assert_eq(core::is_pow2_u64(1024), true, "1024 is pow2 (u64)");
-        sub.assert_eq(core::is_pow2_u64(0x8000000000000000), true, "2^63 is pow2 (u64)");
-        sub.assert_eq(core::next_pow2_u64(5), 8, "next_pow2_u64(5)");
-        sub.assert_eq(core::next_pow2_u64(0x8000000000000001), 0x8000000000000000, "next_pow2 overflow clamp");
+        sub.assert_eq(goose_core::is_pow2_u64(0), false, "0 is not pow2 (u64)");
+        sub.assert_eq(goose_core::is_pow2_u64(1), true, "1 is pow2 (u64)");
+        sub.assert_eq(goose_core::is_pow2_u64(1024), true, "1024 is pow2 (u64)");
+        sub.assert_eq(goose_core::is_pow2_u64(0x8000000000000000), true, "2^63 is pow2 (u64)");
+        sub.assert_eq(goose_core::next_pow2_u64(5), 8, "next_pow2_u64(5)");
+        sub.assert_eq(goose_core::next_pow2_u64(0x8000000000000001), 0x8000000000000000, "next_pow2 overflow clamp");
     };
 
     t.run("Little-Endian and Big-Endian codecs") { sub =>
         let test_buf: u8[8] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
-        sub.assert_eq(core::read_le_u32(test_buf[..], 0), 0x04030201, "read_le_u32");
-        sub.assert_eq(core::read_le_u64(test_buf[..], 0), 0x0807060504030201, "read_le_u64");
+        sub.assert_eq(goose_core::read_le_u32(test_buf[..], 0), 0x04030201, "read_le_u32");
+        sub.assert_eq(goose_core::read_le_u64(test_buf[..], 0), 0x0807060504030201, "read_le_u64");
 
-        sub.assert_eq(core::read_be_u16(test_buf[..], 0), 0x0102, "read_be_u16");
-        sub.assert_eq(core::read_be_u24(test_buf[..], 0), 0x010203, "read_be_u24");
-        sub.assert_eq(core::read_be_u32(test_buf[..], 0), 0x01020304, "read_be_u32");
-        sub.assert_eq(core::read_be_u64(test_buf[..], 0), 0x0102030405060708, "read_be_u64");
+        sub.assert_eq(goose_core::read_be_u16(test_buf[..], 0), 0x0102, "read_be_u16");
+        sub.assert_eq(goose_core::read_be_u24(test_buf[..], 0), 0x010203, "read_be_u24");
+        sub.assert_eq(goose_core::read_be_u32(test_buf[..], 0), 0x01020304, "read_be_u32");
+        sub.assert_eq(goose_core::read_be_u64(test_buf[..], 0), 0x0102030405060708, "read_be_u64");
 
         var out: u8[..16] = [];
         core::append_u16_be(out, 0x1234);
@@ -775,18 +777,18 @@ fn test_bit_manipulation_and_endianness(t: lit::T&) {
         sub.assert_eq(out[3], 0x78, "append_u32_be byte 3");
 
         var at_buf: u8[8] = [0; 8];
-        core::write_be_u16_at(at_buf[..], 0, 0xA1B2);
+        goose_core::write_be_u16_at(at_buf[..], 0, 0xA1B2);
         sub.assert_eq(at_buf[0], 0xA1, "write_be_u16_at byte 0");
         sub.assert_eq(at_buf[1], 0xB2, "write_be_u16_at byte 1");
 
-        core::write_be_u32_at(at_buf[..], 2, 0x01020304);
+        goose_core::write_be_u32_at(at_buf[..], 2, 0x01020304);
         sub.assert_eq(at_buf[2], 0x01, "write_be_u32_at byte 0");
         sub.assert_eq(at_buf[5], 0x04, "write_be_u32_at byte 3");
 
-        core::write_be_u64_at(at_buf[..], 0, 0x1122334455667788);
+        goose_core::write_be_u64_at(at_buf[..], 0, 0x1122334455667788);
         sub.assert_eq(at_buf[0], 0x11, "write_be_u64_at byte 0");
         sub.assert_eq(at_buf[7], 0x88, "write_be_u64_at byte 7");
-        sub.assert_eq(core::read_be_u64(at_buf[..], 0), 0x1122334455667788, "read/write be_u64 roundtrip");
+        sub.assert_eq(goose_core::read_be_u64(at_buf[..], 0), 0x1122334455667788, "read/write be_u64 roundtrip");
     };
 }
 
@@ -795,22 +797,22 @@ fn test_bit_manipulation_and_endianness(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_euclidean_division_and_remainder(t: lit::T&) {
     t.run("rem_euclid_i64 strictly in [0, |b|)") { sub =>
-        sub.assert_eq(core::rem_euclid_i64(7, 3), 1, "7 % 3 == 1");
-        sub.assert_eq(core::rem_euclid_i64(-7, 3), 2, "-7 % 3 == 2 (Euclidean non-negative!)");
-        sub.assert_eq(core::rem_euclid_i64(7, -3), 1, "7 % -3 == 1");
-        sub.assert_eq(core::rem_euclid_i64(-7, -3), 2, "-7 % -3 == 2");
-        sub.assert_eq(core::rem_euclid_i64(0, 5), 0, "0 % 5 == 0");
+        sub.assert_eq(goose_core::rem_euclid_i64(7, 3), 1, "7 % 3 == 1");
+        sub.assert_eq(goose_core::rem_euclid_i64(-7, 3), 2, "-7 % 3 == 2 (Euclidean non-negative!)");
+        sub.assert_eq(goose_core::rem_euclid_i64(7, -3), 1, "7 % -3 == 1");
+        sub.assert_eq(goose_core::rem_euclid_i64(-7, -3), 2, "-7 % -3 == 2");
+        sub.assert_eq(goose_core::rem_euclid_i64(0, 5), 0, "0 % 5 == 0");
     };
 
     t.run("div_euclid_i64 Quotient Identity a = q * b + r") { sub =>
         // 7 = 2 * 3 + 1
-        sub.assert_eq(core::div_euclid_i64(7, 3), 2, "7 / 3 == 2");
+        sub.assert_eq(goose_core::div_euclid_i64(7, 3), 2, "7 / 3 == 2");
         // -7 = -3 * 3 + 2
-        sub.assert_eq(core::div_euclid_i64(-7, 3), -3, "-7 / 3 == -3");
+        sub.assert_eq(goose_core::div_euclid_i64(-7, 3), -3, "-7 / 3 == -3");
         // 7 = -2 * -3 + 1
-        sub.assert_eq(core::div_euclid_i64(7, -3), -2, "7 / -3 == -2");
+        sub.assert_eq(goose_core::div_euclid_i64(7, -3), -2, "7 / -3 == -2");
         // -7 = 3 * -3 + 2
-        sub.assert_eq(core::div_euclid_i64(-7, -3), 3, "-7 / -3 == 3");
+        sub.assert_eq(goose_core::div_euclid_i64(-7, -3), 3, "-7 / -3 == 3");
     };
 }
 
@@ -819,28 +821,28 @@ fn test_euclidean_division_and_remainder(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_prng_and_lemire_range(t: lit::T&) {
     t.run("WyRand Determinism and State Progression") { sub =>
-        var rng1 = core::new_wyrand(42);
-        var rng2 = core::new_wyrand(42);
+        var rng1 = goose_core::new_wyrand(42);
+        var rng2 = goose_core::new_wyrand(42);
 
-        let v1 = core::next_u64(rng1);
-        let v2 = core::next_u64(rng2);
+        let v1 = goose_core::next_u64(rng1);
+        let v2 = goose_core::next_u64(rng2);
         sub.assert_eq(v1, v2, "WyRand deterministic from same seed");
         sub.assert_ne(v1, 0, "WyRand output non-zero");
 
-        let v3 = core::next_u64(rng1);
+        let v3 = goose_core::next_u64(rng1);
         sub.assert_ne(v1, v3, "WyRand steps sequentially");
 
-        let u1 = core::next_u32(rng2);
+        let u1 = goose_core::next_u32(rng2);
         sub.assert_ne(u1, 0, "WyRand next_u32 non-zero");
     };
 
     t.run("Lemire Fast-Range Bounds (Biased and Unbiased)") { sub =>
-        let r64_biased = core::fast_range_biased_u64(core::U64_MAX, 100);
+        let r64_biased = goose_core::fast_range_biased_u64(goose_core::U64_MAX, 100);
         sub.assert_lt(r64_biased, 100, "fast_range_biased_u64 < 100");
 
-        var rng = core::new_wyrand(999);
+        var rng = goose_core::new_wyrand(999);
         for i in 100 {
-            let r_unbiased = core::fast_range_unbiased_u32(rng, 37);
+            let r_unbiased = goose_core::fast_range_unbiased_u32(rng, 37);
             sub.assert_lt(r_unbiased, 37, "fast_range_unbiased_u32 < 37");
         }
     };
@@ -953,27 +955,27 @@ fn test_singleflight_and_spsc(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_case_folding(t: lit::T&) {
     t.run("ASCII Predicates & Character Conversions") { sub =>
-        sub.assert_true(core::is_ascii_lower('a' as u8), "a is lower");
-        sub.assert_true(core::is_ascii_lower('z' as u8), "z is lower");
-        sub.assert_false(core::is_ascii_lower('A' as u8), "A is not lower");
+        sub.assert_true(goose_core::is_ascii_lower('a' as u8), "a is lower");
+        sub.assert_true(goose_core::is_ascii_lower('z' as u8), "z is lower");
+        sub.assert_false(goose_core::is_ascii_lower('A' as u8), "A is not lower");
 
-        sub.assert_true(core::is_ascii_alpha('g' as u8), "g is alpha");
-        sub.assert_true(core::is_ascii_alpha('G' as u8), "G is alpha");
-        sub.assert_false(core::is_ascii_alpha('5' as u8), "5 is not alpha");
+        sub.assert_true(goose_core::is_ascii_alpha('g' as u8), "g is alpha");
+        sub.assert_true(goose_core::is_ascii_alpha('G' as u8), "G is alpha");
+        sub.assert_false(goose_core::is_ascii_alpha('5' as u8), "5 is not alpha");
 
-        sub.assert_true(core::is_ascii_digit('0' as u8), "0 is digit");
-        sub.assert_true(core::is_ascii_digit('9' as u8), "9 is digit");
-        sub.assert_false(core::is_ascii_digit('x' as u8), "x is not digit");
+        sub.assert_true(goose_core::is_ascii_digit('0' as u8), "0 is digit");
+        sub.assert_true(goose_core::is_ascii_digit('9' as u8), "9 is digit");
+        sub.assert_false(goose_core::is_ascii_digit('x' as u8), "x is not digit");
 
-        sub.assert_true(core::is_ascii_alphanumeric('k' as u8), "k is alnum");
-        sub.assert_true(core::is_ascii_alphanumeric('7' as u8), "7 is alnum");
-        sub.assert_false(core::is_ascii_alphanumeric('-' as u8), "- is not alnum");
+        sub.assert_true(goose_core::is_ascii_alphanumeric('k' as u8), "k is alnum");
+        sub.assert_true(goose_core::is_ascii_alphanumeric('7' as u8), "7 is alnum");
+        sub.assert_false(goose_core::is_ascii_alphanumeric('-' as u8), "- is not alnum");
 
-        sub.assert_eq(core::to_lower_ascii_byte('M' as u8), 'm' as u8, "M -> m");
-        sub.assert_eq(core::to_lower_ascii_byte('m' as u8), 'm' as u8, "m -> m");
+        sub.assert_eq(goose_core::ascii_to_lower('M' as u8), 'm' as u8, "M -> m");
+        sub.assert_eq(goose_core::ascii_to_lower('m' as u8), 'm' as u8, "m -> m");
 
         var lower_buf: u8[..64] = [];
-        core::to_lower_ascii("GoOsE-WiNg v1.0!", lower_buf);
+        goose_core::to_lower_ascii("GoOsE-WiNg v1.0!", lower_buf);
         sub.assert_eq(lower_buf[..], "goose-wing v1.0!", "to_lower_ascii string conversion");
     };
 
@@ -983,27 +985,27 @@ fn test_case_folding(t: lit::T&) {
         let h3 = "CONTENT-TYPE";
         let h4 = "Content-Length";
 
-        sub.assert_true(core::eq_ascii_fold(h1, h2), "h1 eq_fold h2");
+        sub.assert_true(goose_core::eq_ascii_fold(h1, h2), "h1 eq_fold h2");
         sub.assert_true(h1.eq_ascii_fold(h3), "h1.eq_ascii_fold(h3) via UFCS");
-        sub.assert_false(core::eq_ascii_fold(h1, h4), "h1 not eq_fold h4");
-        sub.assert_false(core::eq_ascii_fold(h1, "Content"), "Length mismatch false");
+        sub.assert_false(goose_core::eq_ascii_fold(h1, h4), "h1 not eq_fold h4");
+        sub.assert_false(goose_core::eq_ascii_fold(h1, "Content"), "Length mismatch false");
 
-        sub.assert_true(core::starts_with_fold("Bearer token_xyz", "bearer"), "starts_with_fold prefix");
+        sub.assert_true(goose_core::starts_with_fold("Bearer token_xyz", "bearer"), "starts_with_fold prefix");
         sub.assert_true("BEARER token_xyz".starts_with_fold("bearer "), "starts_with_fold via UFCS");
-        sub.assert_false(core::starts_with_fold("Basic user:pass", "bearer"), "starts_with_fold false prefix");
+        sub.assert_false(goose_core::starts_with_fold("Basic user:pass", "bearer"), "starts_with_fold false prefix");
 
-        sub.assert_true(core::ends_with_fold("image.JPEG", ".jpeg"), "ends_with_fold suffix");
+        sub.assert_true(goose_core::ends_with_fold("image.JPEG", ".jpeg"), "ends_with_fold suffix");
         sub.assert_true("archive.tar.GZ".ends_with_fold(".gz"), "ends_with_fold via UFCS");
-        sub.assert_false(core::ends_with_fold("document.pdf", ".png"), "ends_with_fold false suffix");
+        sub.assert_false(goose_core::ends_with_fold("document.pdf", ".png"), "ends_with_fold false suffix");
 
         let text = "The Quick Brown Fox Jumps Over The Lazy Dog";
-        sub.assert_true(core::contains_fold(text, "brown fox"), "contains_fold match");
+        sub.assert_true(goose_core::contains_fold(text, "brown fox"), "contains_fold match");
         sub.assert_true(text.contains_fold("LAZY"), "contains_fold via UFCS");
-        sub.assert_false(core::contains_fold(text, "Cat"), "contains_fold no match");
+        sub.assert_false(goose_core::contains_fold(text, "Cat"), "contains_fold no match");
 
-        sub.assert_eq(core::index_of_fold(text, "brown"), 10, "index_of_fold matches index 10");
+        sub.assert_eq(goose_core::index_of_fold(text, "brown"), 10, "index_of_fold matches index 10");
         sub.assert_eq(text.index_of_fold("FOX"), 16, "index_of_fold matches index 16");
-        sub.assert_eq(core::index_of_fold(text, "tiger"), -1, "index_of_fold not found is -1");
+        sub.assert_eq(goose_core::index_of_fold(text, "tiger"), -1, "index_of_fold not found is -1");
     };
 }
 
@@ -1013,32 +1015,32 @@ fn test_case_folding(t: lit::T&) {
 fn test_trimming(t: lit::T&) {
     t.run("Linear White Space (RFC 9110 LWS)") { sub =>
         let raw = " \t  \tAuthorization: Bearer secret \t  ";
-        sub.assert_eq(core::trim_lws_start(raw), "Authorization: Bearer secret \t  ", "trim_lws_start");
-        sub.assert_eq(core::trim_lws_end(raw), " \t  \tAuthorization: Bearer secret", "trim_lws_end");
-        sub.assert_eq(core::trim_lws(raw), "Authorization: Bearer secret", "trim_lws both ends");
+        sub.assert_eq(goose_core::trim_lws_start(raw), "Authorization: Bearer secret \t  ", "trim_lws_start");
+        sub.assert_eq(goose_core::trim_lws_end(raw), " \t  \tAuthorization: Bearer secret", "trim_lws_end");
+        sub.assert_eq(goose_core::trim_lws(raw), "Authorization: Bearer secret", "trim_lws both ends");
         sub.assert_eq(raw.trim_lws(), "Authorization: Bearer secret", "trim_lws via UFCS");
 
         // Edge cases
-        sub.assert_eq(core::trim_lws(""), "", "trim_lws on empty");
-        sub.assert_eq(core::trim_lws("     \t\t "), "", "trim_lws all whitespace");
-        sub.assert_eq(core::trim_lws("no_spaces"), "no_spaces", "trim_lws without whitespace");
+        sub.assert_eq(goose_core::trim_lws(""), "", "trim_lws on empty");
+        sub.assert_eq(goose_core::trim_lws("     \t\t "), "", "trim_lws all whitespace");
+        sub.assert_eq(goose_core::trim_lws("no_spaces"), "no_spaces", "trim_lws without whitespace");
     };
 
     t.run("ASCII Space Trimming (CR, LF, TAB, SP)") { sub =>
         let multiline = "\r\n  \t{\"status\": \"healthy\"}\n\r\t  ";
-        sub.assert_eq(core::trim_ascii_space(multiline), "{\"status\": \"healthy\"}", "trim_ascii_space both ends");
+        sub.assert_eq(goose_core::trim_ascii_space(multiline), "{\"status\": \"healthy\"}", "trim_ascii_space both ends");
         sub.assert_eq(multiline.trim_ascii_space(), "{\"status\": \"healthy\"}", "trim_ascii_space via UFCS");
     };
 
     t.run("Byte and Cutset Trimming") { sub =>
         let slashed = "///api/v2/users///";
-        sub.assert_eq(core::trim_start_byte(slashed, '/' as u8), "api/v2/users///", "trim_start_byte");
-        sub.assert_eq(core::trim_end_byte(slashed, '/' as u8), "///api/v2/users", "trim_end_byte");
-        sub.assert_eq(core::trim_byte(slashed, '/' as u8), "api/v2/users", "trim_byte both ends");
+        sub.assert_eq(goose_core::trim_start_byte(slashed, '/' as u8), "api/v2/users///", "trim_start_byte");
+        sub.assert_eq(goose_core::trim_end_byte(slashed, '/' as u8), "///api/v2/users", "trim_end_byte");
+        sub.assert_eq(goose_core::trim_byte(slashed, '/' as u8), "api/v2/users", "trim_byte both ends");
         sub.assert_eq(slashed.trim_byte('/' as u8), "api/v2/users", "trim_byte via UFCS");
 
         let enclosed = "[{\"key\":\"val\"}]";
-        sub.assert_eq(core::trim_bytes(enclosed, "[]"), "{\"key\":\"val\"}", "trim_bytes cutset");
+        sub.assert_eq(goose_core::trim_bytes(enclosed, "[]"), "{\"key\":\"val\"}", "trim_bytes cutset");
         sub.assert_eq(enclosed.trim_bytes("[]"), "{\"key\":\"val\"}", "trim_bytes via UFCS");
 
         let quotes = "\"\"quoted string\"\"";
@@ -1052,22 +1054,22 @@ fn test_trimming(t: lit::T&) {
 fn test_search_and_split(t: lit::T&) {
     t.run("Byte Scanning and Predicates") { sub =>
         let path = "/api/v1/metrics/prometheus";
-        sub.assert_true(core::starts_with(path, "/api"), "starts_with prefix");
+        sub.assert_true(goose_core::starts_with(path, "/api"), "starts_with prefix");
         sub.assert_true(path.starts_with("/api/v1"), "starts_with via UFCS");
         sub.assert_false(path.starts_with("/auth"), "starts_with non-prefix");
 
-        sub.assert_true(core::ends_with(path, "prometheus"), "ends_with suffix");
+        sub.assert_true(goose_core::ends_with(path, "prometheus"), "ends_with suffix");
         sub.assert_true(path.ends_with("/prometheus"), "ends_with via UFCS");
         sub.assert_false(path.ends_with(".json"), "ends_with non-suffix");
 
-        sub.assert_true(core::contains_byte(path, '@' as u8) == false, "does not contain @");
+        sub.assert_true(goose_core::contains_byte(path, '@' as u8) == false, "does not contain @");
         sub.assert_true(path.contains_byte('/' as u8), "contains_byte via UFCS");
-        sub.assert_eq(core::count_byte(path, '/' as u8), 4, "count_byte finds 4 slashes");
+        sub.assert_eq(goose_core::count_byte(path, '/' as u8), 4, "count_byte finds 4 slashes");
         sub.assert_eq(path.count_byte('/' as u8), 4, "count_byte via UFCS");
 
-        sub.assert_eq(core::index_of_byte(path, 'v' as u8), 5, "index_of_byte 'v' at 5");
+        sub.assert_eq(goose_core::index_of_byte(path, 'v' as u8), 5, "index_of_byte 'v' at 5");
         sub.assert_eq(path.index_of_byte('v' as u8), 5, "index_of_byte via UFCS");
-        sub.assert_eq(core::last_index_of_byte(path, '/' as u8), 15, "last_index_of_byte '/' at 15");
+        sub.assert_eq(goose_core::last_index_of_byte(path, '/' as u8), 15, "last_index_of_byte '/' at 15");
         sub.assert_eq(path.last_index_of_byte('/' as u8), 15, "last_index_of_byte via UFCS");
 
         sub.assert_eq(find(path, "metrics"), 8, "index_of_slice finds 'metrics' at 8");
@@ -1077,7 +1079,7 @@ fn test_search_and_split(t: lit::T&) {
 
     t.run("Split Once & Reverse Split Once") { sub =>
         let header = "Authorization: Bearer my_jwt_token";
-        let left, right, found = core::split_once_byte(header, ':' as u8);
+        let left, right, found = goose_core::split_once_byte(header, ':' as u8);
         sub.assert_true(found, "split_once_byte found colon");
         sub.assert_eq(left, "Authorization", "split_once_byte left");
         sub.assert_eq(right, " Bearer my_jwt_token", "split_once_byte right");
@@ -1103,9 +1105,9 @@ fn test_search_and_split(t: lit::T&) {
 
     t.run("Zero-Allocation ByteTokenizer") { sub =>
         let csv = "alice,bob,carol,david";
-        var tok = core::make_byte_tokenizer(csv, ',' as u8);
+        var tok = goose_core::make_byte_tokenizer(csv, ',' as u8);
 
-        let t1, ok1 = core::token_next(tok);
+        let t1, ok1 = goose_core::token_next(tok);
         sub.assert_true(ok1, "tok 1 ok");
         sub.assert_eq(t1, "alice", "tok 1 alice");
 
@@ -1126,7 +1128,7 @@ fn test_search_and_split(t: lit::T&) {
         sub.assert_eq(t5, "", "tok 5 empty");
 
         // Edge case: single token
-        var single_tok = core::make_byte_tokenizer("alone", ';');
+        var single_tok = goose_core::make_byte_tokenizer("alone", ';');
         let st1, s_ok1 = single_tok.token_next();
         sub.assert_true(s_ok1, "single token ok");
         sub.assert_eq(st1, "alone", "single token matches");
@@ -1134,7 +1136,7 @@ fn test_search_and_split(t: lit::T&) {
         sub.assert_false(s_ok2, "single token then exhausted");
 
         // Edge case: empty source
-        var empty_tok = core::make_byte_tokenizer("", ',');
+        var empty_tok = goose_core::make_byte_tokenizer("", ',');
         let _, e_ok = empty_tok.token_next();
         sub.assert_false(e_ok, "empty source immediately exhausted");
     };
@@ -1145,7 +1147,7 @@ fn test_search_and_split(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_parsing_and_formatting(t: lit::T&) {
     t.run("Decimal Integer Parsing") { sub =>
-        let u_val, u_ok = core::parse_u64_dec("18446744073709551615");
+        let u_val, u_ok = goose_core::parse_u64_dec("18446744073709551615");
         sub.assert_true(u_ok, "parse u64::MAX ok");
         sub.assert_eq(u_val, 18446744073709551615, "u64::MAX parsed accurately");
 
@@ -1190,7 +1192,7 @@ fn test_parsing_and_formatting(t: lit::T&) {
     };
 
     t.run("Hexadecimal Integer Parsing") { sub =>
-        let h1, ok1 = core::parse_u64_hex("deadbeef");
+        let h1, ok1 = goose_core::parse_u64_hex("deadbeef");
         sub.assert_true(ok1, "parse deadbeef hex ok");
         sub.assert_eq(h1, 0xdeadbeef, "deadbeef value matches");
 
@@ -1212,31 +1214,31 @@ fn test_parsing_and_formatting(t: lit::T&) {
 
     t.run("Decimal & Hexadecimal Formatting") { sub =>
         var dec_buf: u8[..64] = [];
-        core::format_u64_dec(18446744073709551615, dec_buf);
+        goose_core::format_u64_dec(18446744073709551615, dec_buf);
         sub.assert_eq(dec_buf[..], "18446744073709551615", "format_u64_dec max matches");
 
         var zero_buf: u8[..16] = [];
-        core::format_u64_dec(0, zero_buf);
+        goose_core::format_u64_dec(0, zero_buf);
         sub.assert_eq(zero_buf[..], "0", "format_u64_dec 0 matches");
 
         var neg_buf: u8[..64] = [];
-        core::format_i64_dec(-9223372036854775807 - 1, neg_buf);
+        goose_core::format_i64_dec(-9223372036854775807 - 1, neg_buf);
         sub.assert_eq(neg_buf[..], "-9223372036854775808", "format_i64_dec i64::MIN matches");
 
         var hex_lower: u8[..32] = [];
-        core::format_u64_hex(0xfeedface, hex_lower, false);
+        goose_core::format_u64_hex(0xfeedface, hex_lower, false);
         sub.assert_eq(hex_lower[..], "feedface", "format_u64_hex lowercase");
 
         var hex_upper: u8[..32] = [];
-        core::format_u64_hex(0xfeedface, hex_upper, true);
+        goose_core::format_u64_hex(0xfeedface, hex_upper, true);
         sub.assert_eq(hex_upper[..], "FEEDFACE", "format_u64_hex uppercase");
 
         var byte_buf: u8[..8] = [];
-        core::format_u8_hex(0x0a as u8, byte_buf, false);
+        goose_core::format_u8_hex(0x0a as u8, byte_buf, false);
         sub.assert_eq(byte_buf[..], "0a", "format_u8_hex leading zero padded");
 
         var fixed_buf: u8[..32] = [];
-        core::format_u64_hex_fixed(0x42, 6, fixed_buf, true);
+        goose_core::format_u64_hex_fixed(0x42, 6, fixed_buf, true);
         sub.assert_eq(fixed_buf[..], "000042", "format_u64_hex_fixed 6-digit zero padding");
     };
 }
@@ -1450,13 +1452,13 @@ fn test_cork_buffer(t: lit::T&) {
 
         // Verify content
         let s = cb.cork_as_slice();
-        let l = core::read_be_u24(s, 0);
+        let l = goose_core::read_be_u24(s, 0);
         sub.assert_eq(l, 5 as u32, "Decoded length matches 5");
         let ty = s[3];
         sub.assert_eq(ty, 0x00, "Decoded type matches DATA");
         let fl = s[4];
         sub.assert_eq(fl, 0x01, "Decoded flags matches END_STREAM");
-        let sid = core::read_be_u32(s, 5);
+        let sid = goose_core::read_be_u32(s, 5);
         sub.assert_eq(sid, 1 as u32, "Decoded stream ID matches 1");
         let pay = s[9..14];
         sub.assert_eq(pay, "HELLO", "Decoded payload matches HELLO");
@@ -1478,19 +1480,19 @@ fn test_cork_buffer(t: lit::T&) {
 fn test_simd_accelerators(t: lit::T&) {
     t.run("SIMD Fast ASCII & CRLF Scan") { sub =>
         let ascii_str = "GET /v1/models HTTP/1.1\r\nHost: api.example.com\r\n\r\n";
-        sub.assert_true(core::is_pure_ascii(ascii_str), "Pure ASCII string detected by SIMD");
-        sub.assert_true(core::validate_utf8(ascii_str), "ASCII string is valid UTF-8");
+        sub.assert_true(goose_core::is_pure_ascii(ascii_str), "Pure ASCII string detected by SIMD");
+        sub.assert_true(goose_core::validate_utf8(ascii_str), "ASCII string is valid UTF-8");
 
-        let crlf_pos = core::find_crlf(ascii_str);
+        let crlf_pos = goose_core::find_crlf(ascii_str);
         sub.assert_eq(crlf_pos, 23, "CRLF position found at index 23");
 
         let non_ascii = "Hello, 世界!\r\n";
-        sub.assert_false(core::is_pure_ascii(non_ascii), "Non-ASCII detected");
-        sub.assert_true(core::validate_utf8(non_ascii), "Valid multi-byte UTF-8 recognized");
+        sub.assert_false(goose_core::is_pure_ascii(non_ascii), "Non-ASCII detected");
+        sub.assert_true(goose_core::validate_utf8(non_ascii), "Valid multi-byte UTF-8 recognized");
 
         let bad_bytes: u8[3] = [0xFF, 0xFE, 0xFD];
-        sub.assert_false(core::is_pure_ascii(bad_bytes[..]), "Bad bytes not ASCII");
-        sub.assert_false(core::validate_utf8(bad_bytes[..]), "Bad bytes not UTF-8");
+        sub.assert_false(goose_core::is_pure_ascii(bad_bytes[..]), "Bad bytes not ASCII");
+        sub.assert_false(goose_core::validate_utf8(bad_bytes[..]), "Bad bytes not UTF-8");
     };
 }
 
@@ -1528,39 +1530,39 @@ fn test_regress_core_url(t: lit::T&) {
         // Test custom scheme longer than previous 16B limit
         let long_scheme = "custom-enterprise-transport-scheme-v2";
         let test_url = "custom-enterprise-transport-scheme-v2://api.service.internal:8443/v1";
-        let u, err = core::parse_url(test_url);
+        let u, err = url::parse(test_url);
         sub.assert_true(u.valid, "URL with 37-byte scheme parsed cleanly");
-        sub.assert_eq(core::scheme(u), long_scheme, "scheme retained accurately");
+        sub.assert_eq(url::scheme(u), long_scheme, "scheme retained accurately");
 
-        let orig = core::new_origin_tuple(long_scheme, "api.service.internal", 8443);
+        let orig = url::new_origin_tuple(long_scheme, "api.service.internal", 8443);
         sub.assert_eq(orig.scheme[..], long_scheme, "Origin.scheme accommodates >16B schemes without truncation");
     };
 
     t.run("Bug 4: Case-insensitive folding of uppercase special schemes") { sub =>
         // Uppercase HTTP and HTTPS schemes must fold to canonical lowercase and set special flag
-        let u_http, err_h = core::parse_url("HTTP://EXAMPLE.COM:80/INDEX.HTML");
+        let u_http, err_h = url::parse("HTTP://EXAMPLE.COM:80/INDEX.HTML");
         sub.assert_true(u_http.valid, "uppercase HTTP scheme parses cleanly");
-        sub.assert_true(core::is_special(u_http), "uppercase HTTP recognized as special scheme");
-        sub.assert_eq(core::scheme(u_http), "http", "scheme folded to lowercase");
-        sub.assert_eq(core::host(u_http), "example.com", "host folded to lowercase");
-        sub.assert_eq(core::effective_port(u_http), 80, "effective port defaults to 80");
+        sub.assert_true(url::is_special(u_http), "uppercase HTTP recognized as special scheme");
+        sub.assert_eq(url::scheme(u_http), "http", "scheme folded to lowercase");
+        sub.assert_eq(url::host(u_http), "example.com", "host folded to lowercase");
+        sub.assert_eq(url::effective_port(u_http), 80, "effective port defaults to 80");
 
-        let u_wss, err_w = core::parse_url("WSS://CHAT.INTERNAL:443/WS");
+        let u_wss, err_w = url::parse("WSS://CHAT.INTERNAL:443/WS");
         sub.assert_true(u_wss.valid, "uppercase WSS scheme parses cleanly");
-        sub.assert_true(core::is_special(u_wss), "uppercase WSS recognized as special scheme");
-        sub.assert_eq(core::scheme(u_wss), "wss", "scheme folded to lowercase");
-        sub.assert_eq(core::effective_port(u_wss), 443, "effective port defaults to 443");
+        sub.assert_true(url::is_special(u_wss), "uppercase WSS recognized as special scheme");
+        sub.assert_eq(url::scheme(u_wss), "wss", "scheme folded to lowercase");
+        sub.assert_eq(url::effective_port(u_wss), 443, "effective port defaults to 443");
     };
 
     t.run("Bug 5 & 6: Authority overflow guards and scoped IPv6 handling") { sub =>
         // Normal authority parsing
-        let u_auth, err_a = core::parse_url("https://user:pass@127.0.0.1:8080/path");
+        let u_auth, err_a = url::parse("https://user:pass@127.0.0.1:8080/path");
         sub.assert_true(u_auth.valid, "authority with userinfo parses cleanly");
-        sub.assert_eq(core::hostname(u_auth), "127.0.0.1", "hostname parsed without port");
+        sub.assert_eq(url::hostname(u_auth), "127.0.0.1", "hostname parsed without port");
         sub.assert_eq(u_auth.port, 8080, "port parsed");
 
         // Scoped IPv6 literal
-        let u_v6, err_v6 = core::parse_url("http://[fe80::1%25eth0]:8080/status");
+        let u_v6, err_v6 = url::parse("http://[fe80::1%25eth0]:8080/status");
         sub.assert_true(u_v6.valid, "scoped IPv6 literal parsed cleanly");
     };
 
@@ -1570,16 +1572,16 @@ fn test_regress_core_url(t: lit::T&) {
         var out_tok:  u8[..32] = [];
         var out_mode: u8[..32] = [];
 
-        sub.assert_true(core::has_query_param_fast(q_raw, "service"), "param 'service' found");
-        sub.assert_true(core::get_query_param_fast(q_raw, "service", out_svc) == core::QueryParamMatch.Value);
+        sub.assert_true(url::has_query_param(q_raw, "service"), "param 'service' found");
+        sub.assert_true(url::get_query_param(q_raw, "service", out_svc) == url::QueryParamMatch.Value);
         sub.assert_eq(out_svc[..], "auth", "param 'service' value matches");
 
-        sub.assert_true(core::has_query_param_fast(q_raw, "token"), "param 'token' found");
-        sub.assert_true(core::get_query_param_fast(q_raw, "token", out_tok) == core::QueryParamMatch.Value);
+        sub.assert_true(url::has_query_param(q_raw, "token"), "param 'token' found");
+        sub.assert_true(url::get_query_param(q_raw, "token", out_tok) == url::QueryParamMatch.Value);
         sub.assert_eq(out_tok[..], "xyz789", "param 'token' value matches");
 
-        sub.assert_true(core::has_query_param_fast(q_raw, "mode"), "param 'mode' found");
-        sub.assert_true(core::get_query_param_fast(q_raw, "mode", out_mode) == core::QueryParamMatch.Value);
+        sub.assert_true(url::has_query_param(q_raw, "mode"), "param 'mode' found");
+        sub.assert_true(url::get_query_param(q_raw, "mode", out_mode) == url::QueryParamMatch.Value);
         sub.assert_eq(out_mode[..], "fast", "param 'mode' value matches");
     };
 }
@@ -1752,10 +1754,10 @@ fn test_regress_core_audit_bugs(t: lit::T&) {
 
     t.run("Bug 24: ct_abs_i64 branchless absolute value on I64_MIN") { sub =>
         let min_val = -9223372036854775807 - 1;
-        let abs_min = core::ct_abs_i64(min_val);
+        let abs_min = goose_core::ct_abs_i64(min_val);
         sub.assert_eq(abs_min, min_val, "ct_abs_i64(I64_MIN) returns I64_MIN without abort");
 
-        let res = core::mul_checked_i64(min_val, 1);
+        let res = goose_core::mul_checked_i64(min_val, 1);
         sub.assert_false(res.overflow, "I64_MIN * 1 does not overflow");
         sub.assert_eq(res.value, min_val, "I64_MIN * 1 == I64_MIN");
     };
@@ -1763,13 +1765,13 @@ fn test_regress_core_audit_bugs(t: lit::T&) {
     t.run("Bug 25: strip_ipv6_zone_id preserves non-bracketed hostnames containing %25") { sub =>
         var out: u8[..128] = [];
 
-        core::strip_ipv6_zone_id("sub%25domain.example.com", out);
+        url::strip_ipv6_zone_id("sub%25domain.example.com", out);
         sub.assert_eq(out[..], "sub%25domain.example.com", "hostname with %25 preserved without truncation");
 
-        core::strip_ipv6_zone_id("[fe80::1%25eth0]", out);
+        url::strip_ipv6_zone_id("[fe80::1%25eth0]", out);
         sub.assert_eq(out[..], "[fe80::1]", "IPv6 ZoneID stripped from bracketed address");
 
-        core::strip_ipv6_zone_id("[2001:db8::1]", out);
+        url::strip_ipv6_zone_id("[2001:db8::1]", out);
         sub.assert_eq(out[..], "[2001:db8::1]", "clean IPv6 address preserved");
     };
 }
@@ -1779,10 +1781,10 @@ fn test_regress_core_audit_bugs(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_math_and_crypto_regressions(t: lit::T&) {
     t.run("Bug A1: ct_min_i64 / ct_max_i64 signed overflow at I64_MIN") { sub =>
-        sub.assert_eq(core::ct_min_i64(core::I64_MIN, 0), core::I64_MIN, "ct_min_i64(I64_MIN, 0)");
-        sub.assert_eq(core::ct_max_i64(core::I64_MIN, 0), 0, "ct_max_i64(I64_MIN, 0)");
-        sub.assert_eq(core::ct_min_i64(core::I64_MAX, -1), -1, "ct_min_i64(I64_MAX, -1)");
-        sub.assert_eq(core::ct_max_i64(core::I64_MAX, -1), core::I64_MAX, "ct_max_i64(I64_MAX, -1)");
+        sub.assert_eq(goose_core::ct_min_i64(goose_core::I64_MIN, 0), goose_core::I64_MIN, "ct_min_i64(I64_MIN, 0)");
+        sub.assert_eq(goose_core::ct_max_i64(goose_core::I64_MIN, 0), 0, "ct_max_i64(I64_MIN, 0)");
+        sub.assert_eq(goose_core::ct_min_i64(goose_core::I64_MAX, -1), -1, "ct_min_i64(I64_MAX, -1)");
+        sub.assert_eq(goose_core::ct_max_i64(goose_core::I64_MAX, -1), goose_core::I64_MAX, "ct_max_i64(I64_MAX, -1)");
     };
 
     t.run("Bug A3: RFC 6979 int2octets(x) & bits2octets(h1) reduction in ecdsa_p256_sign and DER decode bounds") { sub =>
@@ -1825,7 +1827,7 @@ fn test_math_and_crypto_regressions(t: lit::T&) {
     t.run("Bug D4: equal_short on slices > 32 bytes checks middle bytes") { sub =>
         let a = "0123456789abcdef_MIDDLE_A_0123456789abcdef";
         let b = "0123456789abcdef_MIDDLE_B_0123456789abcdef";
-        sub.assert_false(core::equal_short(a, b), "equal_short detects difference in middle of 42-byte slice");
+        sub.assert_false(goose_core::equal_short(a, b), "equal_short detects difference in middle of 42-byte slice");
     };
 }
 
@@ -1910,10 +1912,10 @@ fn test_compress_and_time_regressions(t: lit::T&) {
         sub.assert_false(ok_b2, "IMF-fixdate must require SP after comma");
 
         var le_buf: u8[..16] = [];
-        core::write_le_u32(le_buf, 0x78563412);
-        core::write_le_u64(le_buf, 0x0807060504030201);
-        sub.assert_eq(core::read_le_u32(le_buf[..], 0), 0x78563412, "write_le_u32 round-trip");
-        sub.assert_eq(core::read_le_u64(le_buf[..], 4), 0x0807060504030201, "write_le_u64 round-trip");
+        goose_core::write_le_u32(le_buf, 0x78563412);
+        goose_core::write_le_u64(le_buf, 0x0807060504030201);
+        sub.assert_eq(goose_core::read_le_u32(le_buf[..], 0), 0x78563412, "write_le_u32 round-trip");
+        sub.assert_eq(goose_core::read_le_u64(le_buf[..], 4), 0x0807060504030201, "write_le_u64 round-trip");
     };
 }
 
@@ -1922,34 +1924,34 @@ fn test_compress_and_time_regressions(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_url_regressions(t: lit::T&) {
     t.run("Bug C1: file://LOCALHOST case-insensitive folding and file: port rejection") { sub =>
-        let u_file, err_f = core::parse_url("file://LOCALHOST/etc/hosts");
+        let u_file, err_f = url::parse("file://LOCALHOST/etc/hosts");
         sub.assert_true(u_file.valid, "file://LOCALHOST/etc/hosts is valid");
-        sub.assert_eq(core::host(u_file), "", "file://LOCALHOST folds to empty host");
-        sub.assert_eq(core::href(u_file), "file:///etc/hosts", "href normalized to file:///etc/hosts");
+        sub.assert_eq(url::host(u_file), "", "file://LOCALHOST folds to empty host");
+        sub.assert_eq(url::href(u_file), "file:///etc/hosts", "href normalized to file:///etc/hosts");
 
-        let u_fport, err_fp = core::parse_url("file://example.com:8080/path");
+        let u_fport, err_fp = url::parse("file://example.com:8080/path");
         sub.assert_false(u_fport.valid, "file: URL with port must be rejected");
     };
 
     t.run("Bug C2: Non-special authority-less path starting with // prepends /. (WHATWG URL §4.5 / RFC 3986 §3.3)") { sub =>
-        let u_ns, err_ns = core::parse_url("custom:/.//evil.com/path");
+        let u_ns, err_ns = url::parse("custom:/.//evil.com/path");
         sub.assert_true(u_ns.valid, "custom:/.//evil.com/path parses");
         sub.assert_true(u_ns.host_start < 0, "no authority on initial parse");
-        let u_reparsed, err_re = core::parse_url(core::href(u_ns));
+        let u_reparsed, err_re = url::parse(url::href(u_ns));
         sub.assert_true(u_reparsed.host_start < 0, "re-parsing href must not promote evil.com to authority");
-        sub.assert_eq(core::host(u_reparsed), "", "re-parsed host remains empty");
+        sub.assert_eq(url::host(u_reparsed), "", "re-parsed host remains empty");
     };
 
     t.run("Bug C5 & C6: normalize_http_target_uri empty host & percent decoding") { sub =>
         var norm_out: u8[..128] = [];
-        let ok_empty_host = core::normalize_http_target_uri("http://:80/path", norm_out);
+        let ok_empty_host = url::normalize_http_target_uri("http://:80/path", norm_out);
         sub.assert_false(ok_empty_host, "http://:80/path with empty host rejected");
 
-        sub.assert_true(core::has_query_param_fast("a%20b=1&x=2", "a b"), "percent-encoded key 'a%20b' matches decoded lookup 'a b'");
-        sub.assert_true(core::has_query_param_fast("a%20b=1&x=2", "a%20b"), "raw key 'a%20b' matches");
+        sub.assert_true(url::has_query_param("a%20b=1&x=2", "a b"), "percent-encoded key 'a%20b' matches decoded lookup 'a b'");
+        sub.assert_true(url::has_query_param("a%20b=1&x=2", "a%20b"), "raw key 'a%20b' matches");
 
         var dec_small: u8[..4] = [];
-        let ok_dec = core::percent_decode("%41%42%43%44", dec_small);
+        let ok_dec = url::percent_decode("%41%42%43%44", dec_small);
         sub.assert_true(ok_dec && dec_small[..] == "ABCD", "percent_decode succeeds when decoded length fits capacity");
     };
 }
@@ -1961,11 +1963,11 @@ fn test_json_bounded_primitives(t: lit::T&) {
     t.run("RFC 8259 §7 format_json_string & format_json_key into stack-bounded u8[..N]") { sub =>
         var out: u8[..128] = [];
         out.push('{');
-        core::format_json_key(out, "plain");
-        core::format_json_string(out, "hello_world");
+        goose_core::format_json_key(out, "plain");
+        goose_core::format_json_string(out, "hello_world");
         out.push(',');
-        core::format_json_key(out, "esc\"key");
-        core::format_json_string(out, "line1\n\r\t\x08\x0c\"\\/\x01");
+        goose_core::format_json_key(out, "esc\"key");
+        goose_core::format_json_string(out, "line1\n\r\t\x08\x0c\"\\/\x01");
         out.push('}');
         sub.assert_eq(
             out[..],
@@ -1978,13 +1980,13 @@ fn test_json_bounded_primitives(t: lit::T&) {
         // 1. Unescaped fast path
         var r1 = json::reader("\"HS256\"");
         var dst1: u8[..16] = [];
-        sub.assert_true(core::read_json_string_into(r1, dst1), "unescaped string read succeeds");
+        sub.assert_true(goose_core::read_json_string_into(r1, dst1), "unescaped string read succeeds");
         sub.assert_eq(dst1[..], "HS256", "unescaped string matches");
 
         // 2. Short escapes + BMP \uXXXX (U+0041 'A', U+00E9 'é', U+20AC '€') + surrogate pair \uD83D\uDE00 (U+1F600 '😀')
         var r2 = json::reader("\"a\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\u00e9\\u20ac\\uD83D\\uDE00\"");
         var dst2: u8[..64] = [];
-        sub.assert_true(core::read_json_string_into(r2, dst2), "escaped unicode string read succeeds");
+        sub.assert_true(goose_core::read_json_string_into(r2, dst2), "escaped unicode string read succeeds");
         let expected_utf8: u8[20] = [
             'a', '"', '\\', '/', 8, 12, '\n', '\r', '\t', 'A',
             0xC3, 0xA9,
@@ -1997,18 +1999,18 @@ fn test_json_bounded_primitives(t: lit::T&) {
         // 3. Capacity overflow rejected cleanly without partial dirty buffer
         var r3 = json::reader("\"0123456789\"");
         var dst_tiny: u8[..4] = [];
-        sub.assert_false(core::read_json_string_into(r3, dst_tiny), "unescaped string exceeding cap returns false");
+        sub.assert_false(goose_core::read_json_string_into(r3, dst_tiny), "unescaped string exceeding cap returns false");
         sub.assert_eq(dst_tiny.len, 0, "dst cleared on unescaped overflow");
 
         var r4 = json::reader("\"abcd\\n\"");
         var dst_tiny2: u8[..4] = [];
-        sub.assert_false(core::read_json_string_into(r4, dst_tiny2), "escaped string exceeding cap returns false");
+        sub.assert_false(goose_core::read_json_string_into(r4, dst_tiny2), "escaped string exceeding cap returns false");
         sub.assert_eq(dst_tiny2.len, 0, "dst cleared on escaped overflow");
 
         // 4. Invalid escape rejected and sets reader.error
         var r5 = json::reader("\"bad\\xescape\"");
         var dst5: u8[..32] = [];
-        sub.assert_false(core::read_json_string_into(r5, dst5), "invalid \\x escape returns false");
+        sub.assert_false(goose_core::read_json_string_into(r5, dst5), "invalid \\x escape returns false");
         sub.assert_true(r5.error.len > 0, "reader.error populated on invalid escape");
     };
 }
@@ -2152,23 +2154,23 @@ fn test_token_bucket(t: lit::T&) {
 
     t.run("write_*_at endian helpers safely ignore negative, OOB, and overflow offsets") { sub =>
         var buf: u8[4] = [0xAA, 0xBB, 0xCC, 0xDD];
-        core::write_be_u16_at(buf[..], -1, 0x1234);
-        core::write_be_u16_at(buf[..], 3, 0x1234);
-        core::write_be_u16_at(buf[..], core::I64_MAX - 1, 0x1234);
-        core::write_be_u32_at(buf[..], -1, 0x12345678);
-        core::write_be_u32_at(buf[..], 1, 0x12345678);
-        core::write_be_u32_at(buf[..], core::I64_MAX - 2, 0x12345678);
-        core::write_be_u64_at(buf[..], 0, 0x1122334455667788);
-        core::write_be_u64_at(buf[..], -1, 0x1122334455667788);
-        core::write_be_u64_at(buf[..], core::I64_MAX - 3, 0x1122334455667788);
-        core::write_le_u32_at(buf[..], -1, 0x87654321);
-        core::write_le_u32_at(buf[..], 2, 0x87654321);
-        core::write_le_u32_at(buf[..], core::I64_MAX - 1, 0x87654321);
+        goose_core::write_be_u16_at(buf[..], -1, 0x1234);
+        goose_core::write_be_u16_at(buf[..], 3, 0x1234);
+        goose_core::write_be_u16_at(buf[..], goose_core::I64_MAX - 1, 0x1234);
+        goose_core::write_be_u32_at(buf[..], -1, 0x12345678);
+        goose_core::write_be_u32_at(buf[..], 1, 0x12345678);
+        goose_core::write_be_u32_at(buf[..], goose_core::I64_MAX - 2, 0x12345678);
+        goose_core::write_be_u64_at(buf[..], 0, 0x1122334455667788);
+        goose_core::write_be_u64_at(buf[..], -1, 0x1122334455667788);
+        goose_core::write_be_u64_at(buf[..], goose_core::I64_MAX - 3, 0x1122334455667788);
+        goose_core::write_le_u32_at(buf[..], -1, 0x87654321);
+        goose_core::write_le_u32_at(buf[..], 2, 0x87654321);
+        goose_core::write_le_u32_at(buf[..], goose_core::I64_MAX - 1, 0x87654321);
         sub.assert_eq(buf[0], 0xAA, "sentinel byte 0 unchanged");
         sub.assert_eq(buf[1], 0xBB, "sentinel byte 1 unchanged");
         sub.assert_eq(buf[2], 0xCC, "sentinel byte 2 unchanged");
         sub.assert_eq(buf[3], 0xDD, "sentinel byte 3 unchanged");
-        core::write_le_u32_at(buf[..], 0, 0x04030201);
+        goose_core::write_le_u32_at(buf[..], 0, 0x04030201);
         sub.assert_eq(buf[0], 0x01, "valid write_le_u32_at byte 0");
         sub.assert_eq(buf[3], 0x04, "valid write_le_u32_at byte 3");
     };

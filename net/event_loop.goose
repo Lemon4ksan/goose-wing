@@ -15,6 +15,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .driver;
 import .poller;
@@ -177,7 +178,7 @@ fn consume_read<B>(ev_loop: EventLoop&, tag: u64, out: B&) -> i64 {
     guard b_idx >= 0 && b_idx < ev_loop.buffers.len else { return 0; }
     let buf .= ev_loop.buffers[b_idx];
     let avail = buf.read_buf.len;
-    let space = max(0, core::sub_sat_i64(out.cap, out.len));
+    let space = max(0, goose_core::sub_sat_i64(out.cap, out.len));
     let to_copy = min(avail, space);
     if to_copy > 0 && to_copy <= buf.read_buf.len {
         out.append(buf.read_buf[..to_copy]);
@@ -230,7 +231,7 @@ fn run_loop_once<HandlerFn: fn(u64, const core::PollReadyEvent&, EventLoop&)>(
 ) -> i32 {
     guard ev_loop.state != LoopState.Stopped else { return 0; }
     ev_loop.state = LoopState.Running;
-    ev_loop.iteration_count = core::add_sat_u64(ev_loop.iteration_count, 1);
+    ev_loop.iteration_count = goose_core::add_sat_u64(ev_loop.iteration_count, 1);
 
     var events: core::PollReadyEvent[..64] = [];
     let count = poll_events(ev_loop.poller, timeout_ms, now_ns, events);
@@ -315,10 +316,10 @@ fn poll_events(
         return 0;
     }
     ev_loop.state = LoopState.Running;
-    ev_loop.iteration_count = core::add_sat_u64(ev_loop.iteration_count, 1);
+    ev_loop.iteration_count = goose_core::add_sat_u64(ev_loop.iteration_count, 1);
     let cnt = poll_events(ev_loop.poller, timeout_ms, now_ns, out_events);
     if cnt > 0 {
-        ev_loop.events_dispatched_total = core::add_sat_u64(ev_loop.events_dispatched_total, cnt as u64);
+        ev_loop.events_dispatched_total = goose_core::add_sat_u64(ev_loop.events_dispatched_total, cnt as u64);
     }
     return cnt;
 }

@@ -18,6 +18,7 @@
 namespace wing_quic_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h3_quic;
 import .packet;
@@ -151,12 +152,12 @@ fn ep_slab_write_at(
     src:        const u8[:],
 ) -> bool {
     let src_len = src.len as u64;
-    let end_rel = core::add_sat_u64(rel_off, src_len);
-    let needed_abs = core::add_sat_u64(head_off, end_rel);
+    let end_rel = goose_core::add_sat_u64(rel_off, src_len);
+    let needed_abs = goose_core::add_sat_u64(head_off, end_rel);
     let needed_slabs = if needed_abs == 0 {
         0
     } else {
-        core::add_sat_u64(needed_abs, QUIC_EP_SLAB_MASK) >> QUIC_EP_SLAB_SHIFT
+        goose_core::add_sat_u64(needed_abs, QUIC_EP_SLAB_MASK) >> QUIC_EP_SLAB_SHIFT
     };
     let needed_slabs_i = needed_slabs as i64;
     guard needed_slabs <= (slabs.cap as u64) else { return false; }
@@ -206,11 +207,11 @@ fn ep_slab_read_into<B>(
     count:      u64,
     out:        B&,
 ) -> bool {
-    guard core::add_sat_u64(rel_off, count) <= buf_len else { return false; }
+    guard goose_core::add_sat_u64(rel_off, count) <= buf_len else { return false; }
     let saved_len = out.len;
     let total_i = count as i64;
-    let max_abs = core::mul_sat_u64(slabs.cap as u64, QUIC_EP_SLAB_BYTES);
-    let end_abs = core::add_sat_u64(head_off, core::add_sat_u64(rel_off, count));
+    let max_abs = goose_core::mul_sat_u64(slabs.cap as u64, QUIC_EP_SLAB_BYTES);
+    let end_abs = goose_core::add_sat_u64(head_off, goose_core::add_sat_u64(rel_off, count));
     guard total_i >= 0 && end_abs <= max_abs else { return false; }
     let base_abs = (head_off + rel_off) as i64;
     let slab_mask_i = QUIC_EP_SLAB_MASK as i64;
@@ -568,7 +569,7 @@ fn ep_compact_stream_tx_buffer(
         }
     }
     if min_unacked > tx.tx_unacked_base {
-        let drop_n = core::sub_sat_u64(min_unacked, tx.tx_unacked_base);
+        let drop_n = goose_core::sub_sat_u64(min_unacked, tx.tx_unacked_base);
         ep_slab_consume_front(pool_slabs, free_slab, tx.tx_slabs, tx.tx_head_off, tx.tx_buf_len, drop_n);
         tx.tx_unacked_base = min_unacked;
     }
@@ -597,7 +598,7 @@ inline fn ep_is_matching_sibling_chunk(sib: const quic::QuicSentChunk&, ref_ch: 
     }
     return sib.stream_id == ref_ch.stream_id
         && sib.offset >= ref_ch.offset
-        && core::add_sat_u64(sib.offset, sib.length) <= core::add_sat_u64(ref_ch.offset, ref_ch.length)
+        && goose_core::add_sat_u64(sib.offset, sib.length) <= goose_core::add_sat_u64(ref_ch.offset, ref_ch.length)
         && (!sib.fin || ref_ch.fin);
 }
 
@@ -741,9 +742,9 @@ fn ep_replenish_peer_stream_credit(
     guard is_peer_initiated_stream(stream_id, role) else { return; }
     let tbl .= conn.stream_table;
     if (stream_id & 2) == 0 {
-        reclaimed_bidi = core::add_sat_u64(reclaimed_bidi, 1);
+        reclaimed_bidi = goose_core::add_sat_u64(reclaimed_bidi, 1);
         let new_limit = min(
-            core::add_sat_u64(QUIC_EP_INIT_MAX_STREAMS_BIDI, reclaimed_bidi),
+            goose_core::add_sat_u64(QUIC_EP_INIT_MAX_STREAMS_BIDI, reclaimed_bidi),
             rfc::QUIC_MAX_STREAMS_LIMIT,
         );
         tbl.max_streams_bidi = max(tbl.max_streams_bidi, new_limit);
@@ -754,9 +755,9 @@ fn ep_replenish_peer_stream_credit(
         }
         return;
     }
-    reclaimed_uni = core::add_sat_u64(reclaimed_uni, 1);
+    reclaimed_uni = goose_core::add_sat_u64(reclaimed_uni, 1);
     let new_limit = min(
-        core::add_sat_u64(QUIC_EP_INIT_MAX_STREAMS_UNI, reclaimed_uni),
+        goose_core::add_sat_u64(QUIC_EP_INIT_MAX_STREAMS_UNI, reclaimed_uni),
         rfc::QUIC_MAX_STREAMS_LIMIT,
     );
     tbl.max_streams_uni = max(tbl.max_streams_uni, new_limit);
@@ -868,7 +869,7 @@ fn ep_ensure_role_writable_stream(
     guard stream_id <= rfc::QUIC_VARINT_MAX && (stream_id >> 2) < limit else { return -1, false; }
     guard tbl.streams.len < tbl.streams.cap else { return -1, false; }
     let new_idx = quic_table_insert_stream(tbl, stream_id, conn.flow_ctrl.local_window_size);
-    let next_id = core::add_sat_u64(stream_id, 4);
+    let next_id = goose_core::add_sat_u64(stream_id, 4);
     if is_bidi {
         tbl.next_local_bidi_id = max(tbl.next_local_bidi_id, next_id);
     } else {
@@ -919,8 +920,8 @@ fn ep_slab_write_uncovered_gaps(
         if cursor >= end_off { break; }
     }
     if cursor < end_off {
-        let src_off = core::sub_sat_u64(cursor, raw_offset) as i64;
-        let dst_off = core::sub_sat_u64(cursor, rx.rx_base_offset);
+        let src_off = goose_core::sub_sat_u64(cursor, raw_offset) as i64;
+        let dst_off = goose_core::sub_sat_u64(cursor, rx.rx_base_offset);
         guard src_off >= 0 && src_off <= data.len && ep_slab_write_at(
             pool_slabs, free_slab, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, dst_off, data[src_off..],
         ) else { return false; }
@@ -954,7 +955,7 @@ fn ep_ingest_stream_bytes(
         if fin { rx.rx_fin_received = true; }
         return true, false;
     }
-    let end_off = core::add_sat_u64(offset, data.len as u64);
+    let end_off = goose_core::add_sat_u64(offset, data.len as u64);
     if data.len > 0 && end_off > rx.rx_base_offset {
         let eff_start = max(offset, rx.rx_base_offset);
         guard ep_slab_write_uncovered_gaps(rx, pool_slabs, free_slab, eff_start, end_off, offset, data)
@@ -1041,7 +1042,7 @@ fn ep_advance_rx_after_consume(
     avail:      u64,
 ) -> bool, u64 {
     ep_slab_consume_front(pool_slabs, free_slab, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, avail);
-    rx.rx_base_offset = core::add_sat_u64(rx.rx_base_offset, avail);
+    rx.rx_base_offset = goose_core::add_sat_u64(rx.rx_base_offset, avail);
     if rx.rx_intervals.len > 0 {
         if rx.rx_base_offset >= rx.rx_intervals[0].end {
             quic_shift_remove_at(rx.rx_intervals, 0);
@@ -1084,7 +1085,7 @@ fn ep_read_stream_bytes(
 
     var need_md = false;
     var new_md = 0 as u64;
-    let avail = core::sub_sat_u64(rx.rx_contiguous_end, rx.rx_base_offset);
+    let avail = goose_core::sub_sat_u64(rx.rx_contiguous_end, rx.rx_base_offset);
     if avail > 0 && avail <= rx.rx_buf_len {
         guard ep_slab_read_into(pool_slabs, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, 0, avail, out) else {
             return -1, false, 0;
@@ -1130,7 +1131,7 @@ fn ep_write_stream_bytes(
     let tx .= arena.slots[s_slot].tx;
     guard !tx.tx_fin_queued else { return 0, false; }
 
-    let cap_rem = core::sub_sat_u64(QUIC_EP_MAX_STREAM_TX_BUF, tx.tx_buf_len);
+    let cap_rem = goose_core::sub_sat_u64(QUIC_EP_MAX_STREAM_TX_BUF, tx.tx_buf_len);
     let take = min(data.len as u64, cap_rem);
     let take_i = take as i64;
     if take > 0 && take_i >= 0 && take_i <= data.len {
@@ -1214,7 +1215,7 @@ fn ep_stop_sending_stream_rx(
     rx.rx_contiguous_end = rx.rx_base_offset;
     rx.rx_readable_queued = false;
     rx.need_max_sd_tx = false;
-    let unread = core::sub_sat_u64(qstream.bytes_recv, qstream.recv_consumed);
+    let unread = goose_core::sub_sat_u64(qstream.bytes_recv, qstream.recv_consumed);
     if unread > 0 { quic::on_app_read(conn.flow_ctrl, qstream, unread); }
     let new_md, need_md = quic::check_conn_window_update(conn.flow_ctrl);
     if qstream.recv_state == quic::QuicRecvState.DataRecvd {
@@ -1244,9 +1245,9 @@ inline fn ep_space_in_flight_bytes(space: const quic::PnSpaceState&) -> u64 {
 }
 
 inline fn ep_calc_total_in_flight_bytes(conn: const quic::QuicConnection&) -> u64 {
-    return core::add_sat_u64(
+    return goose_core::add_sat_u64(
         ep_space_in_flight_bytes(conn.initial_space),
-        core::add_sat_u64(
+        goose_core::add_sat_u64(
             ep_space_in_flight_bytes(conn.handshake_space),
             ep_space_in_flight_bytes(conn.app_space),
         ),
@@ -1258,7 +1259,7 @@ inline fn ep_calc_remaining_aa_budget(conn: const quic::QuicConnection&, max_bud
         return max_budget;
     }
     let lim = calc_amplification_limit(conn.bytes_received);
-    let rem = core::sub_sat_u64(lim, conn.bytes_sent);
+    let rem = goose_core::sub_sat_u64(lim, conn.bytes_sent);
     return min(rem, max_budget);
 }
 
@@ -1287,9 +1288,9 @@ inline fn ep_calc_pn_len(
         largest_acked = conn.app_space.largest_acked_pn;
     }
     let num_unacked = if has_acked && pn >= largest_acked {
-        core::add_sat_u64(core::sub_sat_u64(pn, largest_acked), 1)
+        goose_core::add_sat_u64(goose_core::sub_sat_u64(pn, largest_acked), 1)
     } else {
-        core::add_sat_u64(pn, 1)
+        goose_core::add_sat_u64(pn, 1)
     };
     if num_unacked < 128 { return 1; }
     if num_unacked < 32768 { return 2; }
@@ -1325,7 +1326,7 @@ fn ep_seal_and_track_packet(
         out_pkt.resize(before_len);
         return false;
     }
-    let pkt_sz = core::sub_sat_u64(out_pkt.len as u64, before_len as u64);
+    let pkt_sz = goose_core::sub_sat_u64(out_pkt.len as u64, before_len as u64);
     if space_id == quic::PnSpaceId.ApplicationData && path_id > 0 {
         let p_idx = quic::mp_find_path_slot(conn.mp, path_id);
         if p_idx >= 0 && p_idx < conn.mp.paths.len {
@@ -1334,41 +1335,41 @@ fn ep_seal_and_track_packet(
                 conn.tx_app_space.key_update_count,
             );
         }
-        conn.bytes_sent = core::add_sat_u64(conn.bytes_sent, pkt_sz);
-        conn.packets_tx = core::add_sat_u64(conn.packets_tx, 1);
+        conn.bytes_sent = goose_core::add_sat_u64(conn.bytes_sent, pkt_sz);
+        conn.packets_tx = goose_core::add_sat_u64(conn.packets_tx, 1);
         return true;
     }
     if conn.mp.negotiated && space_id == quic::PnSpaceId.ApplicationData {
         let p0_idx = quic::mp_find_path_slot(conn.mp, 0);
         if p0_idx >= 0 && p0_idx < conn.mp.paths.len {
-            conn.mp.paths[p0_idx].bytes_tx = core::add_sat_u64(conn.mp.paths[p0_idx].bytes_tx, pkt_sz);
+            conn.mp.paths[p0_idx].bytes_tx = goose_core::add_sat_u64(conn.mp.paths[p0_idx].bytes_tx, pkt_sz);
         }
     }
     quic::record_sent(conn, space_id, hdr.packet_number, pkt_sz, ack_eliciting, now_us);
     return true;
 }
 
-fn ep_pick_next_app_skip_pn(conn: const quic::QuicConnection&, rng: core::WyRand&, cur_pn: u64) -> u64 {
+fn ep_pick_next_app_skip_pn(conn: const quic::QuicConnection&, rng: goose_core::WyRand&, cur_pn: u64) -> u64 {
     let cwnd_pkts = max(conn.bbr.cwnd_bytes / 1200, 2);
-    let stride_base = core::add_sat_u64(20, cwnd_pkts / 2);
-    let jitter = core::next_u64(rng) & 15;
-    return core::add_sat_u64(cur_pn, core::add_sat_u64(stride_base, jitter));
+    let stride_base = goose_core::add_sat_u64(20, cwnd_pkts / 2);
+    let jitter = goose_core::next_u64(rng) & 15;
+    return goose_core::add_sat_u64(cur_pn, goose_core::add_sat_u64(stride_base, jitter));
 }
 
 fn ep_advance_app_tx_pn(
     conn:             quic::QuicConnection&,
     next_tx_pn_app:   u64&,
-    rng:              core::WyRand&,
+    rng:              goose_core::WyRand&,
     next_app_skip_pn: u64&,
 ) {
-    var next_pn = core::add_sat_u64(next_tx_pn_app, 1);
+    var next_pn = goose_core::add_sat_u64(next_tx_pn_app, 1);
     if next_pn >= 20 {
         if next_app_skip_pn == 0 {
             next_app_skip_pn = ep_pick_next_app_skip_pn(conn, rng, next_pn);
         }
         if next_pn == next_app_skip_pn {
             quic::record_skipped_pn(conn.app_space, next_pn);
-            next_pn = core::add_sat_u64(next_pn, 1);
+            next_pn = goose_core::add_sat_u64(next_pn, 1);
             next_app_skip_pn = ep_pick_next_app_skip_pn(conn, rng, next_pn);
         }
     }
@@ -1378,7 +1379,7 @@ fn ep_advance_app_tx_pn(
 inline fn ep_calc_drain_duration_ns(conn: const quic::QuicConnection&) -> u64 {
     let is_est = conn.state == quic::QuicConnState.Established || conn.tx_app_space.keys_installed;
     let pto_us = quic::compute_pto_duration(conn.rtt, 0, is_est);
-    return core::mul_sat_u64(core::mul_sat_u64(pto_us, 3), 1000);
+    return goose_core::mul_sat_u64(goose_core::mul_sat_u64(pto_us, 3), 1000);
 }
 
 inline fn ep_calc_idle_deadline_ns(
@@ -1388,10 +1389,10 @@ inline fn ep_calc_idle_deadline_ns(
 ) -> u64 {
     guard idle_timeout_ms > 0 && last_activity_ns > 0 else { return 0; }
     let pto_us = quic::compute_pto_duration(conn.rtt, 0, conn.state == quic::QuicConnState.Established);
-    let min_idle_ns = core::mul_sat_u64(core::mul_sat_u64(pto_us, 3), 1000);
-    let cfg_idle_ns = core::mul_sat_u64(idle_timeout_ms, 1000000);
+    let min_idle_ns = goose_core::mul_sat_u64(goose_core::mul_sat_u64(pto_us, 3), 1000);
+    let cfg_idle_ns = goose_core::mul_sat_u64(idle_timeout_ms, 1000000);
     let eff_idle_ns = max(cfg_idle_ns, min_idle_ns);
-    return core::add_sat_u64(last_activity_ns, eff_idle_ns);
+    return goose_core::add_sat_u64(last_activity_ns, eff_idle_ns);
 }
 
 inline fn ep_calc_crypto_chunk_aa_need(
@@ -1400,9 +1401,9 @@ inline fn ep_calc_crypto_chunk_aa_need(
     chunk_len: u64,
 ) -> u64 {
     let base_ov: u64 = if space_id == quic::PnSpaceId.Initial { 28 } else { 27 };
-    let cid_len = core::add_sat_u64(conn.dcid.len as u64, conn.scid.len as u64);
-    let hdr_ov = core::add_sat_u64(base_ov, cid_len);
-    return core::add_sat_u64(hdr_ov, core::add_sat_u64(8, chunk_len));
+    let cid_len = goose_core::add_sat_u64(conn.dcid.len as u64, conn.scid.len as u64);
+    let hdr_ov = goose_core::add_sat_u64(base_ov, cid_len);
+    return goose_core::add_sat_u64(hdr_ov, goose_core::add_sat_u64(8, chunk_len));
 }
 
 inline fn ep_space_pto_min_aa(
@@ -1509,8 +1510,8 @@ fn ep_run_loss_detection(
     let now_ms = now_us / 1000;
     for &p in lost_pkts {
         if p.in_flight {
-            let rem_cap = core::U64_MAX - lost_bytes;
-            lost_bytes = if p.size_bytes > rem_cap { core::U64_MAX } else { lost_bytes + p.size_bytes };
+            let rem_cap = goose_core::U64_MAX - lost_bytes;
+            lost_bytes = if p.size_bytes > rem_cap { goose_core::U64_MAX } else { lost_bytes + p.size_bytes };
             if p.time_sent_us > newest_lost_sent_us {
                 newest_lost_sent_us = p.time_sent_us;
             }
@@ -1524,7 +1525,7 @@ fn ep_run_loss_detection(
         if conn.cc_algo == quic::QuicCcAlgorithm.Cubic {
             let sig_sent_us = if newest_lost_sent_us > 0 { newest_lost_sent_us } else { now_us };
             quic::on_loss(conn.cubic, now_us, sig_sent_us);
-            conn.bbr.cwnd_bytes = max(core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE), 2400);
+            conn.bbr.cwnd_bytes = max(goose_core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE), 2400);
         } else {
             quic::on_congestion_signal(conn.bbr, in_flight, lost_bytes, lost_bytes, 0, 0);
             quic::update_pacing_and_cwnd(conn.bbr, 0);
@@ -1590,10 +1591,10 @@ fn ep_try_emit_crypto_retx_frame(
 ) {
     guard retx_idx >= 0 && retx_idx < chunks.len else { return; }
     let ch .= chunks[retx_idx];
-    let need_plain = core::add_sat_u64(plain.len as u64, core::add_sat_u64(8, ch.length));
+    let need_plain = goose_core::add_sat_u64(plain.len as u64, goose_core::add_sat_u64(8, ch.length));
     guard need_plain <= max_plain && (!ch.in_flight || ep_has_sent_chunk_room(chunks, 1)) else { return; }
 
-    let end_off = core::add_sat_u64(ch.offset, ch.length);
+    let end_off = goose_core::add_sat_u64(ch.offset, ch.length);
     let off_i = ch.offset as i64;
     let end_i = end_off as i64;
     guard end_off <= (tx_crypto.len as u64) && off_i >= 0 && end_i >= off_i && end_i <= tx_crypto.len else { return; }
@@ -1623,22 +1624,22 @@ fn ep_try_emit_crypto_new_frame(
     } else {
         quic::QuicSentChunkKind.CryptoHandshake
     };
-    let hdr_room = core::add_sat_u64(plain.len as u64, 8);
-    let unsent = core::sub_sat_u64(tx_crypto.len as u64, sent_off);
-    let room = core::sub_sat_u64(max_plain, hdr_room);
+    let hdr_room = goose_core::add_sat_u64(plain.len as u64, 8);
+    let unsent = goose_core::sub_sat_u64(tx_crypto.len as u64, sent_off);
+    let room = goose_core::sub_sat_u64(max_plain, hdr_room);
     let take = min(unsent, room);
     guard take > 0 && max_plain > hdr_room && ep_has_sent_chunk_room(chunks, 1) else { return; }
 
     let mark = plain.len;
     let start_i = sent_off as i64;
-    let end_i = core::add_sat_u64(sent_off, take) as i64;
+    let end_i = goose_core::add_sat_u64(sent_off, take) as i64;
     guard start_i >= 0 && end_i >= start_i && end_i <= tx_crypto.len else { return; }
     guard quic::encode_crypto_frame(sent_off, tx_crypto[start_i..end_i], plain) else { return; }
     guard ep_try_track_tx_chunk(chunks, space_id, pn, kind, 0, sent_off, take, false, 0) else {
         plain.resize(mark);
         return;
     }
-    sent_off = core::add_sat_u64(sent_off, take);
+    sent_off = goose_core::add_sat_u64(sent_off, take);
     out_ack_el = true;
 }
 
@@ -1726,7 +1727,7 @@ fn ep_emit_and_commit_stream_frame(
         ep_untrack_stream_data_chunk(chunks, pn, rx.stream_id, tx.tx_next_offset);
         return false;
     }
-    tx.tx_next_offset = core::add_sat_u64(tx.tx_next_offset, send_len);
+    tx.tx_next_offset = goose_core::add_sat_u64(tx.tx_next_offset, send_len);
     if send_fin { tx.tx_fin_sent = true; }
     ack_el = true;
     return true;
@@ -1749,8 +1750,8 @@ fn ep_try_emit_stream_tx_slot(
     let rx .= arena.slots[slot_idx].rx;
     let tx .= arena.slots[slot_idx].tx;
     guard !ep_stream_is_tx_stopped(tx) else { return false; }
-    let unsent_rel = core::sub_sat_u64(tx.tx_next_offset, tx.tx_unacked_base);
-    let unsent_bytes = core::sub_sat_u64(tx.tx_buf_len, unsent_rel);
+    let unsent_rel = goose_core::sub_sat_u64(tx.tx_next_offset, tx.tx_unacked_base);
+    let unsent_bytes = goose_core::sub_sat_u64(tx.tx_buf_len, unsent_rel);
     let fin_pending = tx.tx_fin_queued && !tx.tx_fin_sent;
     guard unsent_bytes > 0 || fin_pending else { return false; }
 
@@ -1759,9 +1760,9 @@ fn ep_try_emit_stream_tx_slot(
     );
     guard ok_fc && ep_has_sent_chunk_room(chunks, 1) else { return false; }
 
-    let used = core::add_sat_u64(plain.len as u64, 25);
+    let used = goose_core::add_sat_u64(plain.len as u64, 25);
     guard used <= max_plain else { return false; }
-    let send_len = min(unsent_bytes, min(avail_fc, core::sub_sat_u64(max_plain, used)));
+    let send_len = min(unsent_bytes, min(avail_fc, goose_core::sub_sat_u64(max_plain, used)));
     let send_fin = fin_pending && (send_len == unsent_bytes);
     guard send_len > 0 || send_fin else { return false; }
     return ep_emit_and_commit_stream_frame(
@@ -1926,8 +1927,8 @@ fn ep_split_retx_stream_chunk(
     copy_ch:  const quic::QuicSentChunk&,
     send_len: u64,
 ) -> i64, bool {
-    let rem_len = core::sub_sat_u64(copy_ch.length, send_len);
-    let rem_off = core::add_sat_u64(copy_ch.offset, send_len);
+    let rem_len = goose_core::sub_sat_u64(copy_ch.length, send_len);
+    let rem_off = goose_core::add_sat_u64(copy_ch.offset, send_len);
     var rem_ch = copy_ch;
     rem_ch.offset = rem_off;
     rem_ch.length = rem_len;
@@ -1970,12 +1971,12 @@ fn ep_try_retx_stream_data_chunk(
         return false;
     }
     guard copy_ch.offset >= tx.tx_unacked_base else { return false; }
-    let rel = core::sub_sat_u64(copy_ch.offset, tx.tx_unacked_base);
+    let rel = goose_core::sub_sat_u64(copy_ch.offset, tx.tx_unacked_base);
     let clen = copy_ch.length;
-    guard core::add_sat_u64(rel, clen) <= tx.tx_buf_len else { return false; }
-    let hdr_used = core::add_sat_u64(plain.len as u64, 20);
+    guard goose_core::add_sat_u64(rel, clen) <= tx.tx_buf_len else { return false; }
+    let hdr_used = goose_core::add_sat_u64(plain.len as u64, 20);
     guard hdr_used <= max_plain else { return false; }
-    let avail_room = core::sub_sat_u64(max_plain, hdr_used);
+    let avail_room = goose_core::sub_sat_u64(max_plain, hdr_used);
     guard clen == 0 || avail_room > 0 else { return false; }
 
     let is_split = clen > avail_room;
@@ -2024,7 +2025,7 @@ fn ep_try_retx_max_streams_chunk(
     guard ch_idx >= 0 && ch_idx < chunks.len else { return false; }
     let copy_ch = chunks[ch_idx];
     guard (!copy_ch.in_flight || ep_has_sent_chunk_room(chunks, 1))
-        && core::add_sat_u64(plain.len as u64, 10) <= max_plain else {
+        && goose_core::add_sat_u64(plain.len as u64, 10) <= max_plain else {
         return false;
     }
     let is_bidi = copy_ch.kind == quic::QuicSentChunkKind.MaxStreamsBidi;
@@ -2056,7 +2057,7 @@ fn ep_try_retx_window_chunk(
     let plen = plain.len as u64;
     guard !copy_ch.in_flight || ep_has_sent_chunk_room(chunks, 1) else { return false; }
     let mark = plain.len;
-    if copy_ch.kind == quic::QuicSentChunkKind.MaxData && core::add_sat_u64(plen, 10) <= max_plain {
+    if copy_ch.kind == quic::QuicSentChunkKind.MaxData && goose_core::add_sat_u64(plen, 10) <= max_plain {
         let cur_val = max(conn.flow_ctrl.max_data_local, copy_ch.val);
         guard quic::encode_max_data_frame(cur_val, plain) else { return false; }
         guard ep_commit_retx_chunk(chunks, ch_idx, pn, cur_val, new_path_id) else {
@@ -2066,7 +2067,7 @@ fn ep_try_retx_window_chunk(
         ack_el = true;
         return true;
     }
-    if copy_ch.kind == quic::QuicSentChunkKind.MaxStreamData && core::add_sat_u64(plen, 16) <= max_plain {
+    if copy_ch.kind == quic::QuicSentChunkKind.MaxStreamData && goose_core::add_sat_u64(plen, 16) <= max_plain {
         let st_idx, found_st = quic::find_stream(conn.stream_table, copy_ch.stream_id);
         let cur_val = if found_st && st_idx >= 0 && st_idx < conn.stream_table.streams.len {
             max(conn.stream_table.streams[st_idx].recv_max_data, copy_ch.val)
@@ -2100,7 +2101,7 @@ fn ep_try_retx_reset_stream_chunk(
     let ch .= chunks[ch_idx];
     let copy_ch = ch;
     guard (!copy_ch.in_flight || ep_has_sent_chunk_room(chunks, 1))
-        && core::add_sat_u64(plain.len as u64, 25) <= max_plain else {
+        && goose_core::add_sat_u64(plain.len as u64, 25) <= max_plain else {
         return false;
     }
     let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, copy_ch.stream_id, false);
@@ -2136,7 +2137,7 @@ fn ep_try_retx_stop_sending_chunk(
     let ch .= chunks[ch_idx];
     let copy_ch = ch;
     guard (!copy_ch.in_flight || ep_has_sent_chunk_room(chunks, 1))
-        && core::add_sat_u64(plain.len as u64, 17) <= max_plain else {
+        && goose_core::add_sat_u64(plain.len as u64, 17) <= max_plain else {
         return false;
     }
     let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, copy_ch.stream_id, false);
@@ -2170,7 +2171,8 @@ fn ep_try_emit_max_streams_kind(
     ack_el:    bool&,
     path_id:   u64 = 0,
 ) {
-    guard need_tx && core::add_sat_u64(plain.len as u64, 10) <= max_plain && ep_has_sent_chunk_room(chunks, 1) else {
+    guard need_tx && goose_core::add_sat_u64(plain.len as u64, 10) <= max_plain
+        && ep_has_sent_chunk_room(chunks, 1) else {
         return;
     }
     let kind = if is_bidi { quic::QuicSentChunkKind.MaxStreamsBidi } else { quic::QuicSentChunkKind.MaxStreamsUni };
@@ -2221,7 +2223,7 @@ fn ep_replay_cache_check_and_insert(
 ) -> bool {
     guard token_bytes.len > 0 else { return false; }
     let digest = core::sha256(token_bytes);
-    let tag = core::read_le_u64(digest[..], 0);
+    let tag = goose_core::read_le_u64(digest[..], 0);
     for h in hashes {
         if h == tag {
             return false;
@@ -2285,7 +2287,7 @@ fn ep_apply_common_peer_tp(
     tbl.peer_init_sd_bidi_peer_init = min(tp.initial_max_stream_data_bidi_local, rfc::QUIC_VARINT_MAX);
     tbl.peer_init_sd_bidi_self_init = min(tp.initial_max_stream_data_bidi_remote, rfc::QUIC_VARINT_MAX);
     tbl.peer_init_sd_uni = min(tp.initial_max_stream_data_uni, rfc::QUIC_VARINT_MAX);
-    conn.rtt.max_ack_delay_us = core::mul_sat_u64(tp.max_ack_delay, 1000);
+    conn.rtt.max_ack_delay_us = goose_core::mul_sat_u64(tp.max_ack_delay, 1000);
     conn.peer_ack_delay_exponent = min(tp.ack_delay_exponent, 20);
     peer_max_udp_payload = max(min(tp.max_udp_payload_size, 1500), rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN);
     peer_active_cid_limit = max(tp.active_connection_id_limit, 2);
@@ -2380,7 +2382,7 @@ fn ep_conn_id_map_rehash(
 ) {
     guard new_cap > 0 && new_cap <= QUIC_EP_INDEX_MAX_CAP else { return; }
     let cap_u = new_cap as u64;
-    guard core::is_pow2_u64(cap_u) else { return; }
+    guard goose_core::is_pow2_u64(cap_u) else { return; }
     var next: QuicConnIdMapEntry[>..] = [];
     for _ in new_cap {
         next.push(QuicConnIdMapEntry { .. });
@@ -2410,7 +2412,7 @@ fn ep_conn_id_map_maybe_grow(entries: QuicConnIdMapEntry[>..]&, count: i64&) {
         ep_conn_id_map_rehash(entries, count, QUIC_EP_INDEX_INIT_CAP);
         return;
     }
-    if core::mul_sat_u64(core::add_sat_u64(count as u64, 1), 2) >= (entries.len as u64) {
+    if goose_core::mul_sat_u64(goose_core::add_sat_u64(count as u64, 1), 2) >= (entries.len as u64) {
         let doubled = entries.len * 2;
         if doubled <= QUIC_EP_INDEX_MAX_CAP {
             ep_conn_id_map_rehash(entries, count, doubled);
@@ -2429,7 +2431,7 @@ fn ep_conn_id_map_insert(
     guard conn_id != 0 && ep_idx >= 0 && c_idx >= 0 else { return; }
     ep_conn_id_map_maybe_grow(entries, count);
     let cap_u = entries.len as u64;
-    guard cap_u > 0 && core::is_pow2_u64(cap_u) else { return; }
+    guard cap_u > 0 && goose_core::is_pow2_u64(cap_u) else { return; }
     let mask = cap_u - 1;
     var pos = ep_hash_conn_id_key(ep_idx, ep_gen, conn_id) & mask;
     for _ in entries.len {
@@ -2459,7 +2461,7 @@ fn ep_conn_id_map_find(
 ) -> i64 {
     guard conn_id != 0 && entries.len > 0 else { return -1; }
     let cap_u = entries.len as u64;
-    guard core::is_pow2_u64(cap_u) else { return -1; }
+    guard goose_core::is_pow2_u64(cap_u) else { return -1; }
     let mask = cap_u - 1;
     var pos = ep_hash_conn_id_key(ep_idx, ep_gen, conn_id) & mask;
     for _ in entries.len {
@@ -2504,7 +2506,7 @@ fn ep_conn_id_map_remove(
 ) {
     guard conn_id != 0 && entries.len > 0 else { return; }
     let cap_u = entries.len as u64;
-    guard core::is_pow2_u64(cap_u) else { return; }
+    guard goose_core::is_pow2_u64(cap_u) else { return; }
     let mask = cap_u - 1;
     var pos = ep_hash_conn_id_key(ep_idx, ep_gen, conn_id) & mask;
     for _ in entries.len {
@@ -2529,7 +2531,7 @@ fn ep_conn_id_map_clear(entries: QuicConnIdMapEntry[>..]&, count: i64&) {
 fn ep_cid_map_rehash(entries: QuicCidMapEntry[>..]&, count: i64&, new_cap: i64) {
     guard new_cap > 0 && new_cap <= QUIC_EP_INDEX_MAX_CAP else { return; }
     let cap_u = new_cap as u64;
-    guard core::is_pow2_u64(cap_u) else { return; }
+    guard goose_core::is_pow2_u64(cap_u) else { return; }
     var next: QuicCidMapEntry[>..] = [];
     for _ in new_cap {
         next.push(QuicCidMapEntry { .. });
@@ -2568,7 +2570,7 @@ fn ep_cid_map_maybe_grow(entries: QuicCidMapEntry[>..]&, count: i64&) {
         ep_cid_map_rehash(entries, count, QUIC_EP_INDEX_INIT_CAP);
         return;
     }
-    if core::mul_sat_u64(core::add_sat_u64(count as u64, 1), 2) >= (entries.len as u64) {
+    if goose_core::mul_sat_u64(goose_core::add_sat_u64(count as u64, 1), 2) >= (entries.len as u64) {
         let doubled = entries.len * 2;
         if doubled <= QUIC_EP_INDEX_MAX_CAP {
             ep_cid_map_rehash(entries, count, doubled);
@@ -2587,7 +2589,7 @@ fn ep_cid_map_insert(
     guard ep_idx >= 0 && c_idx >= 0 && cid.len <= 20 else { return; }
     ep_cid_map_maybe_grow(entries, count);
     let cap_u = entries.len as u64;
-    guard cap_u > 0 && core::is_pow2_u64(cap_u) else { return; }
+    guard cap_u > 0 && goose_core::is_pow2_u64(cap_u) else { return; }
     let mask = cap_u - 1;
     var pos = ep_hash_cid_key(ep_idx, ep_gen, cid) & mask;
     for _ in entries.len {
@@ -2616,7 +2618,7 @@ fn ep_cid_map_find(
 ) -> i64 {
     guard entries.len > 0 && cid.len <= 20 else { return -1; }
     let cap_u = entries.len as u64;
-    guard core::is_pow2_u64(cap_u) else { return -1; }
+    guard goose_core::is_pow2_u64(cap_u) else { return -1; }
     let mask = cap_u - 1;
     var pos = ep_hash_cid_key(ep_idx, ep_gen, cid) & mask;
     for _ in entries.len {
@@ -2662,7 +2664,7 @@ fn ep_cid_map_remove(
 ) {
     guard entries.len > 0 && cid.len <= 20 else { return; }
     let cap_u = entries.len as u64;
-    guard core::is_pow2_u64(cap_u) else { return; }
+    guard goose_core::is_pow2_u64(cap_u) else { return; }
     let mask = cap_u - 1;
     var pos = ep_hash_cid_key(ep_idx, ep_gen, cid) & mask;
     for _ in entries.len {

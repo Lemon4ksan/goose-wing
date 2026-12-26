@@ -16,6 +16,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import http.cache.cache_control;
@@ -108,7 +109,7 @@ fn parse_age_header(raw_age: const u8[:]) -> i64 {
 // RFC 9111 Section 4.2.3: Calculating Age - saturate subtraction so skew
 // cannot wrap to 0 in release builds or abort on signed overflow in debug.
 fn compute_apparent_age(response_sec: i64, date_sec: i64) -> i64 {
-    return max(0, core::sub_sat_i64(response_sec, date_sec));
+    return max(0, goose_core::sub_sat_i64(response_sec, date_sec));
 }
 
 // Computes response_delay = max(0, response_time - request_time).
@@ -121,12 +122,12 @@ fn compute_response_delay(ts: const CacheTimestamps&) -> i64 {
         );
         return max(0, dur.as_secs());
     }
-    return max(0, core::sub_sat_i64(ts.response_sec, ts.request_sec));
+    return max(0, goose_core::sub_sat_i64(ts.response_sec, ts.request_sec));
 }
 
 // Computes corrected_initial_age = max(apparent_age, age_hdr + response_delay).
 fn compute_corrected_initial_age(apparent_age: i64, age_hdr: i64, response_delay: i64) -> i64 {
-    return max(apparent_age, core::add_sat_i64(age_hdr, response_delay));
+    return max(apparent_age, goose_core::add_sat_i64(age_hdr, response_delay));
 }
 
 // Computes resident_time = max(0, now - response_time).
@@ -139,7 +140,7 @@ fn compute_resident_time(ts: const CacheTimestamps&) -> i64 {
         );
         return max(0, dur.as_secs());
     }
-    return max(0, core::sub_sat_i64(ts.now_sec, ts.response_sec));
+    return max(0, goose_core::sub_sat_i64(ts.now_sec, ts.response_sec));
 }
 
 // Computes current_age = corrected_initial_age + resident_time.
@@ -147,7 +148,7 @@ fn compute_current_age(apparent_age: i64, age_hdr: i64, ts: const CacheTimestamp
     let delay = compute_response_delay(ts);
     let initial_age = compute_corrected_initial_age(apparent_age, age_hdr, delay);
     let resident = compute_resident_time(ts);
-    return min(core::add_sat_i64(initial_age, resident), rfc::MAX_DELTA_SECONDS);
+    return min(goose_core::add_sat_i64(initial_age, resident), rfc::MAX_DELTA_SECONDS);
 }
 
 // ---- freshness lifetime helpers --------------------------------------------
@@ -241,7 +242,7 @@ fn evaluate_freshness(
 
     var req_min_fresh_ok = !has_invalid_freshness(req_cc);
     if has_min_fresh(req_cc) && req_cc.min_fresh >= 0 {
-        let remaining = core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec);
+        let remaining = goose_core::sub_sat_i64(metrics.freshness_lifetime_sec, metrics.current_age_sec);
         req_min_fresh_ok = req_min_fresh_ok && (remaining >= req_cc.min_fresh);
     }
 

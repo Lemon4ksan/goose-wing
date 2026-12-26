@@ -8,8 +8,10 @@
 // RUN: %t.exe
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import core from "..";
+import wing from "..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -45,8 +47,8 @@ fn bench_url_parse_full(suite: lit::BenchSuite&, urls: const u8[:][4], avg_bytes
         lit::bench_set_bytes(b, avg_bytes);
         lit::bench_reset_timer(b);
         for k in b.n {
-            let u, err = core::parse_url(urls[k & 3]);
-            assert(core::is_ok(err) && u.valid);
+            let u, err = url::parse(urls[k & 3]);
+            assert(url::is_ok(err) && u.valid);
             checksum += (u.href.len as u64) + ((u.pathname_end - u.pathname_start) as u64);
         }
         lit::bench_stop_timer(b);
@@ -60,8 +62,8 @@ fn bench_url_parse_view(suite: lit::BenchSuite&, urls: const u8[:][4], avg_bytes
         lit::bench_set_bytes(b, avg_bytes);
         lit::bench_reset_timer(b);
         for k in b.n {
-            let v, err = core::parse_url_view(urls[k & 3]);
-            assert(core::is_ok(err) && v.valid);
+            let v, err = url::parse_view(urls[k & 3]);
+            assert(url::is_ok(err) && v.valid);
             checksum += (v.host.len + v.pathname.len + v.search.len) as u64;
         }
         lit::bench_stop_timer(b);
@@ -80,8 +82,8 @@ fn bench_idna_punycode(suite: lit::BenchSuite&) {
         lit::bench_set_bytes(b, (domains[0].len + domains[1].len) / 2);
         lit::bench_reset_timer(b);
         for k in b.n {
-            let ok_enc = core::punycode_encode_domain(domains[k & 1], out_ace);
-            let ok_val = core::validate_host_punycode_labels(out_ace[..]);
+            let ok_enc = url::punycode_encode_domain(domains[k & 1], out_ace);
+            let ok_val = url::validate_host_punycode_labels(out_ace[..]);
             assert(ok_enc && ok_val);
             checksum += out_ace.len as u64;
         }
@@ -94,7 +96,7 @@ fn bench_ip_parse_compress_cidr(suite: lit::BenchSuite&) {
     lit::bench(suite, "IP_Parse_Compress_IPv6_CIDR") { b =>
         let raw_zone: const u8[:] = "[fe80::1%25eth0]";
         let raw_v6:   const u8[:] = "2001:0db8:0000:0000:0000:ff00:0042:8329";
-        let cidr, ok_c = core::parse_cidr("2001:db8::/32");
+        let cidr, ok_c = url::parse_cidr("2001:db8::/32");
         assert(ok_c);
         var stripped: u8[..64] = [];
         var comp:     u8[..64] = [];
@@ -102,10 +104,10 @@ fn bench_ip_parse_compress_cidr(suite: lit::BenchSuite&) {
         lit::bench_set_bytes(b, raw_zone.len + raw_v6.len);
         lit::bench_reset_timer(b);
         for _ in b.n {
-            core::strip_ipv6_zone_id(raw_zone, stripped);
-            let ok_comp = core::parse_and_compress_ipv6(raw_v6, comp);
-            let ip, ok_ip = core::parse_ip_addr(comp[..]);
-            assert(ok_comp && ok_ip && core::cidr_contains_ip(cidr, ip));
+            url::strip_ipv6_zone_id(raw_zone, stripped);
+            let ok_comp = url::parse_and_compress_ipv6(raw_v6, comp);
+            let ip, ok_ip = url::parse_ip_addr(comp[..]);
+            assert(ok_comp && ok_ip && url::cidr_contains_ip(cidr, ip));
             checksum += (stripped.len + comp.len) as u64;
         }
         lit::bench_stop_timer(b);

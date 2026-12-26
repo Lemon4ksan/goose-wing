@@ -7,6 +7,7 @@
 namespace wing_http2;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import core.io.molt;
 import .framing;
@@ -542,7 +543,7 @@ fn decode_hpack_string<B>(src: const u8[:], offset: u64, out: B&) -> u64, bool {
 
     let n_start = next_off as i64;
     let n_len = str_len as i64;
-    let n_end = core::add_sat_i64(n_start, n_len);
+    let n_end = goose_core::add_sat_i64(n_start, n_len);
     guard n_start >= 0 && n_end >= n_start && n_end <= src.len else {
         return offset, false;
     }
@@ -560,9 +561,9 @@ fn decode_hpack_string<B>(src: const u8[:], offset: u64, out: B&) -> u64, bool {
 
 fn is_valid_scheme(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
-    guard core::is_ascii_alpha(val[0]) else { return false; }
+    guard goose_core::is_ascii_alpha(val[0]) else { return false; }
     for b in val[1..] {
-        let ok = core::is_ascii_alpha(b) || core::is_ascii_digit(b)
+        let ok = goose_core::is_ascii_alpha(b) || goose_core::is_ascii_digit(b)
             || b == '+' || b == '-' || b == '.';
         guard ok else { return false; }
     }
@@ -588,8 +589,8 @@ checkfree fn is_valid_path(val: const u8[:]) -> bool {
         guard !h2_internal::is_forbidden_path_byte(b) else { return false; }
         if b == '%' {
             guard i + 2 < n
-                && core::is_ascii_hexdigit(val[i + 1])
-                && core::is_ascii_hexdigit(val[i + 2]) else {
+                && goose_core::is_ascii_hexdigit(val[i + 1])
+                && goose_core::is_ascii_hexdigit(val[i + 2]) else {
                 return false;
             }
             i += 3;
@@ -1037,7 +1038,7 @@ inline fn try_decode_hpack_static_pseudo_fast(
     guard !out_pseudo.is_trailer && !out_pseudo.has_regular_header else { return false; }
     if b == 0x82 || b == 0x83 {
         let fsize: u64 = if b == 0x82 { 42 } else { 43 };
-        let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, fsize);
+        let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, fsize);
         guard next_wf <= max_header_list_size && !out_pseudo.has_method && !out_pseudo.has_status else {
             return false;
         }
@@ -1050,7 +1051,7 @@ inline fn try_decode_hpack_static_pseudo_fast(
     }
     if b == 0x86 || b == 0x87 {
         let fsize: u64 = if b == 0x86 { 43 } else { 44 };
-        let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, fsize);
+        let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, fsize);
         guard next_wf <= max_header_list_size && !out_pseudo.has_scheme && !out_pseudo.has_status else {
             return false;
         }
@@ -1064,7 +1065,7 @@ inline fn try_decode_hpack_static_pseudo_fast(
         return true;
     }
     if b == 0x84 {
-        let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, 38);
+        let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, 38);
         guard next_wf <= max_header_list_size && !out_pseudo.has_path && !out_pseudo.has_status else {
             return false;
         }
@@ -1077,7 +1078,7 @@ inline fn try_decode_hpack_static_pseudo_fast(
         return true;
     }
     if b == 0x88 {
-        let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, 42);
+        let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, 42);
         guard next_wf <= max_header_list_size && !out_pseudo.has_status && !out_pseudo.has_method
             && !out_pseudo.has_scheme && !out_pseudo.has_path && !out_pseudo.has_authority
             && !out_pseudo.has_protocol else {
@@ -1120,8 +1121,8 @@ fn try_decode_hpack_inc_pseudo_fast<B>(
     st.updates_allowed = false;
     hpack_insert_logged(dt, undo, name_slice, val_slice, false);
     has_undo = true;
-    let fsize = core::add_sat_u64(core::add_sat_u64(name_slice.len as u64, val_slice.len as u64), 32);
-    let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, fsize);
+    let fsize = goose_core::add_sat_u64(goose_core::add_sat_u64(name_slice.len as u64, val_slice.len as u64), 32);
+    let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, fsize);
     guard next_wf <= max_header_list_size else {
         out_pseudo.wireframe_size = min(next_wf, 0xFFFFFFFF) as u32;
         return true, true, rfc::H2_ERR_ENHANCE_YOUR_CALM;
@@ -1209,8 +1210,8 @@ fn decode_hpack_inc_fast_step<A, N, B, C>(
         st.updates_allowed = false;
         hpack_insert_logged(dt, undo, name_slice, val_slice, false);
         has_undo = true;
-        let fsize = core::add_sat_u64(core::add_sat_u64(name_slice.len as u64, val_slice.len as u64), 32);
-        let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, fsize);
+        let fsize = goose_core::add_sat_u64(goose_core::add_sat_u64(name_slice.len as u64, val_slice.len as u64), 32);
+        let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, fsize);
         guard next_wf <= max_header_list_size else {
             out_pseudo.wireframe_size = min(next_wf, 0xFFFFFFFF) as u32;
             return true, rfc::H2_ERR_ENHANCE_YOUR_CALM;
@@ -1291,8 +1292,8 @@ fn decode_hpack_lit_zero_fast<A, N, B, C>(
     st.updates_allowed = false;
     let name_slice = name_buf[..];
     let val_slice = val_buf[..];
-    let fsize = core::add_sat_u64(core::add_sat_u64(name_slice.len as u64, val_slice.len as u64), 32);
-    let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, fsize);
+    let fsize = goose_core::add_sat_u64(goose_core::add_sat_u64(name_slice.len as u64, val_slice.len as u64), 32);
+    let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, fsize);
     guard next_wf <= max_header_list_size else {
         out_pseudo.wireframe_size = min(next_wf, 0xFFFFFFFF) as u32;
         return rfc::H2_ERR_ENHANCE_YOUR_CALM;
@@ -1356,7 +1357,7 @@ inline fn try_decode_hpack_dyn_safe_fast<A>(
         return false;
     }
     let fsize = e.meta_size as u64;
-    let next_wf = core::add_sat_u64(out_pseudo.wireframe_size, fsize);
+    let next_wf = goose_core::add_sat_u64(out_pseudo.wireframe_size, fsize);
     guard next_wf <= max_header_list_size else {
         out_pseudo.wireframe_size = min(next_wf, 0xFFFFFFFF) as u32;
         out_err = rfc::H2_ERR_ENHANCE_YOUR_CALM;
@@ -1821,9 +1822,9 @@ fn select_hpack_indexing(name: const u8[:], val: const u8[:], max_table_size: i6
        name.eq_ascii_fold("cookie") || name.eq_ascii_fold("set-cookie") {
         return HpackIndexing.NeverIndexed;
     }
-    let entry_size = core::add_sat_i64(core::add_sat_i64(name.len, val.len), 32);
+    let entry_size = goose_core::add_sat_i64(goose_core::add_sat_i64(name.len, val.len), 32);
     let q_size = max(0, max_table_size) >> 2;
-    let threshold = core::add_sat_i64(core::add_sat_i64(q_size, q_size), q_size);
+    let threshold = goose_core::add_sat_i64(goose_core::add_sat_i64(q_size, q_size), q_size);
     if h2_internal::is_hpack_volatile_header(name) || entry_size > threshold {
         return HpackIndexing.None;
     }

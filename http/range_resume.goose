@@ -14,6 +14,7 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .headers;
 
@@ -40,7 +41,7 @@ fn is_strong_etag_validator(etag: const u8[:]) -> bool {
     guard !clean.starts_with_fold("w/") else { return false; }
     guard clean[0] == '"' && clean[clean.len - 1] == '"' else { return false; }
     for b in clean[1..^1] {
-        guard core::is_ascii_vchar(b) || b >= 0x80 else { return false; }
+        guard goose_core::is_ascii_vchar(b) || b >= 0x80 else { return false; }
     }
     return true;
 }
@@ -84,7 +85,7 @@ fn build_range_resume_headers(tracker: const RangeResumeTracker&, req_headers: H
     tracker.bytes_received.format_u64_dec(range_val);
     guard range_val.try_push('-') else { return false; }
     if tracker.total_length > 0 {
-        let end_byte = core::sub_sat_u64(tracker.total_length as u64, 1);
+        let end_byte = goose_core::sub_sat_u64(tracker.total_length as u64, 1);
         end_byte.format_u64_dec(range_val);
     }
     let saved_hdrs = copy(req_headers);

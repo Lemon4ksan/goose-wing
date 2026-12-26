@@ -21,6 +21,7 @@
 namespace wing_realtime;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.ws;
 import wire.pipeline;
@@ -50,8 +51,8 @@ fn unmask_websocket_shifted(frame: u8[:], header_len: i64, payload_len: i64, mas
     let m64_be = (m32_be << 32) | m32_be;
     var i: i64 = 0;
     while i + 8 <= payload_len {
-        let w = core::read_be_u64(frame, header_len + i);
-        core::write_be_u64_at(frame, i, w ^ m64_be);
+        let w = goose_core::read_be_u64(frame, header_len + i);
+        goose_core::write_be_u64_at(frame, i, w ^ m64_be);
         i += 8;
     }
     while i < payload_len {
@@ -96,22 +97,22 @@ fn apply_mask_in_place(data: u8[:], mask_key: const u8[4]&) {
 
     // 4x-unrolled 64-bit SWAR loop: process 32 bytes per iteration
     while i + 32 <= n {
-        core::write_be_u64_at(data, i, core::read_be_u64(data, i) ^ m64_be);
-        core::write_be_u64_at(data, i + 8, core::read_be_u64(data, i + 8) ^ m64_be);
-        core::write_be_u64_at(data, i + 16, core::read_be_u64(data, i + 16) ^ m64_be);
-        core::write_be_u64_at(data, i + 24, core::read_be_u64(data, i + 24) ^ m64_be);
+        goose_core::write_be_u64_at(data, i, goose_core::read_be_u64(data, i) ^ m64_be);
+        goose_core::write_be_u64_at(data, i + 8, goose_core::read_be_u64(data, i + 8) ^ m64_be);
+        goose_core::write_be_u64_at(data, i + 16, goose_core::read_be_u64(data, i + 16) ^ m64_be);
+        goose_core::write_be_u64_at(data, i + 24, goose_core::read_be_u64(data, i + 24) ^ m64_be);
         i += 32;
     }
 
     // 64-bit SWAR loop: process 8 bytes per iteration
     while i + 8 <= n {
-        core::write_be_u64_at(data, i, core::read_be_u64(data, i) ^ m64_be);
+        goose_core::write_be_u64_at(data, i, goose_core::read_be_u64(data, i) ^ m64_be);
         i += 8;
     }
 
     // 32-bit SWAR tail: process remaining 4 bytes if present
     if i + 4 <= n {
-        core::write_be_u32_at(data, i, core::read_be_u32(data, i) ^ (m32_be as u32));
+        goose_core::write_be_u32_at(data, i, goose_core::read_be_u32(data, i) ^ (m32_be as u32));
         i += 4;
     }
 
@@ -166,23 +167,23 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
     if raw_len <= rfc::WS_MAX_CONTROL_LEN {
         payload_len = raw_len;
     } else if raw_len == rfc::WS_LEN16_SENTINEL {
-        guard src.len >= core::add_sat_i64(offset, 2) else { return hdr, false; }
-        payload_len = core::read_be_u16(src, offset);
+        guard src.len >= goose_core::add_sat_i64(offset, 2) else { return hdr, false; }
+        payload_len = goose_core::read_be_u16(src, offset);
         // RFC 6455 Section 5.2: minimal encoding check (must be >= 126)
         guard payload_len >= rfc::WS_LEN16_SENTINEL else { return hdr, false; }
-        offset = core::add_sat_i64(offset, 2);
+        offset = goose_core::add_sat_i64(offset, 2);
     } else {
         // raw_len == 127
         let off_i = offset;
-        guard off_i >= 0 && off_i < src.len && src.len >= core::add_sat_i64(off_i, 8) else {
+        guard off_i >= 0 && off_i < src.len && src.len >= goose_core::add_sat_i64(off_i, 8) else {
             return hdr, false;
         }
         // High bit must be 0 per RFC 6455 Section 5.2
         guard (src[off_i] & rfc::WS_FIN_BIT) == 0 else { return hdr, false; }
-        payload_len = core::read_be_u64(src, off_i);
+        payload_len = goose_core::read_be_u64(src, off_i);
         // Minimal encoding check (must be > 65535)
         guard payload_len > 65535 else { return hdr, false; }
-        offset = core::add_sat_i64(off_i, 8);
+        offset = goose_core::add_sat_i64(off_i, 8);
     }
 
     if rfc::is_ws_control_opcode(opcode) {
@@ -192,10 +193,10 @@ fn parse_ws_frame_header(src: const u8[:]) -> WsFrameHeader, bool {
     var mask_key: u8[4] = [0; 4];
     if masked {
         let o0 = offset;
-        let o1 = core::add_sat_i64(o0, 1);
-        let o2 = core::add_sat_i64(o0, 2);
-        let o3 = core::add_sat_i64(o0, 3);
-        let o_end = core::add_sat_i64(o0, 4);
+        let o1 = goose_core::add_sat_i64(o0, 1);
+        let o2 = goose_core::add_sat_i64(o0, 2);
+        let o3 = goose_core::add_sat_i64(o0, 3);
+        let o_end = goose_core::add_sat_i64(o0, 4);
         guard o0 >= 0 && o0 < src.len && o1 >= 0 && o1 < src.len &&
               o2 >= 0 && o2 < src.len && o3 >= 0 && o3 < src.len &&
               o_end <= src.len else {
@@ -273,7 +274,7 @@ fn parse_close_payload(payload: const u8[:]) -> u16, const u8[:], bool {
     // RFC 6455 Section 5.5 & 5.5.1: Control frame payload must not exceed 125 bytes
     guard payload.len <= 125 else { return 0, "", false; }
 
-    let status_code = core::read_be_u16(payload, 0);
+    let status_code = goose_core::read_be_u16(payload, 0);
     let reason = payload[2..];
 
     // RFC 6455 Section 7.4.1 & 7.4.2: Validate permitted status codes on wire
@@ -959,9 +960,9 @@ fn step_ws_session_timers<OutBuf>(
     close_on_exit: bool = true,
 ) -> bool {
     let now_ns = core::monotonic_now().as_nanos();
-    let prior_life_ns = core::mul_sat_u64(ws.elapsed_lifetime_s as u64, 1000000000);
-    let life_elapsed = core::add_sat_u64(prior_life_ns, core::sub_sat_u64(now_ns, timers.start_ns));
-    let max_life_ns = core::mul_sat_u64(ws.max_lifetime_s as u64, 1000000000);
+    let prior_life_ns = goose_core::mul_sat_u64(ws.elapsed_lifetime_s as u64, 1000000000);
+    let life_elapsed = goose_core::add_sat_u64(prior_life_ns, goose_core::sub_sat_u64(now_ns, timers.start_ns));
+    let max_life_ns = goose_core::mul_sat_u64(ws.max_lifetime_s as u64, 1000000000);
     if max_life_ns > 0 && life_elapsed >= max_life_ns {
         close_ws_session_timeout(tr, ws, "Max lifetime reached", close_reply, close_on_exit);
         return false;
@@ -974,16 +975,16 @@ fn step_ws_session_timers<OutBuf>(
         }
         return false;
     }
-    let idle_ns = core::mul_sat_u64(ws.idle_timeout_s as u64, 1000000000);
+    let idle_ns = goose_core::mul_sat_u64(ws.idle_timeout_s as u64, 1000000000);
     guard idle_ns > 0 else { return true; }
-    let idle_elapsed = core::sub_sat_u64(now_ns, timers.last_activity_ns);
+    let idle_elapsed = goose_core::sub_sat_u64(now_ns, timers.last_activity_ns);
     if idle_elapsed >= idle_ns {
         close_ws_session_timeout(tr, ws, "Idle timeout", close_reply, close_on_exit);
         return false;
     }
     let ping_interval_ns = max(idle_ns / 2, 100000000);
     if ws.send_pings_automatically && !ws.close_sent && !ws.close_received &&
-        idle_elapsed >= ping_interval_ns && core::sub_sat_u64(now_ns, timers.last_ping_ns) >= ping_interval_ns {
+        idle_elapsed >= ping_interval_ns && goose_core::sub_sat_u64(now_ns, timers.last_ping_ns) >= ping_interval_ns {
         close_reply.clear();
         send_ping(ws, "", close_reply);
         if !realtime_internal::flush_ws_transport(tr, close_reply[..]) {
@@ -1011,8 +1012,12 @@ fn append_ws_session_rx_chunk<InBuf, OutBuf>(
 ) -> bool {
     let buf_cap = realtime_internal::ws_buf_cap(in_buf);
     let max_pay_i64 = min(ws.max_payload_length, 0x7FFFFFFF) as i64;
-    let max_wire_cap = if max_pay_i64 > 0 { min(buf_cap, core::add_sat_i64(max_pay_i64, 65536)) } else { buf_cap };
-    guard in_buf.len <= max_wire_cap && recvd <= core::sub_sat_i64(max_wire_cap, in_buf.len) else {
+    let max_wire_cap = if max_pay_i64 > 0 {
+        min(buf_cap, goose_core::add_sat_i64(max_pay_i64, 65536))
+    } else {
+        buf_cap
+    };
+    guard in_buf.len <= max_wire_cap && recvd <= goose_core::sub_sat_i64(max_wire_cap, in_buf.len) else {
         close_reply.clear();
         close(ws, rfc::WS_STATUS_MESSAGE_TOO_BIG, "frame exceeds wire buffer capacity", close_reply);
         ws.is_closed = true;

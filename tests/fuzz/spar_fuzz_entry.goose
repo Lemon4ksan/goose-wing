@@ -17,6 +17,7 @@ namespace wing_spar_fuzz;
 import std;
 import os;
 import wing_spar from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 namespace spar = wing_spar;
@@ -81,26 +82,26 @@ fn fuzz_fail(target: const u8[:], seed: u64, iter: u64, msg: const u8[:]) {
     var line: u8[..256] = [];
     let ok0 = line.try_append("FAIL target=") && line.try_append(target) &&
         line.try_append(" seed=");
-    if ok0 && line.cap - line.len >= 24 { core::format_u64_hex(seed, line, false); }
+    if ok0 && line.cap - line.len >= 24 { goose_core::format_u64_hex(seed, line, false); }
     let ok1 = line.try_append(" iter=");
-    if ok1 && line.cap - line.len >= 24 { core::format_u64_dec(iter, line); }
+    if ok1 && line.cap - line.len >= 24 { goose_core::format_u64_dec(iter, line); }
     let _ = line.try_append(" ") && line.try_append(msg) && line.try_append("\n");
     write_stderr(line[..]);
 }
 
-inline fn rng_range(rng: core::WyRand&, limit: u64) -> u64 {
+inline fn rng_range(rng: goose_core::WyRand&, limit: u64) -> u64 {
     guard limit > 1 else { return 0; }
-    return core::fast_range_biased_u64(core::next_u64(rng), limit);
+    return goose_core::fast_range_biased_u64(goose_core::next_u64(rng), limit);
 }
 
-fn mutate_bytes(rng: core::WyRand&, buf: u8[..2048]&, max_len: i64) {
+fn mutate_bytes(rng: goose_core::WyRand&, buf: u8[..2048]&, max_len: i64) {
     let cap_lim = min(max_len, buf.cap);
     let rounds = 1 + (rng_range(rng, 4) as! i64);
     for _ in rounds {
         let op = rng_range(rng, 6);
         if op == 0 && buf.len > 0 {
             let i = rng_range(rng, buf.len as! u64) as! i64;
-            buf[i] = (core::next_u64(rng) & 0xFF) as! u8;
+            buf[i] = (goose_core::next_u64(rng) & 0xFF) as! u8;
         } else if op == 1 && buf.len > 0 {
             let i = rng_range(rng, buf.len as! u64) as! i64;
             buf[i] ^= (1 as u8) << ((rng_range(rng, 8)) as! u8);
@@ -124,14 +125,14 @@ fn mutate_bytes(rng: core::WyRand&, buf: u8[..2048]&, max_len: i64) {
     }
 }
 
-fn fill_random_bytes(rng: core::WyRand&, buf: u8[..2048]&, max_len: i64) {
+fn fill_random_bytes(rng: goose_core::WyRand&, buf: u8[..2048]&, max_len: i64) {
     buf.clear();
     let n = rng_range(rng, (min(max_len, buf.cap) + 1) as! u64) as! i64;
     for _ in n {
         let pick = if rng_range(rng, 3) == 0 {
             INTERESTING_BYTES[rng_range(rng, INTERESTING_BYTES.len as! u64) as! i64]
         } else {
-            (core::next_u64(rng) & 0xFF) as! u8
+            (goose_core::next_u64(rng) & 0xFF) as! u8
         };
         let _ = buf.try_push(pick);
     }
@@ -180,8 +181,8 @@ fn copy_send_eff(eff: spar::Effect, dst: u8[:]) -> i64, bool {
 fn h2_is_rst(eff: spar::Effect, sid: u32, code: u32) -> bool {
     return match eff {
         Send sn => sn.data.len == 13 && sn.data[3] == spar::H2_FRAME_RST_STREAM &&
-            core::read_be_u32(sn.data, 5) == (sid & 0x7FFFFFFF) &&
-            core::read_be_u32(sn.data, 9) == code,
+            goose_core::read_be_u32(sn.data, 5) == (sid & 0x7FFFFFFF) &&
+            goose_core::read_be_u32(sn.data, 9) == code,
         _ => false,
     };
 }
@@ -195,7 +196,7 @@ fn h2_is_goaway_close(
 ) -> bool {
     let go_ok = match eff {
         Send sn => sn.data.len == 17 && sn.data[3] == spar::H2_FRAME_GOAWAY &&
-            core::read_be_u32(sn.data, 13) == code,
+            goose_core::read_be_u32(sn.data, 13) == code,
         _ => false,
     };
     guard go_ok else { return false; }
@@ -431,7 +432,7 @@ fn h1_seed_corpus(buf: u8[..2048]&, idx: u64) {
 
 fn fuzz_target_h1(seed: u64, iters: u64, out: u8[:]) -> bool {
     guard run_h1_reject_checks(seed, out) else { return false; }
-    var rng = core::new_wyrand(seed);
+    var rng = goose_core::new_wyrand(seed);
     var buf: u8[..2048] = [];
     var i:   u64        = 0;
     while i < iters {
@@ -572,7 +573,7 @@ fn check_decoded_quill(q: const spar::Quill&, sc: const u8[:], is_tr: bool) -> b
 
 fn fuzz_target_hpack_decode(seed: u64, iters: u64) -> bool {
     guard run_hpack_static_checks(seed) else { return false; }
-    var rng = core::new_wyrand(seed);
+    var rng = goose_core::new_wyrand(seed);
     var dt = spar::HpackDynTable { .. };
     var q = spar::Quill { .. };
     var sc:  u8[..16384] = [];
@@ -790,13 +791,13 @@ fn run_h2_data_win_rst_checks(seed: u64, out: u8[:]) -> bool {
     let w0 = spar::h2_step(srv, spar::Input.Flush, c, out, BASE_NS);
     let w0_ok = match w0 {
         Send sn => sn.data.len == 13 && sn.data[3] == spar::H2_FRAME_WINDOW_UPDATE &&
-            core::read_be_u32(sn.data, 5) == 0 && core::read_be_u32(sn.data, 9) == 36011,
+            goose_core::read_be_u32(sn.data, 5) == 0 && goose_core::read_be_u32(sn.data, 9) == 36011,
         _ => false,
     };
     let w1 = spar::h2_step(srv, spar::Input.Flush, c, out, BASE_NS);
     let w1_ok = match w1 {
         Send sn => sn.data.len == 13 && sn.data[3] == spar::H2_FRAME_WINDOW_UPDATE &&
-            core::read_be_u32(sn.data, 5) == 1 && core::read_be_u32(sn.data, 9) == 36011,
+            goose_core::read_be_u32(sn.data, 5) == 1 && goose_core::read_be_u32(sn.data, 9) == 36011,
         _ => false,
     };
     guard w0_ok && w1_ok && srv.conn_recv_win == 65535 && srv.conn_recv_consumed == 0 else {
@@ -896,10 +897,10 @@ fn run_h2_rapid_reset_check(seed: u64, out: u8[:]) -> bool {
     return tripped;
 }
 
-fn build_fuzz_h2_frame(rng: core::WyRand&, dst: u8[..2048]&) {
+fn build_fuzz_h2_frame(rng: goose_core::WyRand&, dst: u8[..2048]&) {
     dst.clear();
     let ftype = rng_range(rng, 12) as! u8;
-    let flags = (core::next_u64(rng) & 0xFF) as! u8;
+    let flags = (goose_core::next_u64(rng) & 0xFF) as! u8;
     let sid_pick = rng_range(rng, 6);
     let sid: u32 = match sid_pick {
         0 => 0,
@@ -914,7 +915,7 @@ fn build_fuzz_h2_frame(rng: core::WyRand&, dst: u8[..2048]&) {
     let _ = spar::h2_write_frame_hdr(hdr[..], 0, plen, ftype, flags, sid);
     let _ = dst.try_append(hdr[..]);
     for _ in (plen as i64) {
-        let _ = dst.try_push((core::next_u64(rng) & 0xFF) as! u8);
+        let _ = dst.try_push((goose_core::next_u64(rng) & 0xFF) as! u8);
     }
 }
 
@@ -930,7 +931,7 @@ fn fuzz_target_h2(seed: u64, iters: u64, out: u8[:]) -> bool {
     guard run_h2_preface_and_settings(seed, out) &&
           run_h2_cont_and_ping_checks(seed, out) &&
           run_h2_data_win_rst_checks(seed, out) else { return false; }
-    var rng = core::new_wyrand(seed);
+    var rng = goose_core::new_wyrand(seed);
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
     var srv = spar::H2Conn { role: spar::Role.Server, .. };
     var buf: u8[..2048] = [];
@@ -947,7 +948,7 @@ fn fuzz_target_h2(seed: u64, iters: u64, out: u8[:]) -> bool {
             build_fuzz_h2_frame(rng, buf);
         }
         var c: i64 = 0;
-        let now = core::add_sat_u64(BASE_NS, rng_range(rng, 6000000000));
+        let now = goose_core::add_sat_u64(BASE_NS, rng_range(rng, 6000000000));
         let eff = spar::h2_step(
             srv, spar::Input.Bytes { data: buf[..], eof: (i % 17) == 0 }, c, out, now,
         );
@@ -977,7 +978,7 @@ fn fuzz_target_h2(seed: u64, iters: u64, out: u8[:]) -> bool {
 
 // ---- Target 3: HPACK encode <-> decode roundtrip across size shrinks ----
 
-fn push_rand_tok(rng: core::WyRand&, dst: u8[..64]&, prefix: const u8[:]) {
+fn push_rand_tok(rng: goose_core::WyRand&, dst: u8[..64]&, prefix: const u8[:]) {
     dst.clear();
     let _ = dst.try_append(prefix);
     let extra = 1 + (rng_range(rng, 16) as! i64);
@@ -987,7 +988,7 @@ fn push_rand_tok(rng: core::WyRand&, dst: u8[..64]&, prefix: const u8[:]) {
 }
 
 fn build_hpack_rt_block(
-    rng:  core::WyRand&,
+    rng:  goose_core::WyRand&,
     iter: u64,
     q:    spar::Quill&,
     sc:   u8[..16384]&,
@@ -1119,7 +1120,7 @@ fn check_pending_size_prefix(
 
 fn fuzz_target_hpack_roundtrip(seed: u64, iters: u64) -> bool {
     guard run_hpack_outputfull_and_never_idx(seed) else { return false; }
-    var rng = core::new_wyrand(seed);
+    var rng = goose_core::new_wyrand(seed);
     var enc_dt = spar::HpackDynTable { .. };
     var dec_dt = spar::HpackDynTable { .. };
     var q = spar::Quill { .. };
@@ -1214,18 +1215,18 @@ fn contains_ci(hay: const u8[:], needle: const u8[:]) -> bool {
     guard needle.len > 0 && hay.len >= needle.len else { return false; }
     let last = hay.len - needle.len + 1;
     for i in last {
-        if core::eq_ascii_fold(hay[i..i + needle.len], needle) { return true; }
+        if goose_core::eq_ascii_fold(hay[i..i + needle.len], needle) { return true; }
     }
     return false;
 }
 
 fn is_hop_by_hop_name(name: const u8[:]) -> bool {
-    return core::eq_ascii_fold(name, "connection") ||
-        core::eq_ascii_fold(name, "keep-alive") ||
-        core::eq_ascii_fold(name, "proxy-connection") ||
-        core::eq_ascii_fold(name, "upgrade") ||
-        core::eq_ascii_fold(name, "transfer-encoding") ||
-        core::eq_ascii_fold(name, "te");
+    return goose_core::eq_ascii_fold(name, "connection") ||
+        goose_core::eq_ascii_fold(name, "keep-alive") ||
+        goose_core::eq_ascii_fold(name, "proxy-connection") ||
+        goose_core::eq_ascii_fold(name, "upgrade") ||
+        goose_core::eq_ascii_fold(name, "transfer-encoding") ||
+        goose_core::eq_ascii_fold(name, "te");
 }
 
 fn resp_headers_no_hop(hd: const spar::QuillView&) -> bool {
@@ -1330,7 +1331,7 @@ fn proxy_invariants_ok(p: const spar::ProxyBridge&) -> bool {
 
 fn fuzz_target_proxy(seed: u64, iters: u64, out: u8[:]) -> bool {
     guard run_proxy_hop_by_hop_check(seed, out) else { return false; }
-    var rng = core::new_wyrand(seed);
+    var rng = goose_core::new_wyrand(seed);
     var cli = spar::H2Conn { role: spar::Role.Client, .. };
     var p = spar::ProxyBridge { .. };
     var buf: u8[..2048] = [];
@@ -1341,7 +1342,7 @@ fn fuzz_target_proxy(seed: u64, iters: u64, out: u8[:]) -> bool {
             spar::proxy_reset(p);
             if (i % 16) == 0 { guard proxy_handshake(cli, p, out) else { return false; } }
         }
-        let now = core::add_sat_u64(BASE_NS, rng_range(rng, 6000000000));
+        let now = goose_core::add_sat_u64(BASE_NS, rng_range(rng, 6000000000));
         var c: i64 = 0;
         let res = if (i & 1) == 0 {
             if rng_range(rng, 3) == 0 { fill_random_bytes(rng, buf, 128); }
@@ -1392,7 +1393,7 @@ fn run_tunnel_drop_probe(t: spar::Tunnel&, seed: u64, drop_at: i64, out: u8[:]) 
         }
         if !prog {
             let nxt = spar::tunnel_next_time(t);
-            let step_ns = core::add_sat_u64(t.now_ns, spar::TUNNEL_TICK_NS);
+            let step_ns = goose_core::add_sat_u64(t.now_ns, spar::TUNNEL_TICK_NS);
             t.now_ns = if nxt > t.now_ns { nxt } else { step_ns };
         }
     }
@@ -1406,14 +1407,14 @@ fn run_tunnel_drop_probe(t: spar::Tunnel&, seed: u64, drop_at: i64, out: u8[:]) 
 
 fn fuzz_target_tunnel(base_seed: u64, tunnel_seeds: u64, out: u8[:]) -> bool {
     var t = spar::Tunnel { .. };
-    var rng = core::new_wyrand(base_seed);
+    var rng = goose_core::new_wyrand(base_seed);
     var i: u64 = 0;
     while i < tunnel_seeds {
-        let seed = core::next_u64(rng);
+        let seed = goose_core::next_u64(rng);
         let mc_idx = rng_range(rng, MAX_CHUNK_CHOICES.len as! u64) as! i64;
         let mc = MAX_CHUNK_CHOICES[mc_idx];
         let jit = if rng_range(rng, 4) == 0 { 0 } else { rng_range(rng, 5000001) };
-        let coalesce = (core::next_u64(rng) & 1) != 0;
+        let coalesce = (goose_core::next_u64(rng) & 1) != 0;
         let cfg = spar::ChaosConfig { max_chunk: mc, jitter_ns: jit, .. };
         if !spar::tunnel_run_mux_scenario(t, seed, cfg, coalesce, out) {
             fuzz_fail("tunnel_mux", seed, i, "randomized chaos mux failed");
@@ -1449,9 +1450,9 @@ fn fuzz_target_tunnel(base_seed: u64, tunnel_seeds: u64, out: u8[:]) -> bool {
 //   returns: 0x5A17, true
 fn parse_seed_u64(raw: const u8[:]) -> u64, bool {
     if raw.len >= 2 && raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X') {
-        return core::parse_u64_hex(raw);
+        return goose_core::parse_u64_hex(raw);
     }
-    return core::parse_u64_dec(raw);
+    return goose_core::parse_u64_dec(raw);
 }
 
 // Matches a `--key=val` CLI flag and returns the value slice after '='.
@@ -1466,7 +1467,7 @@ fn parse_kv_flag(flag: const u8[:], prefix: const u8[:]) -> const u8[:], bool {
 
 fn parse_cli_u64(raw: const u8[:], is_seed: bool) -> u64, bool {
     if is_seed { return parse_seed_u64(raw); }
-    let v, ok = core::parse_u64_dec(raw);
+    let v, ok = goose_core::parse_u64_dec(raw);
     return v, ok && v >= 1;
 }
 

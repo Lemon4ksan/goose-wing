@@ -9,6 +9,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -82,23 +84,23 @@ fn check_hsts_variant(cache: const http::HstsCache&, raw_url: const u8[:], expec
 // ---- Core & IO Alerts (#53-#54, #83-#95, #197-#204) ------------------------
 
 fn probe_53_54_83_core_basics() {
-    let base = core::parse_url("https://good.example/dir/page");
-    let ep, err = core::parse_endpoint(base, "https:evil.example/path");
-    assert(err == core::UrlParseError.None && ep.valid && ep.hostname() == "good.example");
+    let base = url::parse("https://good.example/dir/page");
+    let ep, err = url::parse_endpoint(base, "https:evil.example/path");
+    assert(err == url::ParseError.None && ep.valid && ep.hostname() == "good.example");
 
     var out: u8[..256] = [];
-    let rej_slash = !core::punycode_encode_domain("evil.com/path", out);
-    let rej_hyphen = !core::punycode_encode_domain("-bad.example", out);
+    let rej_slash = !url::punycode_encode_domain("evil.com/path", out);
+    let rej_hyphen = !url::punycode_encode_domain("-bad.example", out);
     let dot_equiv: u8[9] = ['f', 'o', 'o', 0xE3, 0x80, 0x82, 'b', 'a', 'r'];
-    let rej_dot_equiv = !core::punycode_encode_domain(dot_equiv[..], out);
+    let rej_dot_equiv = !url::punycode_encode_domain(dot_equiv[..], out);
     var over_253: u8[..260] = [];
     for _ in 4 {
         for _ in 62 { over_253.push('a'); }
         over_253.push('.');
     }
     over_253.append("com");
-    let rej_len = !core::punycode_encode_domain(over_253[..], out) && out.len == 0;
-    let ok_valid = core::punycode_encode_domain("example.com", out) && out[..] == "example.com";
+    let rej_len = !url::punycode_encode_domain(over_253[..], out) && out.len == 0;
+    let ok_valid = url::punycode_encode_domain("example.com", out) && out[..] == "example.com";
     assert(rej_slash && rej_hyphen && rej_dot_equiv && rej_len && ok_valid);
 
     var raw_def: u8[..128] = [];
@@ -131,14 +133,14 @@ fn probe_53_54_83_core_basics() {
 }
 
 fn probe_84_85_86_94_95_url_and_origin() {
-    let f1 = core::parse_url("file:evil.com/etc/passwd");
-    let fbase = core::parse_url("file:///var/data/index.html");
-    let f2 = core::parse_url_with_base("file:secret.txt", fbase);
+    let f1 = url::parse("file:evil.com/etc/passwd");
+    let fbase = url::parse("file:///var/data/index.html");
+    let f2 = url::parse_with_base("file:secret.txt", fbase);
     assert(f1.valid && f1.hostname() == "" && f2.valid && f2.hostname() == "" && f2.pathname() == "/var/data/secret.txt");
 
     var norm_out: u8[..256] = [];
     assert(
-        core::normalize_http_target_uri("https://api.example.com/public/../admin", norm_out) &&
+        url::normalize_http_target_uri("https://api.example.com/public/../admin", norm_out) &&
         norm_out[..] == "https://api.example.com/admin",
     );
 
@@ -148,25 +150,25 @@ fn probe_84_85_86_94_95_url_and_origin() {
         host247.push('.');
     }
     host247.append("com");
-    let long_orig = core::new_origin_tuple("https", host247[..], 8443);
+    let long_orig = url::new_origin_tuple("https", host247[..], 8443);
     var small_256: u8[..256] = [];
-    core::serialize_origin(long_orig, small_256);
+    url::serialize_origin(long_orig, small_256);
     var fit_320: u8[..320] = [];
-    core::serialize_origin(long_orig, fit_320);
+    url::serialize_origin(long_orig, fit_320);
     assert(small_256.len == 0 && fit_320.len > 256);
 
-    let o_raw = core::new_origin_tuple("https", "2001:0db8::1", 443);
-    let u_v6 = core::parse_url("https://[2001:db8::1]");
-    let o_url = core::origin_from_url(u_v6);
-    let o_zone = core::new_origin_tuple("https", "fe80::1%eth0", 443);
-    assert(core::is_same_origin(o_raw, o_url) && o_zone.host[..] == "[fe80::1]");
+    let o_raw = url::new_origin_tuple("https", "2001:0db8::1", 443);
+    let u_v6 = url::parse("https://[2001:db8::1]");
+    let o_url = url::origin(u_v6);
+    let o_zone = url::new_origin_tuple("https", "fe80::1%eth0", 443);
+    assert(url::is_same_origin(o_raw, o_url) && o_zone.host[..] == "[fe80::1]");
 
     var long_uri: u8[..320] = [];
     long_uri.append("https://");
     long_uri.append(host247[..]);
     long_uri.append("/ok");
     var norm_long: u8[..320] = [];
-    assert(core::normalize_http_target_uri(long_uri[..], norm_long) && norm_long.len > 250);
+    assert(url::normalize_http_target_uri(long_uri[..], norm_long) && norm_long.len > 250);
 }
 
 fn probe_87_to_93_zstd_io_duration() {
@@ -248,10 +250,10 @@ fn probe_87_to_93_zstd_io_duration() {
 
 fn probe_197_204_core_new() {
     // #197: find_two_way handles empty needle and oversized needle without OOB read
-    assert(core::find_two_way("abc", "") == 0);
-    assert(core::find_two_way("", "") == 0);
-    assert(core::find_two_way("ab", "abcd") == -1);
-    assert(core::find_two_way("xxabcdyy", "abcd") == 2);
+    assert(goose_core::find_two_way("abc", "") == 0);
+    assert(goose_core::find_two_way("", "") == 0);
+    assert(goose_core::find_two_way("ab", "abcd") == -1);
+    assert(goose_core::find_two_way("xxabcdyy", "abcd") == 2);
 
     // #198 & #199: rsa_be_mul_mod guards operand widths and scrubs stack
     let mod_odd: u8[4] = [0x00, 0x00, 0x00, 0x05];
@@ -289,12 +291,12 @@ fn probe_197_204_core_new() {
 
     // #204: compute_public_suffix clears output and returns false when capacity overflows
     var tiny2: u8[..2] = [];
-    assert(!core::compute_public_suffix("www.city.kobe.jp", tiny2) && tiny2.len == 0);
-    assert(!core::compute_public_suffix("foo.compute.amazonaws.com", tiny2) && tiny2.len == 0);
-    assert(!core::compute_public_suffix("sub.co.uk", tiny2) && tiny2.len == 0);
-    assert(!core::compute_public_suffix("localhost", tiny2) && tiny2.len == 0);
+    assert(!url::compute_public_suffix("www.city.kobe.jp", tiny2) && tiny2.len == 0);
+    assert(!url::compute_public_suffix("foo.compute.amazonaws.com", tiny2) && tiny2.len == 0);
+    assert(!url::compute_public_suffix("sub.co.uk", tiny2) && tiny2.len == 0);
+    assert(!url::compute_public_suffix("localhost", tiny2) && tiny2.len == 0);
     var ps_buf: u8[..64] = [];
-    assert(core::compute_public_suffix("sub.compute.amazonaws.com", ps_buf));
+    assert(url::compute_public_suffix("sub.compute.amazonaws.com", ps_buf));
     assert(ps_buf[..] == "sub.compute.amazonaws.com");
 }
 
@@ -382,9 +384,9 @@ fn probe_74_to_82_client_cookie() {
     var ctx = client_internal::RequestExecutionContext { .. };
     ctx.cors_mode = true;
     ctx.has_initiator = true;
-    let init_url = core::parse_url("https://app.example");
-    ctx.initiator = core::origin_from_url(init_url);
-    let target = core::parse_url("https://api.example/data");
+    let init_url = url::parse("https://app.example");
+    ctx.initiator = url::origin(init_url);
+    let target = url::parse("https://api.example/data");
     var resp = http::Response { status_code: 200, .. };
     var arena = http::OverflowArena { .. };
     let err_missing_acao = client_internal::validate_cors_and_corp_response(ctx, target, resp, arena);
@@ -411,7 +413,7 @@ fn probe_74_to_82_client_cookie() {
     dot_sess.has_invalid_tls_config = true;
     assert(!client_internal::build_dot_tls_config(dot_sess, "dns.example", 853, cfg));
 
-    let url_val = core::parse_url("https://api.example/v1");
+    let url_val = url::parse("https://api.example/v1");
     let chain = net::ProxyChain { .. };
     var req1 = http::new_request("GET", "https://api.example/v1");
     var req2 = http::new_request("GET", "https://api.example/v1");
@@ -531,7 +533,7 @@ fn probe_176_177_ech() {
     assert(client_internal::is_h3_quic_blocked_by_ech(sess, "ech.example.com", 1000));
 
     var ctx = client_internal::RequestExecutionContext { .. };
-    let u = core::new_url("https://ech.example.com/v1");
+    let u, _ = url::parse("https://ech.example.com/v1");
     var ep = http::AltSvcEndpoint { port: 443, .. };
     var resp = http::Response { .. };
     assert(!client_internal::execute_live_h3_hop(sess, ctx, u, "https://ech.example.com:443", ep, 1000, resp));
@@ -542,7 +544,7 @@ fn probe_176_177_ech() {
     dns::insert(sess.dns_cache, ech_entry1);
     assert(client_internal::is_h3_quic_blocked_by_ech(sess, "auto-ech.example.com", 1010));
     assert(!client_internal::is_h3_quic_blocked_by_ech(sess, "plain.example.com", 1010));
-    let u_auto = core::new_url("https://auto-ech.example.com/v1");
+    let u_auto, _ = url::parse("https://auto-ech.example.com/v1");
     assert(!client_internal::execute_live_h3_hop(sess, ctx, u_auto, "https://auto-ech.example.com:443", ep, 1010, resp));
 
     var rt_sess = client::Session { virtual_clock_us: 1000000000, enable_ech: true, auto_ech_discovery: false, .. };
@@ -605,9 +607,9 @@ fn probe_178_179_cookie_scheme() {
     assert(cookie::site_for_cookies_from_url("javascript://victim.com/x").is_null);
     assert(cookie::site_for_cookies_from_url("file://victim.com/x").is_null);
     assert(cookie::site_for_cookies_from_url("victim.com/x").is_null);
-    let pu_js = core::new_url("javascript://victim.com/x");
-    let pu_file = core::new_url("file://victim.com/x");
-    let pu_ftp = core::new_url("ftp://victim.com/x");
+    let pu_js, _ = url::parse("javascript://victim.com/x");
+    let pu_file, _ = url::parse("file://victim.com/x");
+    let pu_ftp, _ = url::parse("ftp://victim.com/x");
     assert(cookie::site_for_cookies_from_parsed_url(pu_js).is_null);
     assert(cookie::site_for_cookies_from_parsed_url(pu_file).is_null);
     assert(cookie::site_for_cookies_from_parsed_url(pu_ftp).is_null);
@@ -703,7 +705,7 @@ fn probe_103_to_116_http_core() {
     assert(small_vals.len == 1 && small_vals[0][..] == "ok");
     var ser: u8[>..] = [];
     http::serialize_headers(hm, ser);
-    assert(core::contains(ser[..], "X-Small: ok\r\n"));
+    assert(goose_core::contains(ser[..], "X-Small: ok\r\n"));
 
     var hm2 = http::HeaderMap { .. };
     var arena2 = http::OverflowArena { .. };
@@ -866,7 +868,7 @@ fn probe_117_to_136_http_ext() {
     var cstat = http::CacheStatusEntry { .. };
     assert(cstat.cache_name.try_set("cdn") && cstat.detail.try_set("hit\"bad"));
     var cs_out: u8[..64] = [];
-    assert(http::format_cache_status(cstat, cs_out) && core::contains(cs_out[..], "\"hit\\\"bad\""));
+    assert(http::format_cache_status(cstat, cs_out) && goose_core::contains(cs_out[..], "\"hit\\\"bad\""));
     assert(!http::parse_security_txt("Contact: javascript:alert(1)\nExpires: 2027-01-01T00:00:00Z\n").is_valid);
 
     let ma_big, ok_ma1 = http_internal::parse_hsts_max_age("99999999999999999999999999999999999");

@@ -17,6 +17,7 @@
 namespace wing_http2;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .framing;
 import .hpack;
@@ -231,7 +232,7 @@ inline fn alloc_active_stream_slot(s: Connection&, new_stream: Stream) -> i32 {
     if w0 != 0 {
         cand = ctz(w0) as i32;
     } else if w1 != 0 {
-        cand = core::add_sat_i64(64, ctz(w1)) as i32;
+        cand = goose_core::add_sat_i64(64, ctz(w1)) as i32;
     }
     if cand >= 0 && cand < s.streams.len {
         s.streams[cand] = new_stream;
@@ -239,7 +240,7 @@ inline fn alloc_active_stream_slot(s: Connection&, new_stream: Stream) -> i32 {
         return cand;
     }
     guard s.streams.try_push(new_stream) else { return -1; }
-    let idx = core::sub_sat_i64(s.streams.len, 1) as i32;
+    let idx = goose_core::sub_sat_i64(s.streams.len, 1) as i32;
     set_stream_bitmap_bit(s, idx);
     return idx;
 }
@@ -328,7 +329,7 @@ fn insert_stream_descriptor(s: Connection&, new_stream: Stream) -> bool {
         new_stream.stream_id,
         slot_idx as u16,
     );
-    s.active_stream_count = core::add_sat_u64(s.active_stream_count, 1) as u32;
+    s.active_stream_count = goose_core::add_sat_u64(s.active_stream_count, 1) as u32;
     return true;
 }
 
@@ -503,7 +504,7 @@ fn apply_peer_initial_window_size_delta(s: Connection&, new_init_win: u32) -> u3
         }
     }
 
-    let next_cnt = core::add_sat_u32(s.initial_window_update_count, 1);
+    let next_cnt = goose_core::add_sat_u32(s.initial_window_update_count, 1);
     s.initial_window_update_count = next_cnt;
     // CVE-2026-78669 defense: prevent excessive CPU consumption from repeated initial window changes
     if next_cnt > 16 {
@@ -665,7 +666,7 @@ fn on_data_frame_received(s: Connection&, hdr: const FrameHeader&, payload_len: 
         return rfc::H2_ERR_FLOW_CONTROL_ERROR;
     }
 
-    st.received_data_bytes = core::add_sat_i64(st.received_data_bytes, payload_len);
+    st.received_data_bytes = goose_core::add_sat_i64(st.received_data_bytes, payload_len);
 
     // RFC 9113 §8.1.2: Check if incoming DATA causes total data to exceed declared Content-Length
     let dec_len = st.declared_content_length;

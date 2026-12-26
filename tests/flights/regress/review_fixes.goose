@@ -7,6 +7,8 @@ namespace flight_review_fixes;
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -131,8 +133,8 @@ fn test_pipeline_64_slot_and_user_stages() {
     var req = http::new_request("GET", "https://example.com/api/v1/resource");
     var ctx = client_internal::RequestExecutionContext { .. };
     let _ = ctx.current_method.try_set("GET");
-    var current_url, url_err = core::parse_url("https://example.com/api/v1/resource");
-    assert(url_err == core::UrlParseError.None);
+    var current_url, url_err = url::parse("https://example.com/api/v1/resource");
+    assert(url_err == url::ParseError.None);
     var samesite = cookie::SameSiteCookieContext { .. };
     var out_resp = http::Response { .. };
     var out_err = http::Error { .. };
@@ -273,7 +275,7 @@ fn test_server_time_methods_h2_and_memo() {
         h2_out,
     );
     assert(!ok_p65 && h2_out.len == 65 * 17 && h2_out[64 * 17 + 3] == rfc::H2_FRAME_GOAWAY);
-    assert(core::read_be_u32(h2_out[..], 64 * 17 + 13) == rfc::H2_ERR_ENHANCE_YOUR_CALM);
+    assert(goose_core::read_be_u32(h2_out[..], 64 * 17 + 13) == rfc::H2_ERR_ENHANCE_YOUR_CALM);
 
     // 2a-iii. #17: ConnectionTimer.missed_ticks saturates at 255 instead of wrapping 255 -> 0
     var sat_timer = server_internal::new_connection_timer(2000, 0);
@@ -645,11 +647,11 @@ fn test_h3_quic_v2_and_vn_regression() {
         srv, ep, "127.0.0.1", 51001, full_vn_probe[..], 1000000000, out_wire, dst_ip, dst_port,
     ));
     assert(out_wire.len == 31 && (out_wire[0] & 0x80) != 0);
-    assert(core::read_be_u32(out_wire[..], 1) == rfc::QUIC_VERSION_NEGOTIATION);
+    assert(goose_core::read_be_u32(out_wire[..], 1) == rfc::QUIC_VERSION_NEGOTIATION);
     assert(out_wire[5] == 8 && out_wire[6..14] == "\x11\x22\x33\x44\x55\x66\x77\x88");
     assert(out_wire[14] == 8 && out_wire[15..23] == "\x88\x77\x66\x55\x44\x33\x22\x11");
-    assert(core::read_be_u32(out_wire[..], 23) == rfc::QUIC_VERSION_1);
-    assert(core::read_be_u32(out_wire[..], 27) == rfc::QUIC_VERSION_2);
+    assert(goose_core::read_be_u32(out_wire[..], 23) == rfc::QUIC_VERSION_1);
+    assert(goose_core::read_be_u32(out_wire[..], 27) == rfc::QUIC_VERSION_2);
     assert(dst_ip[..] == "127.0.0.1" && dst_port == 51001);
 
     // Checked capacity rollback on encode_quic_version_negotiation
@@ -670,7 +672,7 @@ fn test_h3_quic_v2_and_vn_regression() {
     let got_v2_reply = server::handle_h3_quic_datagram_peer(
         srv, ep, "127.0.0.1", 51002, v2_probe[..], 1000000000, out_wire, dst_ip, dst_port,
     );
-    assert(!got_v2_reply || core::read_be_u32(out_wire[..], 1) != rfc::QUIC_VERSION_NEGOTIATION);
+    assert(!got_v2_reply || goose_core::read_be_u32(out_wire[..], 1) != rfc::QUIC_VERSION_NEGOTIATION);
 }
 
 struct IsHttpsProbeStage {

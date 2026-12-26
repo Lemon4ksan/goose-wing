@@ -16,6 +16,7 @@
 namespace wing_cookie;
 
 import std;
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .limits;
 import .constants;
@@ -249,7 +250,7 @@ fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
     );
 }
 
-fn site_for_cookies_from_parsed_url(url_val: const core::Url&) -> http::SiteForCookies {
+fn site_for_cookies_from_parsed_url(url_val: const url::Url&) -> http::SiteForCookies {
     return cookie_internal::build_site_for_cookies(
         url_val.is_http_or_https(),
         url_val.scheme(),

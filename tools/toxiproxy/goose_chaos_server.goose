@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -91,7 +93,7 @@ fn handle_flaky_post_chaos_stage(
     req:   const http::Request&,
     res:   http::Response&,
 ) -> wire::StageVerdict {
-    stage.flaky_post_calls = core::add_sat_u64(stage.flaky_post_calls, 1);
+    stage.flaky_post_calls = goose_core::add_sat_u64(stage.flaky_post_calls, 1);
     if (stage.flaky_post_calls & 1) == 1 {
         res.status_code = 503;
         res.body.append("TEMP_POST_ERR");
@@ -121,7 +123,7 @@ fn handle_proxy_up_chaos_stage(req: const http::Request&, res: http::Response&) 
 }
 
 fn handle_keepalive_chaos_stage(stage: ChaosEchoStage&, res: http::Response&) -> wire::StageVerdict {
-    stage.keepalive_calls = core::add_sat_u64(stage.keepalive_calls, 1);
+    stage.keepalive_calls = goose_core::add_sat_u64(stage.keepalive_calls, 1);
     if (stage.keepalive_calls & 1) == 1 {
         http::set_header(res, "Connection", "keep-alive");
     } else {
@@ -166,7 +168,7 @@ fn wing_server::on_server_stage(
         }
         res.body.append("REDIRECT_COOKIE_OK");
     } else if req.url[..] == "/flaky" {
-        stage.flaky_calls = core::add_sat_u64(stage.flaky_calls, 1);
+        stage.flaky_calls = goose_core::add_sat_u64(stage.flaky_calls, 1);
         if (stage.flaky_calls & 1) == 1 {
             res.status_code = 503;
             res.body.append("TEMP_UNAVAILABLE");

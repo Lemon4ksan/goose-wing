@@ -16,6 +16,8 @@
 namespace wing_proxy_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import http.headers;
 import http.forwarded;
@@ -89,7 +91,7 @@ checkfree inline fn is_valid_h1_request_target_fast(target: const u8[:]) -> bool
     guard n > 0 else { return false; }
     var i: i64 = 0;
     while i >= 0 && i + 8 <= n {
-        let w = core::read_le_u64(target, i);
+        let w = goose_core::read_le_u64(target, i);
         let has_le20 = (~((w | 0x8080808080808080) - 0x2121212121212121) & ~w & 0x8080808080808080) != 0;
         let x = w ^ 0x7F7F7F7F7F7F7F7F;
         let has_del = ((x - 0x0101010101010101) & ~x & 0x8080808080808080) != 0;
@@ -108,9 +110,9 @@ checkfree fn is_valid_header_value_swar(val: const u8[:]) -> bool {
     let n = val.len;
     var i: i64 = 0;
     while i >= 0 && i + 16 <= n {
-        let w0 = core::read_le_u64(val, i);
-        let w1 = core::read_le_u64(val, i + 8);
-        if core::swar_has_ctl_or_del(w0) || core::swar_has_ctl_or_del(w1) {
+        let w0 = goose_core::read_le_u64(val, i);
+        let w1 = goose_core::read_le_u64(val, i + 8);
+        if goose_core::swar_has_ctl_or_del(w0) || goose_core::swar_has_ctl_or_del(w1) {
             for k in 16 {
                 let idx = i + k;
                 guard idx >= 0 && idx < n && http::is_valid_header_value_byte(val[idx]) else {
@@ -121,7 +123,7 @@ checkfree fn is_valid_header_value_swar(val: const u8[:]) -> bool {
         i += 16;
     }
     while i >= 0 && i + 8 <= n {
-        if core::swar_has_ctl_or_del(core::read_le_u64(val, i)) {
+        if goose_core::swar_has_ctl_or_del(goose_core::read_le_u64(val, i)) {
             for k in 8 {
                 let idx = i + k;
                 guard idx >= 0 && idx < n && http::is_valid_header_value_byte(val[idx]) else {
@@ -790,9 +792,9 @@ fn entries_have_header_token(
             continue;
         }
         let val = http::resolve_entry_value_buf(stack_raw, spill_raw, entry);
-        var tok = core::make_byte_tokenizer(val, ',');
+        var tok = goose_core::make_byte_tokenizer(val, ',');
         loop {
-            let raw_tok, ok = core::token_next(tok);
+            let raw_tok, ok = goose_core::token_next(tok);
             guard ok else { break; }
             if raw_tok.trim_lws().eq_ascii_fold(target_tok) {
                 return true;
@@ -1260,7 +1262,7 @@ inline fn strip_via_port(received_by: const u8[:]) -> const u8[:] {
     guard received_by.len > 0 else { return ""; }
     if received_by[0] == '[' {
         let close_idx = received_by.index_of_byte(']');
-        let after_close = core::add_sat_i64(close_idx, 1);
+        let after_close = goose_core::add_sat_i64(close_idx, 1);
         if close_idx > 0 && after_close > 0 && after_close <= received_by.len {
             return received_by[..after_close];
         }
@@ -1757,18 +1759,18 @@ fn is_trusted_proxy_peer(config: const proxy::Config&, client_ip: const u8[:]) -
     guard config.trust_incoming_xff && config.trusted_proxy_cidrs.len > 0 && client_ip.len > 0 else {
         return false;
     }
-    let ip_addr, ok_ip = core::parse_ip_addr(client_ip);
+    let ip_addr, ok_ip = url::parse_ip_addr(client_ip);
     guard ok_ip else { return false; }
     for &raw_cidr in config.trusted_proxy_cidrs {
         let cidr_s = raw_cidr[..].trim_lws();
         guard cidr_s.len > 0 else { continue; }
-        let cidr, ok_c = core::parse_cidr(cidr_s);
-        if ok_c && core::cidr_contains_ip(cidr, ip_addr) {
+        let cidr, ok_c = url::parse_cidr(cidr_s);
+        if ok_c && url::cidr_contains_ip(cidr, ip_addr) {
             return true;
         }
         if !ok_c {
-            let exact_addr, ok_e = core::parse_ip_addr(cidr_s);
-            if ok_e && core::ip_addr_equals(exact_addr, ip_addr) {
+            let exact_addr, ok_e = url::parse_ip_addr(cidr_s);
+            if ok_e && url::ip_addr_equals(exact_addr, ip_addr) {
                 return true;
             }
         }
@@ -1797,7 +1799,7 @@ fn append_forwarded_metadata_xff_spill(
 
 inline fn populate_forwarded_for_node(elem: http::ForwardedElement&, client_ip: const u8[:]) -> bool {
     // RFC 7239 Section 6: Node Identifiers - IPv6 addresses MUST be enclosed in square brackets.
-    if client_ip.contains_byte(':') && !core::starts_with(client_ip, "[") {
+    if client_ip.contains_byte(':') && !goose_core::starts_with(client_ip, "[") {
         return elem.for_node.try_set("[") &&
             elem.for_node.try_append(client_ip) &&
             elem.for_node.try_push(']');
@@ -1915,7 +1917,7 @@ fn apply_max_forwards_policy(
     // RFC 9110 Section 7.6.2: Max-Forwards - MUST NOT forward the request when Max-Forwards is zero.
     guard hops > 0 else { return proxy::ProxyPrepareStatus.MaxForwardsZeroLocal; }
     var mf_buf: u8[..24] = [];
-    let next_hops = core::sub_sat_u64(hops, 1);
+    let next_hops = goose_core::sub_sat_u64(hops, 1);
     next_hops.format_u64_dec(mf_buf);
     return if http::set_or_replace(forward_headers, "Max-Forwards", mf_buf[..]) {
         proxy::ProxyPrepareStatus.Ok
@@ -1925,8 +1927,8 @@ fn apply_max_forwards_policy(
 }
 
 inline fn is_valid_accel_redirect_target(target: const u8[:]) -> bool {
-    return core::starts_with(target, "/") &&
-        !core::starts_with(target, "//") &&
+    return goose_core::starts_with(target, "/") &&
+        !goose_core::starts_with(target, "//") &&
         wire::is_valid_h1_request_target(target);
 }
 
@@ -1934,24 +1936,28 @@ inline fn matches_backend_url_prefix(url_val: const u8[:], backend_url_prefix: c
     guard backend_url_prefix.len > 0 && url_val.len >= backend_url_prefix.len else {
         return false;
     }
-    let scheme_idx = core::find(backend_url_prefix, "://");
+    let scheme_idx = goose_core::find(backend_url_prefix, "://");
     if scheme_idx >= 0 {
-        let auth_start = core::add_sat_i64(scheme_idx, 3);
+        let auth_start = goose_core::add_sat_i64(scheme_idx, 3);
         guard auth_start >= 0 && auth_start < backend_url_prefix.len else { return false; }
         let slash_rel = backend_url_prefix[auth_start..].index_of_byte('/');
-        let origin_len = if slash_rel >= 0 { core::add_sat_i64(auth_start, slash_rel) } else { backend_url_prefix.len };
+        let origin_len = if slash_rel >= 0 {
+            goose_core::add_sat_i64(auth_start, slash_rel)
+        } else {
+            backend_url_prefix.len
+        };
         guard origin_len >= 0 && origin_len <= backend_url_prefix.len && origin_len <= url_val.len else {
             return false;
         }
         guard url_val[..origin_len].eq_ascii_fold(backend_url_prefix[..origin_len]) &&
-            core::starts_with(url_val[origin_len..], backend_url_prefix[origin_len..]) else {
+            goose_core::starts_with(url_val[origin_len..], backend_url_prefix[origin_len..]) else {
             return false;
         }
     } else {
-        guard core::starts_with(url_val, backend_url_prefix) else { return false; }
+        guard goose_core::starts_with(url_val, backend_url_prefix) else { return false; }
     }
 
-    if core::ends_with(backend_url_prefix, "/") {
+    if goose_core::ends_with(backend_url_prefix, "/") {
         return true;
     }
     let rem = url_val[backend_url_prefix.len..];

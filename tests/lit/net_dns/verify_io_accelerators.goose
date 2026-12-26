@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -215,8 +217,8 @@ fn test_reactor_accelerated_and_fallback(srv: server::HttpServer&) {
     assert(served1 >= 1);
     var resp: u8[512] = [0; 512];
     let nr1 = net::tcp_recv_slice(cfd1, resp[..]);
-    assert(nr1 > 0 && core::starts_with(resp[..nr1], "HTTP/1.1 200"));
-    assert(core::contains(resp[..nr1], "ACCEL_OK"));
+    assert(nr1 > 0 && goose_core::starts_with(resp[..nr1], "HTTP/1.1 200"));
+    assert(goose_core::contains(resp[..nr1], "ACCEL_OK"));
     net::tcp_close(cfd1);
     net::tcp_close(lfd1);
 
@@ -231,8 +233,8 @@ fn test_reactor_accelerated_and_fallback(srv: server::HttpServer&) {
     let served2 = server::serve_reactor(srv, lfd2, 1);
     assert(served2 >= 1);
     let nr2 = net::tcp_recv_slice(cfd2, resp[..]);
-    assert(nr2 > 0 && core::starts_with(resp[..nr2], "HTTP/1.1 200"));
-    assert(core::contains(resp[..nr2], "ACCEL_OK"));
+    assert(nr2 > 0 && goose_core::starts_with(resp[..nr2], "HTTP/1.1 200"));
+    assert(goose_core::contains(resp[..nr2], "ACCEL_OK"));
     net::tcp_close(cfd2);
     net::tcp_close(lfd2);
 
@@ -246,7 +248,7 @@ fn test_reactor_accelerated_and_fallback(srv: server::HttpServer&) {
     assert(net::tcp_send(cfd3, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n") > 0);
     assert(server::serve_reactor(srv, lfd3, 1) >= 1);
     let nr3 = net::tcp_recv_slice(cfd3, resp[..]);
-    assert(nr3 > 0 && core::contains(resp[..nr3], "ACCEL_OK"));
+    assert(nr3 > 0 && goose_core::contains(resp[..nr3], "ACCEL_OK"));
     net::tcp_close(cfd3);
     net::tcp_close(lfd3);
 
@@ -553,7 +555,7 @@ fn test_cross_platform_live_batch_and_accelerators(srv: server::HttpServer&) {
         assert(server::serve_reactor(srv, lfd, 1) >= 1);
         var resp: u8[1024] = [0; 1024];
         let nr = net::tcp_recv_slice(cfd, resp[..]);
-        assert(nr > 0 && core::contains(resp[..nr], "ACCEL_OK"));
+        assert(nr > 0 && goose_core::contains(resp[..nr], "ACCEL_OK"));
         net::tcp_close(cfd);
         net::tcp_close(lfd);
     }
@@ -575,7 +577,7 @@ fn test_review_fixes_timeouts_rio_cancel_and_ktls_keyupdate(srv: server::HttpSer
         var evs: core::PollReadyEvent[..64] = [];
         let t0 = core::monotonic_now().nanos;
         let _ = net::poll_events(p_idle, 20, t0, evs);
-        let elapsed = core::sub_sat_u64(core::monotonic_now().nanos, t0);
+        let elapsed = goose_core::sub_sat_u64(core::monotonic_now().nanos, t0);
         assert(elapsed >= 12000000);
         net::close_poller(p_idle);
     }

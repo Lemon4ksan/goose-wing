@@ -16,6 +16,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import os;
 import core;
 import dns.svcb;
@@ -39,15 +40,15 @@ fn compute_effective_cad_ms(
     min_cad_ms:      i64 = rfc::HE_MIN_CAD_MS,
     max_cad_ms:      i64 = rfc::HE_MAX_CAD_MS,
 ) -> i64 {
-    let eff_min = core::ct_max_i64(min_cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS);
-    let eff_max = core::ct_max_i64(max_cad_ms, eff_min);
+    let eff_min = goose_core::ct_max_i64(min_cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS);
+    let eff_max = goose_core::ct_max_i64(max_cad_ms, eff_min);
 
     if !rtt_known {
         return rfc::HE_DEFAULT_CAD_MS;
     }
 
-    let clamped = core::clamp_i64(observed_rtt_ms, eff_min, eff_max);
-    return core::ct_max_i64(clamped, rfc::HE_ABSOLUTE_FLOOR_CAD_MS);
+    let clamped = goose_core::clamp_i64(observed_rtt_ms, eff_min, eff_max);
+    return goose_core::ct_max_i64(clamped, rfc::HE_ABSOLUTE_FLOOR_CAD_MS);
 }
 
 // ---- DNS query models and candidate classification ----------------------
@@ -304,7 +305,7 @@ fn on_dns_a_response(task: DnsRaceTask&, ips: const u8[:][:], now_ms: i64) {
         } else {
             // A arrived first! Arm Resolution Delay (RD = 50 ms) to wait for AAAA
             task.rd_timer_armed = true;
-            task.rd_deadline_ms = core::add_sat_i64(now_ms, rfc::HE_RESOLUTION_DELAY_MS);
+            task.rd_deadline_ms = goose_core::add_sat_i64(now_ms, rfc::HE_RESOLUTION_DELAY_MS);
         }
     } else {
         task.a_status = DnsQueryStatus.Negative;
@@ -385,7 +386,7 @@ fn record_preferred_family(
     now_sec: i64,
 ) {
     guard host.len > 0 && host.len <= 256 else { return; }
-    let exp = core::add_sat_i64(now_sec, HE_ADDRESS_FAMILY_CACHE_TTL_SEC);
+    let exp = goose_core::add_sat_i64(now_sec, HE_ADDRESS_FAMILY_CACHE_TTL_SEC);
     for &entry in cache.entries {
         if entry.host[..].eq_ascii_fold(host) {
             entry.preferred_family = family;
@@ -640,7 +641,7 @@ inline fn he_compute_wait_ms(
         wake_ns = next_launch_ns;
     }
     let cur_ns = max(clock_ns(), 0) as u64;
-    let rem_ns = core::sub_sat_u64(wake_ns, cur_ns);
+    let rem_ns = goose_core::sub_sat_u64(wake_ns, cur_ns);
     return min(max((rem_ns + 999999) / 1000000, 1), 250) as i64;
 }
 
@@ -665,7 +666,7 @@ inline fn he_run_race_loop(
             let imm_fd = he_launch_next_attempt(poller, ordered, port, fds, next_idx, active_cnt, out_connected_ip);
             if imm_fd > 0 { return imm_fd; }
             let launch_ns = max(clock_ns(), 0) as u64;
-            next_launch_ns = if launch_ns <= core::U64_MAX - cad_ns { launch_ns + cad_ns } else { core::U64_MAX };
+            next_launch_ns = goose_core::add_sat_u64(launch_ns, cad_ns);
         }
         guard active_cnt > 0 || next_idx < max_attempts else { break; }
         let wait_ms = he_compute_wait_ms(active_cnt, next_idx, max_attempts, next_launch_ns, deadline_ns);
@@ -708,7 +709,7 @@ fn tcp_connect_happy_eyeballs(
 
     let start_ns = max(clock_ns(), 0) as u64;
     let eff_timeout_ms: u64 = if timeout_ms > 0 { timeout_ms } else { 5000 };
-    let deadline_ns = core::add_sat_u64(start_ns, core::mul_sat_u64(eff_timeout_ms, 1000000));
-    let cad_ns = core::mul_sat_u64(max(cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS) as u64, 1000000);
+    let deadline_ns = goose_core::add_sat_u64(start_ns, goose_core::mul_sat_u64(eff_timeout_ms, 1000000));
+    let cad_ns = goose_core::mul_sat_u64(max(cad_ms, rfc::HE_ABSOLUTE_FLOOR_CAD_MS) as u64, 1000000);
     return he_run_race_loop(poller, ordered, port, fds, deadline_ns, cad_ns, out_connected_ip);
 }

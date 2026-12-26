@@ -17,6 +17,7 @@
 namespace wing_wire;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.h2;
 import rfc.http;
@@ -607,7 +608,7 @@ fn make_h2_request_pseudo(
     var p = WireH2PseudoHeaders {};
     guard method.len > 0 && p.method.try_set(method) else { return WireH2PseudoHeaders {}, false; }
     for b in method {
-        guard core::is_tchar(b) else { return WireH2PseudoHeaders {}, false; }
+        guard goose_core::is_tchar(b) else { return WireH2PseudoHeaders {}, false; }
     }
     guard http2::is_valid_scheme(scheme) && p.scheme.try_set(scheme) else {
         return WireH2PseudoHeaders {}, false;
@@ -717,9 +718,9 @@ fn hpack_encode_header_block<B>(
         return false;
     }
 
-    let encoded_bytes = core::sub_sat_i64(out.len, start_len) as u64;
-    state.blocks_encoded = core::add_sat_u64(state.blocks_encoded, 1);
-    state.bytes_encoded = core::add_sat_u64(state.bytes_encoded, encoded_bytes);
+    let encoded_bytes = goose_core::sub_sat_i64(out.len, start_len) as u64;
+    state.blocks_encoded = goose_core::add_sat_u64(state.blocks_encoded, 1);
+    state.bytes_encoded = goose_core::add_sat_u64(state.bytes_encoded, encoded_bytes);
     committed = true;
     return true;
 }
@@ -767,7 +768,7 @@ fn hpack_decode_block(
         return rfc::H2_ERR_PROTOCOL_ERROR;
     }
     out_pseudo = conv_pseudo;
-    state.blocks_decoded = core::add_sat_u64(state.blocks_decoded, 1);
-    state.bytes_decoded = core::add_sat_u64(state.bytes_decoded, src.len as u64);
+    state.blocks_decoded = goose_core::add_sat_u64(state.blocks_decoded, 1);
+    state.bytes_decoded = goose_core::add_sat_u64(state.bytes_decoded, src.len as u64);
     return rfc::H2_ERR_NO_ERROR;
 }

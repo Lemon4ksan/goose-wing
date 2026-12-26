@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -40,7 +42,7 @@ fn pump_unified_handler(
     }
     while offset < payload.len {
         let written, st = server::stream_write(stream, payload[offset..]);
-        offset = core::add_sat_i64(offset, written);
+        offset = goose_core::add_sat_i64(offset, written);
         if st != server::StreamWriteStatus.Ok {
             return st;
         }
@@ -136,14 +138,14 @@ fn recv_and_hash_h1_chunked(port: u16) -> u64, u8[32] {
         assert(n > 0);
         var data = rx_buf[..n];
         if !headers_done {
-            let need = min(data.len, core::sub_sat_i64(hdr_buf.cap, hdr_buf.len));
+            let need = min(data.len, goose_core::sub_sat_i64(hdr_buf.cap, hdr_buf.len));
             assert(hdr_buf.try_append(data[..need]));
-            let hend = core::fast_find_crlfcrlf(hdr_buf[..]);
+            let hend = goose_core::fast_find_crlfcrlf(hdr_buf[..]);
             if hend < 0 { continue; }
             headers_done = true;
-            let body_off = core::add_sat_i64(hend, 4);
+            let body_off = goose_core::add_sat_i64(hend, 4);
             let hdr_slice = hdr_buf[..body_off];
-            assert(core::contains(hdr_slice, "Transfer-Encoding: chunked"));
+            assert(goose_core::contains(hdr_slice, "Transfer-Encoding: chunked"));
             var tail_in_hdr = hdr_buf[body_off..];
             if tail_in_hdr.len > 0 {
                 plain_out.clear();
@@ -151,7 +153,7 @@ fn recv_and_hash_h1_chunked(port: u16) -> u64, u8[32] {
                 assert(ok_c);
                 if plain_out.len > 0 {
                     core::sha256_update(hasher, plain_out[..]);
-                    total_body = core::add_sat_u64(total_body, plain_out.len as u64);
+                    total_body = goose_core::add_sat_u64(total_body, plain_out.len as u64);
                 }
             }
             data = data[need..];
@@ -162,7 +164,7 @@ fn recv_and_hash_h1_chunked(port: u16) -> u64, u8[32] {
             assert(ok_c);
             if plain_out.len > 0 {
                 core::sha256_update(hasher, plain_out[..]);
-                total_body = core::add_sat_u64(total_body, plain_out.len as u64);
+                total_body = goose_core::add_sat_u64(total_body, plain_out.len as u64);
             }
         }
     }
@@ -225,19 +227,19 @@ fn test_http1_unified_streaming() {
     loop {
         let st = pump_unified_handler(nb_stream, nb_res, pbuf[..], nb_off, true);
         if st == server::StreamWriteStatus.WouldBlock {
-            nb_would_block = core::add_sat_i64(nb_would_block, 1);
+            nb_would_block = goose_core::add_sat_i64(nb_would_block, 1);
         }
         loop {
             let rn = net::virtual_fd_recv(rx_fd, rx_tmp[..]);
             if rn <= 0 { break; }
             var slice = rx_tmp[..rn];
             if !nb_hdr_done {
-                let take = min(slice.len, core::sub_sat_i64(nb_hdr_buf.cap, nb_hdr_buf.len));
+                let take = min(slice.len, goose_core::sub_sat_i64(nb_hdr_buf.cap, nb_hdr_buf.len));
                 assert(nb_hdr_buf.try_append(slice[..take]));
-                let hend = core::fast_find_crlfcrlf(nb_hdr_buf[..]);
+                let hend = goose_core::fast_find_crlfcrlf(nb_hdr_buf[..]);
                 if hend >= 0 {
                     nb_hdr_done = true;
-                    let tail = nb_hdr_buf[core::add_sat_i64(hend, 4)..];
+                    let tail = nb_hdr_buf[goose_core::add_sat_i64(hend, 4)..];
                     if tail.len > 0 {
                         plain_tmp.clear();
                         let _, ok_d = client::feed_chunked_stream(dec, tail, plain_tmp, -1);
@@ -275,7 +277,7 @@ fn test_http1_unified_streaming() {
     assert(server::stream_end(fix_stream) == server::StreamWriteStatus.Ok);
     var fix_wire: u8[512] = [0; 512];
     let fn_len = server::stream_drain_wire(fix_stream, fix_wire[..]);
-    assert(fn_len > 0 && core::ends_with(fix_wire[..fn_len], "\r\n\r\nhello world"));
+    assert(fn_len > 0 && goose_core::ends_with(fix_wire[..fn_len], "\r\n\r\nhello world"));
 }
 
 // ---- 2. HTTP/2 Unified Streaming + Two-Level Window Backpressure -----------
@@ -295,7 +297,7 @@ fn consume_h2_wire(c: H2WireConsumer&, incoming: const u8[:]) {
     while c.buf.len >= 9 {
         let hdr, err = http2::parse_frame_header(c.buf[..9], 16384);
         assert(err == rfc::H2_ERR_NO_ERROR);
-        let total = core::add_sat_i64(9, hdr.length);
+        let total = goose_core::add_sat_i64(9, hdr.length);
         if c.buf.len < total { break; }
         let payload = c.buf[9..total];
         if hdr.frame_type == rfc::H2_FRAME_HEADERS {
@@ -307,8 +309,8 @@ fn consume_h2_wire(c: H2WireConsumer&, incoming: const u8[:]) {
         } else if hdr.frame_type == rfc::H2_FRAME_DATA {
             if payload.len > 0 {
                 core::sha256_update(c.hasher, payload);
-                c.data_bytes = core::add_sat_u64(c.data_bytes, payload.len as u64);
-                c.data_frames = core::add_sat_u64(c.data_frames, 1);
+                c.data_bytes = goose_core::add_sat_u64(c.data_bytes, payload.len as u64);
+                c.data_frames = goose_core::add_sat_u64(c.data_frames, 1);
             }
             if (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0 {
                 c.end_stream = true;
@@ -369,7 +371,7 @@ fn test_http2_unified_streaming() {
             drain_h2_stream(s_large, c_large);
             if st == server::StreamWriteStatus.Ok { break; }
             assert(st == server::StreamWriteStatus.WouldBlock);
-            would_blocks = core::add_sat_i64(would_blocks, 1);
+            would_blocks = goose_core::add_sat_i64(would_blocks, 1);
             if idx == 0 && would_blocks == 1 {
                 first_clamped_1024 = (off == 1024) &&
                     (server::stream_can_write(s_large) == 0) &&
@@ -412,7 +414,7 @@ fn consume_h3_wire(c: H3WireConsumer&, incoming: const u8[:]) {
     while c.buf.len > 0 {
         let fhdr, ok_h = http3::parse_frame_header(c.buf[..], 0);
         if !ok_h { break; }
-        let total = core::add_sat_i64(fhdr.header_len as i64, fhdr.payload_len as i64);
+        let total = goose_core::add_sat_i64(fhdr.header_len as i64, fhdr.payload_len as i64);
         if c.buf.len < total { break; }
         let payload = c.buf[(fhdr.header_len as i64)..total];
         if fhdr.frame_type == rfc::H3_FRAME_HEADERS {
@@ -423,8 +425,8 @@ fn consume_h3_wire(c: H3WireConsumer&, incoming: const u8[:]) {
             c.headers_ok = true;
         } else if fhdr.frame_type == rfc::H3_FRAME_DATA {
             core::sha256_update(c.hasher, payload);
-            c.data_bytes = core::add_sat_u64(c.data_bytes, payload.len as u64);
-            c.data_frames = core::add_sat_u64(c.data_frames, 1);
+            c.data_bytes = goose_core::add_sat_u64(c.data_bytes, payload.len as u64);
+            c.data_frames = goose_core::add_sat_u64(c.data_frames, 1);
         }
         c.buf.compact_wire_buffer(total);
     }
@@ -482,7 +484,7 @@ fn test_http3_unified_streaming() {
             drain_h3_stream(s_large, c_large);
             if st == server::StreamWriteStatus.Ok { break; }
             assert(st == server::StreamWriteStatus.WouldBlock);
-            would_blocks = core::add_sat_i64(would_blocks, 1);
+            would_blocks = goose_core::add_sat_i64(would_blocks, 1);
             if idx == 0 && would_blocks == 1 {
                 first_clamped_1500 = (off > 0 && off < 1500) &&
                     (s_large.quic_stream.bytes_sent == 1500) &&
@@ -533,7 +535,7 @@ fn test_request_and_client_backpressure() {
     assert(h2_wu_wire.len == 13);
     let wu_hdr, wu_err = http2::parse_frame_header(h2_wu_wire[..9], 16384);
     assert(wu_err == rfc::H2_ERR_NO_ERROR && wu_hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && wu_hdr.stream_id == 5);
-    assert(core::read_be_u32(h2_wu_wire[..], 9) == 1024);
+    assert(goose_core::read_be_u32(h2_wu_wire[..], 9) == 1024);
 
     // HTTP/3 QUIC request window: 2048 stream, 2048 conn, 50% threshold
     var w3 = server::make_request_stream_window(server::WindowProtocol.Http3, 4, 2048, 2048, 50);
@@ -573,7 +575,7 @@ fn pump_tls_wire(src: tls::TlsEndpoint&, dst: tls::TlsEndpoint&) -> i64 {
         if n <= 0 { break; }
         let fed, st_f = tls::tls_endpoint_feed_wire(dst, wire[..n]);
         assert(st_f == tls::TlsBackendStatus.Ok && fed == n);
-        total = core::add_sat_i64(total, n);
+        total = goose_core::add_sat_i64(total, n);
     }
     return total;
 }
@@ -658,7 +660,7 @@ fn test_pluggable_tls_backends() {
         if tx_off < big_tx.len {
             let nw, stw = tls::tls_endpoint_write_app(srv_ep, big_tx[tx_off..]);
             assert(stw == tls::TlsBackendStatus.Ok || stw == tls::TlsBackendStatus.WantWrite);
-            tx_off = core::add_sat_i64(tx_off, nw);
+            tx_off = goose_core::add_sat_i64(tx_off, nw);
         }
         let _ = pump_tls_wire(srv_ep, cli_ep);
         loop {
@@ -668,7 +670,7 @@ fn test_pluggable_tls_backends() {
                 break;
             }
             core::sha256_update(rx_hash, rx_chunk[..nr]);
-            rx_total = core::add_sat_i64(rx_total, nr);
+            rx_total = goose_core::add_sat_i64(rx_total, nr);
         }
     }
     let got_big = core::sha256_final(rx_hash);

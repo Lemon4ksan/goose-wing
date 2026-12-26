@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .types;
@@ -49,7 +50,7 @@ var g_pure_server_stek_cleared: bool               = false;
 var g_ticket_lru_seq = 0 as u64;
 
 inline fn bump_ticket_lru(entry: tls::CachedSessionTicket&) {
-    g_ticket_lru_seq = core::add_sat_u64(g_ticket_lru_seq, 1);
+    g_ticket_lru_seq = goose_core::add_sat_u64(g_ticket_lru_seq, 1);
     entry.lru_seq = g_ticket_lru_seq;
 }
 
@@ -90,7 +91,7 @@ inline fn is_pure_stek_fresh_for_sealing(stek: const tls::TicketStek&, now_sec: 
         now_sec >= stek.created_sec else {
         return false;
     }
-    return core::sub_sat_i64(now_sec, stek.created_sec) < stek.lifetime_sec;
+    return goose_core::sub_sat_i64(now_sec, stek.created_sec) < stek.lifetime_sec;
 }
 
 fn install_pure_stek_slot_locked(slot_idx: i64, key36: const u8[:], now_sec: i64) {
@@ -126,8 +127,8 @@ fn retire_expired_prev_stek_locked(now_sec: i64) {
     guard prev_idx >= 0 && prev_idx < g_pure_server_stek_ring.keys.len else { return; }
     let prev .= g_pure_server_stek_ring.keys[prev_idx];
     guard prev.active && prev.created_sec > 0 else { return; }
-    let grace = core::mul_sat_u64(max(1, prev.lifetime_sec as i64) as u64, 2) as i64;
-    if core::sub_sat_i64(now_sec, prev.created_sec) > grace {
+    let grace = goose_core::mul_sat_u64(max(1, prev.lifetime_sec as i64) as u64, 2) as i64;
+    if goose_core::sub_sat_i64(now_sec, prev.created_sec) > grace {
         core::secure_zeroize_32(prev.aead_key);
         prev = tls::TicketStek { .. };
     }
@@ -248,8 +249,8 @@ fn acquire_pure_stek_for_seal(
         return false;
     }
     let now_sec = now_ms / 1000;
-    let elapsed_sec = max(0, core::sub_sat_i64(now_sec, max(0, out_stek.created_sec)));
-    let rem_sec_i64 = core::sub_sat_i64(out_stek.lifetime_sec, elapsed_sec);
+    let elapsed_sec = max(0, goose_core::sub_sat_i64(now_sec, max(0, out_stek.created_sec)));
+    let rem_sec_i64 = goose_core::sub_sat_i64(out_stek.lifetime_sec, elapsed_sec);
     guard rem_sec_i64 > 0 && rem_sec_i64 <= (rfc::MAX_TICKET_LIFETIME_SECS) else {
         return false;
     }
@@ -279,7 +280,7 @@ fn acquire_pure_stek_for_open(
     }
     let cur_sec = cur_ms / 1000;
     return cur_sec >= out_stek.created_sec &&
-        core::sub_sat_i64(cur_sec, out_stek.created_sec) <= out_stek.lifetime_sec;
+        goose_core::sub_sat_i64(cur_sec, out_stek.created_sec) <= out_stek.lifetime_sec;
 }
 
 // Seals a stateless PureGoose server resumption ticket bound to SNI, cipher suite, mTLS state, and CA policy.
@@ -385,14 +386,14 @@ fn open_pure_server_stateless_ticket_meta(
     guard ok_o && dec_n == PURE_STEK_PT_LEN else { return false; }
 
     let psk_len = pt[0] as i64;
-    let cs = core::read_be_u16(pt[..], 49);
-    let issued_ms = (core::read_be_u64(pt[..], 51) & 0x7FFFFFFFFFFFFFFF) as i64;
-    let lifetime = core::read_be_u32(pt[..], 59);
-    let stored_ca = core::read_be_u64(pt[..], 63);
+    let cs = goose_core::read_be_u16(pt[..], 49);
+    let issued_ms = (goose_core::read_be_u64(pt[..], 51) & 0x7FFFFFFFFFFFFFFF) as i64;
+    let lifetime = goose_core::read_be_u32(pt[..], 59);
+    let stored_ca = goose_core::read_be_u64(pt[..], 63);
     let cli_auth = (pt[71] & 1) != 0;
-    let age_add = core::read_be_u32(pt[..], 72);
-    let max_early = core::read_be_u32(pt[..], 76);
-    let alpn_hash = core::read_be_u64(pt[..], 80);
+    let age_add = goose_core::read_be_u32(pt[..], 72);
+    let max_early = goose_core::read_be_u32(pt[..], 76);
+    let alpn_hash = goose_core::read_be_u64(pt[..], 80);
     guard rfc::is_supported_tls13_cipher_suite(cs) &&
         psk_len == rfc::tls13_cipher_suite_hash_len(cs) &&
         is_stateless_ticket_within_lifetime(issued_ms, cur_ms, lifetime) &&
@@ -479,10 +480,10 @@ fn unpack_stateless_ticket_plaintext(
     out:        tls::CachedSessionTicket&,
 ) -> bool {
     guard pt.len == tls::STEK_TICKET_PLAINTEXT_LEN else { return false; }
-    let cs = core::read_be_u16(pt, 49);
-    let issued_u64 = core::read_be_u64(pt, 51);
+    let cs = goose_core::read_be_u16(pt, 49);
+    let issued_u64 = goose_core::read_be_u64(pt, 51);
     let issued_ms = (issued_u64 & 0x7FFFFFFFFFFFFFFF) as i64;
-    let lifetime = core::read_be_u32(pt, 59);
+    let lifetime = goose_core::read_be_u32(pt, 59);
     let psk_len = pt[0] as i64;
     guard rfc::is_supported_tls13_cipher_suite(cs) &&
         psk_len == rfc::tls13_cipher_suite_hash_len(cs) &&
@@ -529,9 +530,9 @@ fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHa
         SendIfValid => 0,
         Omit => 1,
     };
-    core::write_le_u32_at(ext_hdr[..], 4, cfg.client_chain_der.len as u32);
-    core::write_le_u32_at(ext_hdr[..], 8, cfg.expected_peer_spki.len as u32);
-    core::write_le_u32_at(ext_hdr[..], 12, cfg.ech_config_list.len as u32);
+    goose_core::write_le_u32_at(ext_hdr[..], 4, cfg.client_chain_der.len as u32);
+    goose_core::write_le_u32_at(ext_hdr[..], 8, cfg.expected_peer_spki.len as u32);
+    goose_core::write_le_u32_at(ext_hdr[..], 12, cfg.ech_config_list.len as u32);
     core::sha256_update(ctx, ext_hdr[..]);
 
     let crl_i, has_crl = pki_crl_retain_index(cfg.crl);
@@ -545,7 +546,7 @@ fn sha256_update_client_auth_ext(ctx: core::Sha256Ctx&, cfg: const tls::ClientHa
     if cfg.client_cert_der.len > 0 { core::sha256_update(ctx, cfg.client_cert_der[..]); }
     for &chain_cert in cfg.client_chain_der {
         var clen_buf: u8[4] = [0; 4];
-        core::write_le_u32_at(clen_buf[..], 0, chain_cert.len as u32);
+        goose_core::write_le_u32_at(clen_buf[..], 0, chain_cert.len as u32);
         core::sha256_update(ctx, clen_buf[..]);
         if chain_cert.len > 0 { core::sha256_update(ctx, chain_cert[..]); }
     }
@@ -582,10 +583,10 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     hdr[1] = if cfg.use_system_roots { 1 } else { 0 };
     hdr[2] = if cfg.require_ocsp_stapling { 1 } else { 0 };
     hdr[3] = if cfg.enable_pq_hybrid { 1 } else { 0 };
-    core::write_le_u64_at(hdr[..], 4, cfg.expired_leaf_grace_sec as u64);
-    core::write_le_u32_at(hdr[..], 12, crl_len);
-    core::write_le_u32_at(hdr[..], 16, cfg.client_cert_der.len as u32);
-    core::write_le_u32_at(hdr[..], 20, ts_len);
+    goose_core::write_le_u64_at(hdr[..], 4, cfg.expired_leaf_grace_sec as u64);
+    goose_core::write_le_u32_at(hdr[..], 12, crl_len);
+    goose_core::write_le_u32_at(hdr[..], 16, cfg.client_cert_der.len as u32);
+    goose_core::write_le_u32_at(hdr[..], 20, ts_len);
     hdr[24] = match cfg.ct_policy {
         Disabled => 0,
         LogValid => 1,
@@ -594,7 +595,7 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
     hdr[25] = cfg.ct_min_valid_scts;
     hdr[26] = if cfg.ct_require_operator_diversity { 1 } else { 0 };
     hdr[27] = if cfg.ct_use_default_logs { 1 } else { 0 };
-    core::write_le_u32_at(hdr[..], 28, cfg.ct_log_store.logs.len as u32);
+    goose_core::write_le_u32_at(hdr[..], 28, cfg.ct_log_store.logs.len as u32);
     core::sha256_update(ctx, hdr[..]);
 
     sha256_update_client_auth_ext(ctx, cfg);
@@ -605,7 +606,7 @@ fn compute_client_policy_hash(cfg: const tls::ClientHandshakeConfig&) -> u64 {
         core::sha256_update(ctx, zero_cnt[..]);
     }
     let dig = core::sha256_final(ctx);
-    return core::read_le_u64(dig[..], 0);
+    return goose_core::read_le_u64(dig[..], 0);
 }
 
 struct TicketSlotSpec {
@@ -829,9 +830,9 @@ fn lookup_server_ticket_by_identity(
 
 // Computes RFC 8446 Section 4.2.11.1 obfuscated_ticket_age = ((now_ms - issued_at_ms) + age_add) mod 2^32.
 inline fn compute_obfuscated_ticket_age(cur_ms: i64, issued_at_ms: i64, age_add: u32) -> u32 {
-    let elapsed_ms = core::sub_sat_i64(cur_ms, issued_at_ms);
+    let elapsed_ms = goose_core::sub_sat_i64(cur_ms, issued_at_ms);
     let elapsed_u64 = (if elapsed_ms > 0 { elapsed_ms } else { 0 }) as u64;
-    let sum = core::add_sat_u64(elapsed_u64 & 0xFFFFFFFF, age_add);
+    let sum = goose_core::add_sat_u64(elapsed_u64 & 0xFFFFFFFF, age_add);
     return (sum & 0xFFFFFFFF) as u32;
 }
 

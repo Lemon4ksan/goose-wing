@@ -7,22 +7,13 @@ namespace wing_h1_crypto;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.parse;
-import core.bytes.format;
-import core.bytes.utf8;
-import core.math.arithmetic;
-import core.math.bits;
-import core.math.ct;
 import core.io.types;
 import core.io.ring;
 import core.io.pipe;
 import core.io.reactor;
-import core.url.ip;
 import core.crypto.ct;
 import core.crypto.csprng;
 

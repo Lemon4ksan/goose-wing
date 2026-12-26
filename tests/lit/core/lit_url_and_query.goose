@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -85,8 +87,8 @@ fn run_01_verify_http_query() {
         _ => {},
     };
     assert(is_mna);
-    assert(core::contains(allow_val[..], "QUERY"));
-    assert(core::contains(allow_val[..], "GET"));
+    assert(goose_core::contains(allow_val[..], "QUERY"));
+    assert(goose_core::contains(allow_val[..], "GET"));
     print("ALLOW_HEADER_CONTAINS_QUERY: 1");
     // CHECK: ALLOW_HEADER_CONTAINS_QUERY: 1
 
@@ -146,43 +148,43 @@ fn run_02_verify_query_token_slicing() {
 
     // 1. Basic fast query parameter extraction
     let wire = "?user=alice&role=admin";
-    assert(core::get_query_param_fast(wire, "user", out) == core::QueryParamMatch.Value && out[..] == "alice");
-    assert(core::get_query_param_fast(wire, "role", out) == core::QueryParamMatch.Value && out[..] == "admin");
+    assert(url::get_query_param(wire, "user", out) == url::QueryParamMatch.Value && out[..] == "alice");
+    assert(url::get_query_param(wire, "role", out) == url::QueryParamMatch.Value && out[..] == "admin");
     print("BASIC_TOKENS: OK");
 
     // 2. Scanning across long parameter keys and values
     let long_wire = "?alpha_long_parameter_key=first_long_parameter_value&beta_second_parameter=second_value";
-    assert(core::has_query_param_fast(long_wire, "alpha_long_parameter_key"));
-    assert(core::has_query_param_fast(long_wire, "beta_second_parameter"));
-    assert(core::get_query_param_fast(long_wire, "alpha_long_parameter_key", out) == core::QueryParamMatch.Value);
+    assert(url::has_query_param(long_wire, "alpha_long_parameter_key"));
+    assert(url::has_query_param(long_wire, "beta_second_parameter"));
+    assert(url::get_query_param(long_wire, "alpha_long_parameter_key", out) == url::QueryParamMatch.Value);
     assert(out[..] == "first_long_parameter_value");
-    assert(core::get_query_param_fast(long_wire, "beta_second_parameter", out) == core::QueryParamMatch.Value);
+    assert(url::get_query_param(long_wire, "beta_second_parameter", out) == url::QueryParamMatch.Value);
     assert(out[..] == "second_value");
     print("SWAR_SCANNING: OK");
 
     // 3. Valueless parameter flags
     let flag_wire = "?debug&empty=&mode=fast";
-    assert(core::get_query_param_fast(flag_wire, "debug", out) == core::QueryParamMatch.Valueless && out.len == 0);
-    assert(core::get_query_param_fast(flag_wire, "empty", out) == core::QueryParamMatch.Value && out.len == 0);
-    assert(core::get_query_param_fast(flag_wire, "mode", out) == core::QueryParamMatch.Value && out[..] == "fast");
+    assert(url::get_query_param(flag_wire, "debug", out) == url::QueryParamMatch.Valueless && out.len == 0);
+    assert(url::get_query_param(flag_wire, "empty", out) == url::QueryParamMatch.Value && out.len == 0);
+    assert(url::get_query_param(flag_wire, "mode", out) == url::QueryParamMatch.Value && out[..] == "fast");
     print("VALUELESS_FLAGS: OK");
 
     // 4. Percent-decoding parameter value
     let enc_wire = "?greeting=hello%20world%21&plain=test";
-    assert(core::get_query_param_fast(enc_wire, "greeting", out) == core::QueryParamMatch.Value);
+    assert(url::get_query_param(enc_wire, "greeting", out) == url::QueryParamMatch.Value);
     assert(out[..] == "hello world!");
-    assert(core::get_query_param_fast(enc_wire, "plain", out) == core::QueryParamMatch.Value && out[..] == "test");
+    assert(url::get_query_param(enc_wire, "plain", out) == url::QueryParamMatch.Value && out[..] == "test");
     print("DECODED_HELPER: OK");
 
     // 5. CVE-2021-31525 Semicolon preserved as literal content
     let semi_wire = "?tag=a;b;c&id=42";
-    assert(core::get_query_param_fast(semi_wire, "tag", out) == core::QueryParamMatch.Value && out[..] == "a;b;c");
-    assert(core::get_query_param_fast(semi_wire, "id", out) == core::QueryParamMatch.Value && out[..] == "42");
+    assert(url::get_query_param(semi_wire, "tag", out) == url::QueryParamMatch.Value && out[..] == "a;b;c");
+    assert(url::get_query_param(semi_wire, "id", out) == url::QueryParamMatch.Value && out[..] == "42");
     print("SEMICOLON_DEFENSE: OK");
 
     // 6. Fragment truncation
     let frag_wire = "?status=active#ignored_section";
-    assert(core::get_query_param_fast(frag_wire, "status", out) == core::QueryParamMatch.Value && out[..] == "active");
+    assert(url::get_query_param(frag_wire, "status", out) == url::QueryParamMatch.Value && out[..] == "active");
     print("FRAGMENT_TRUNCATION: OK");
 
     print("ALL_QUERY_TOKEN_LIT_TESTS_PASSED");

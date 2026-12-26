@@ -16,6 +16,7 @@
 namespace wing_net;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .isolation;
 import .want_queue;
@@ -430,7 +431,7 @@ fn is_connection_healthy(
         return false;
     }
 
-    let idle_duration_ns = core::ct_max_i64(0, core::sub_sat_i64(now_ns, conn.idle_at_ns));
+    let idle_duration_ns = goose_core::ct_max_i64(0, goose_core::sub_sat_i64(now_ns, conn.idle_at_ns));
 
     if max_idle_ns > 0 && idle_duration_ns > max_idle_ns {
         net_internal::close_pooled_conn_fields(conn);
@@ -449,9 +450,9 @@ fn is_connection_healthy(
 // wildcards; omitting enables overly broad wildcard matches (RFC 6125 Section 6.4.3).
 fn matches_san_pattern(pattern: const u8[:], target_host: const u8[:]) -> bool {
     // RFC 6125 Section 6.4.3: Checking of Wildcard Certificates - SAN DNSName MUST NOT end with trailing dot
-    guard pattern.len > 0 && !core::ends_with(pattern, ".") else { return false; }
+    guard pattern.len > 0 && !goose_core::ends_with(pattern, ".") else { return false; }
     var host = target_host;
-    if target_host.len > 1 && core::ends_with(target_host, ".") {
+    if target_host.len > 1 && goose_core::ends_with(target_host, ".") {
         let host_end = target_host.len - 1;
         guard host_end >= 0 && host_end <= target_host.len else { return false; }
         host = target_host[..host_end];
@@ -798,7 +799,7 @@ inline fn install_new_pooled_conn(
     }
     let g_idx: i64 = grp_idx;
     guard g_idx >= 0 && g_idx < pool.groups.len else { return -1; }
-    pool.groups[g_idx].active_conns = core::add_sat_i64(pool.groups[g_idx].active_conns, 1) as i32;
+    pool.groups[g_idx].active_conns = goose_core::add_sat_i64(pool.groups[g_idx].active_conns, 1) as i32;
     return cid;
 }
 
@@ -1040,7 +1041,7 @@ fn should_retire_connection(
         return true;
     }
     if policy.max_conn_ttl_ns > 0 {
-        let age_ns = core::sub_sat_i64(now_ns, created_at_ns);
+        let age_ns = goose_core::sub_sat_i64(now_ns, created_at_ns);
         if age_ns >= policy.max_conn_ttl_ns {
             return true;
         }

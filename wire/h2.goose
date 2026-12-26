@@ -16,6 +16,7 @@
 namespace wing_wire;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import http.headers;
 import http2.hpack;
@@ -53,10 +54,10 @@ fn parse_frame_header(buf: const u8[:]) -> WireFrameHeader, u32, bool {
     guard buf.len >= 9 else {
         return hdr, 0, false;
     }
-    let length_val = core::read_be_u24(buf, 0);
+    let length_val = goose_core::read_be_u24(buf, 0);
     let f_type = buf[3];
     let flags_val = buf[4];
-    let raw_stream = core::read_be_u32(buf, 5);
+    let raw_stream = goose_core::read_be_u32(buf, 5);
 
     hdr.length = length_val;
     hdr.frame_type = f_type;
@@ -263,7 +264,7 @@ fn read_wire_h2_frame(raw: const u8[:], cursor: i64&) -> WireFrameHeader, const 
         return WireFrameHeader { .. }, "", false;
     }
     let payload = body[..flen];
-    cursor = core::add_sat_i64(cur, core::add_sat_i64(flen, 9));
+    cursor = goose_core::add_sat_i64(cur, goose_core::add_sat_i64(flen, 9));
     return hdr, payload, true;
 }
 
@@ -283,7 +284,7 @@ fn new_wire_h2_frame_reader(src: const u8[:]) -> WireH2FrameReader {
 
 // Checks if another 9-byte frame header can be read.
 fn has_next(r: const WireH2FrameReader&) -> bool {
-    return r.cursor >= 0 && core::add_sat_i64(r.cursor, 9) <= r.src.len;
+    return r.cursor >= 0 && goose_core::add_sat_i64(r.cursor, 9) <= r.src.len;
 }
 
 // Parses the next HTTP/2 frame and slices its payload without memory allocations.

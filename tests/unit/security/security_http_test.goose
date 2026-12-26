@@ -21,6 +21,8 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import json;
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace dto = wing_dto;
@@ -177,9 +179,9 @@ fn test_alert_347_append_vary(t: lit::T&) {
         sub.assert_true(http::append_vary(res, "Accept-Encoding"), "append Accept-Encoding");
         var combined: u8[..512] = [];
         sub.assert_true(http::get_combined(res.headers, "Vary", combined, 512), "get combined Vary");
-        sub.assert_true(core::contains_fold(combined[..], "Origin"), "Origin preserved");
-        sub.assert_true(core::contains_fold(combined[..], "Cookie"), "Cookie preserved");
-        sub.assert_true(core::contains_fold(combined[..], "Accept-Encoding"), "Accept-Encoding appended");
+        sub.assert_true(goose_core::contains_fold(combined[..], "Origin"), "Origin preserved");
+        sub.assert_true(goose_core::contains_fold(combined[..], "Cookie"), "Cookie preserved");
+        sub.assert_true(goose_core::contains_fold(combined[..], "Accept-Encoding"), "Accept-Encoding appended");
         sub.assert_true(http::append_vary(res, "accept-encoding"), "duplicate case-fold is idempotent");
 
         var res_star = http::Response { status_code: 200, .. };
@@ -188,7 +190,7 @@ fn test_alert_347_append_vary(t: lit::T&) {
         sub.assert_true(http::append_vary(res_star, "Cookie"), "append_vary sees * in second line");
         var star_combined: u8[..128] = [];
         sub.assert_true(http::get_combined(res_star.headers, "Vary", star_combined, 128), "get star Vary");
-        sub.assert_true(core::contains(star_combined[..], "*"), "Vary * preserved");
+        sub.assert_true(goose_core::contains(star_combined[..], "*"), "Vary * preserved");
 
         var res_long = http::Response { status_code: 200, .. };
         var long_hdr: u8[..512] = [];
@@ -200,7 +202,7 @@ fn test_alert_347_append_vary(t: lit::T&) {
         sub.assert_true(long_hdr.len > 256, "existing Vary > 256B");
         sub.assert_true(http::append_header(res_long.headers, "Vary", long_hdr[..]), "add >256B Vary");
         sub.assert_true(http::append_vary(res_long, "Accept-Encoding"), "append_vary >256B succeeds");
-        sub.assert_true(core::contains_fold(http::header(res_long, "Vary"), "Accept-Encoding"), "token added");
+        sub.assert_true(goose_core::contains_fold(http::header(res_long, "Vary"), "Accept-Encoding"), "token added");
 
         sub.assert_false(http::append_vary(res, ""), "empty Vary token rejected");
         sub.assert_false(http::append_vary(res, "a, b"), "comma in Vary token rejected");
@@ -637,7 +639,7 @@ fn test_alert_439_backslash_authority_cache_confusion(t: lit::T&) {
         sub.assert_bytes_eq(out[..], "/secret", "canonicalized path is /secret");
         let parsed, is_rel, ok_rel = http_internal::parse_cache_url_for_origin("/secret");
         sub.assert_true(ok_rel && is_rel, "normal relative origin parses");
-        sub.assert_bytes_eq(core::hostname(parsed), "cache.invalid", "relative origin stays synthetic cache.invalid");
+        sub.assert_bytes_eq(url::hostname(parsed), "cache.invalid", "relative origin stays synthetic cache.invalid");
     };
 }
 

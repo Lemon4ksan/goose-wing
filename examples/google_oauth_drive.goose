@@ -6,6 +6,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -24,7 +26,7 @@ fn format_redirect_uri<B>(port: u16, out: B&) -> bool {
     out.clear();
     out.append("http://127.0.0.1:");
     var port_buf: u8[16] = [0; 16];
-    let n = core::fast_u64toa(port as u64, port_buf[..]);
+    let n = goose_core::fast_u64toa(port as u64, port_buf[..]);
     guard n > 0 && n <= 5 else { return false; }
     out.append(port_buf[..n]);
     out.append("/callback");
@@ -75,7 +77,7 @@ fn extract_request_target(wire_in: const u8[:]) -> const u8[:], bool {
         return "", false;
     }
     let after_get = wire_in[4..];
-    let sp = core::index_of_byte(after_get, ' ');
+    let sp = goose_core::index_of_byte(after_get, ' ');
     guard sp > 0 && sp < after_get.len else { return "", false; }
     return after_get[..sp], true;
 }
@@ -92,15 +94,15 @@ fn parse_callback_params<B1, B2>(
 ) -> bool {
     out_code.clear();
     out_state.clear();
-    let q_pos = core::index_of_byte(target, '?');
+    let q_pos = goose_core::index_of_byte(target, '?');
     guard q_pos >= 0 else { return false; }
     let raw_query = target[q_pos..];
-    guard core::get_query_param_fast(raw_query, "code", out_code) == core::QueryParamMatch.Value && out_code.len > 0 else {
+    guard url::get_query_param(raw_query, "code", out_code) == url::QueryParamMatch.Value && out_code.len > 0 else {
         out_code.clear();
         out_state.clear();
         return false;
     }
-    guard core::get_query_param_fast(raw_query, "state", out_state) == core::QueryParamMatch.Value && out_state.len > 0 else {
+    guard url::get_query_param(raw_query, "state", out_state) == url::QueryParamMatch.Value && out_state.len > 0 else {
         out_code.clear();
         out_state.clear();
         return false;

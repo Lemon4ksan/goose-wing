@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -57,16 +59,16 @@ fn test_wave2_simd_strings_and_codecs() {
     assert(core::cork_as_slice(cb) == "200 OK\r\n");
 
     var dec_buf: u8[..32] = [];
-    core::format_u64_dec(0, dec_buf);
+    goose_core::format_u64_dec(0, dec_buf);
     assert(dec_buf[..] == "0");
     dec_buf.clear();
-    core::format_u64_dec(9, dec_buf);
+    goose_core::format_u64_dec(9, dec_buf);
     assert(dec_buf[..] == "9");
     dec_buf.clear();
-    core::format_u64_dec(42, dec_buf);
+    goose_core::format_u64_dec(42, dec_buf);
     assert(dec_buf[..] == "42");
     dec_buf.clear();
-    core::format_u64_dec(18446744073709551615, dec_buf);
+    goose_core::format_u64_dec(18446744073709551615, dec_buf);
     assert(dec_buf[..] == "18446744073709551615");
 
     var case_buf: u8[24] = [0; 24];
@@ -74,24 +76,24 @@ fn test_wave2_simd_strings_and_codecs() {
     for i in sample.len {
         case_buf[i] = sample[i];
     }
-    core::make_ascii_lowercase(case_buf[..sample.len]);
+    goose_core::make_ascii_lowercase(case_buf[..sample.len]);
     assert(case_buf[..sample.len] == "content-type: text/html!");
-    assert(core::eq_ascii_fold(case_buf[..sample.len], sample));
-    core::make_ascii_uppercase(case_buf[..sample.len]);
+    assert(goose_core::eq_ascii_fold(case_buf[..sample.len], sample));
+    goose_core::make_ascii_uppercase(case_buf[..sample.len]);
     assert(case_buf[..sample.len] == "CONTENT-TYPE: TEXT/HTML!");
 
-    assert(core::is_pure_ascii("PureAsciiHeaderValue_0123456789!"));
-    assert(!core::is_pure_ascii("PrefixWithHighByte_\x80_Suffix"));
+    assert(goose_core::is_pure_ascii("PureAsciiHeaderValue_0123456789!"));
+    assert(!goose_core::is_pure_ascii("PrefixWithHighByte_\x80_Suffix"));
 
     let wire = "GET /api/v1/items HTTP/1.1\r\nHost: example.com\r\nX-Tag: abcd\r\n\r\n";
-    assert(core::find_crlf(wire) == 26);
-    assert(core::fast_find_crlfcrlf(wire) == 58);
-    assert(core::last_index_of_byte(wire, '/') == 22);
-    assert(core::count_byte(wire, ':') == 2);
-    assert(core::find(wire, "example.com") == 34);
-    assert(core::rfind(wire, "X-Tag") == 47);
-    assert(core::swar_find_ctl("clean-header-value_0123456789") == 29);
-    assert(core::swar_find_ctl("bad-header\x00value") == 10);
+    assert(goose_core::find_crlf(wire) == 26);
+    assert(goose_core::fast_find_crlfcrlf(wire) == 58);
+    assert(goose_core::last_index_of_byte(wire, '/') == 22);
+    assert(goose_core::count_byte(wire, ':') == 2);
+    assert(goose_core::find(wire, "example.com") == 34);
+    assert(goose_core::rfind(wire, "X-Tag") == 47);
+    assert(goose_core::swar_find_ctl("clean-header-value_0123456789") == 29);
+    assert(goose_core::swar_find_ctl("bad-header\x00value") == 10);
 
     var huff_enc: u8[..64] = [];
     var huff_dec: u8[..64] = [];

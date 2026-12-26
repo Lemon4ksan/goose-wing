@@ -7,22 +7,23 @@
 
 import std;
 import wing_spar from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 
 fn test_gcra_u64_max_saturation_no_bypass() {
     // 1. Saturated limit_window_ns == U64_MAX must not collapse t_allow to 0
     let sat_rule = core::new_gcra_rule(1, 20000000000);
-    assert(sat_rule.limit_window_ns == core::U64_MAX);
+    assert(sat_rule.limit_window_ns == goose_core::U64_MAX);
     var sat_tat: u64 = 0;
     let d1, next1 = core::gcra_eval(sat_rule, sat_tat, 20000000001, 0, 0);
     assert(d1.allowed);
     sat_tat = next1;
-    assert(sat_tat == core::U64_MAX);
+    assert(sat_tat == goose_core::U64_MAX);
 
     let d2, _ = core::gcra_eval(sat_rule, sat_tat, 20000000001, 0, 0);
     assert(!d2.allowed);
-    assert(d2.retry_after_ns == core::U64_MAX);
+    assert(d2.retry_after_ns == goose_core::U64_MAX);
 
     let d3, _ = core::gcra_eval(sat_rule, sat_tat, 1, 0, 0);
     assert(!d3.allowed);
@@ -30,13 +31,13 @@ fn test_gcra_u64_max_saturation_no_bypass() {
 
     // 2. Normal rule near U64_MAX with floor_tat == U64_MAX must still deny with exact retry_after
     let rule = core::new_gcra_rule(1, 10);
-    let now_ns = core::U64_MAX - 10000000000;
-    let d4, _ = core::gcra_eval(rule, core::U64_MAX, 2, now_ns, core::U64_MAX);
+    let now_ns = goose_core::U64_MAX - 10000000000;
+    let d4, _ = core::gcra_eval(rule, goose_core::U64_MAX, 2, now_ns, goose_core::U64_MAX);
     assert(!d4.allowed);
     assert(d4.retry_after_ns == 1000000000);
 
-    let now_burst = core::U64_MAX - 5000000000;
-    let d5, _ = core::gcra_eval(rule, core::U64_MAX, 11, now_burst, core::U64_MAX);
+    let now_burst = goose_core::U64_MAX - 5000000000;
+    let d5, _ = core::gcra_eval(rule, goose_core::U64_MAX, 11, now_burst, goose_core::U64_MAX);
     assert(!d5.allowed);
     assert(d5.retry_after_ns == 5000000000);
 

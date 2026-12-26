@@ -4,9 +4,11 @@
 // Differential verdict runner for core/url (parse_url and parse_url_with_base).
 // Reads a batch file of hex-encoded P/R operations and prints parsed components.
 
-import core from "../..";
+import wing from "../..";
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 
@@ -26,8 +28,8 @@ fn decode_url_hex_into(hex_s: const u8[:], dst: u8[..4096]&) -> bool {
     }
     var i: i64 = 0;
     while i + 1 < hex_s.len {
-        let hi = core::hex_digit_to_val(hex_s[i]);
-        let lo = core::hex_digit_to_val(hex_s[i + 1]);
+        let hi = goose_core::hex_digit_to_val(hex_s[i]);
+        let lo = goose_core::hex_digit_to_val(hex_s[i + 1]);
         guard hi >= 0 && lo >= 0 else {
             dst.clear();
             return false;
@@ -48,29 +50,29 @@ fn append_hex_or_dash(out: u8[>..]&, s: const u8[:]) {
         return;
     }
     for b in s {
-        core::format_u8_hex(b, out, false);
+        goose_core::format_u8_hex(b, out, false);
     }
 }
 
-fn emit_url_verdict(out: u8[>..]&, u: const core::Url&) {
+fn emit_url_verdict(out: u8[>..]&, u: const url::Url&) {
     out.append("OK\t");
-    append_hex_or_dash(out, core::scheme(u));
+    append_hex_or_dash(out, url::scheme(u));
     out.push('\t');
-    append_hex_or_dash(out, core::username(u));
+    append_hex_or_dash(out, url::username(u));
     out.push('\t');
-    append_hex_or_dash(out, core::password(u));
+    append_hex_or_dash(out, url::password(u));
     out.push('\t');
-    append_hex_or_dash(out, core::hostname(u));
+    append_hex_or_dash(out, url::hostname(u));
     out.push('\t');
-    append_hex_or_dash(out, core::port_str(u));
+    append_hex_or_dash(out, url::port_str(u));
     out.push('\t');
-    append_hex_or_dash(out, core::pathname(u));
+    append_hex_or_dash(out, url::pathname(u));
     out.push('\t');
-    append_hex_or_dash(out, core::search(u));
+    append_hex_or_dash(out, url::search(u));
     out.push('\t');
-    append_hex_or_dash(out, core::hash(u));
+    append_hex_or_dash(out, url::hash(u));
     out.push('\t');
-    append_hex_or_dash(out, core::href(u));
+    append_hex_or_dash(out, url::href(u));
 }
 
 fn process_url_line(
@@ -94,8 +96,8 @@ fn process_url_line(
             out.append("ERR");
             return;
         }
-        let u, err = core::parse_url(buf_a[..]);
-        guard core::is_ok(err) && u.valid else {
+        let u, err = url::parse(buf_a[..]);
+        guard url::is_ok(err) && u.valid else {
             out.append("ERR");
             return;
         }
@@ -113,13 +115,13 @@ fn process_url_line(
             out.append("ERR");
             return;
         }
-        let bu, berr = core::parse_url(buf_a[..]);
-        guard core::is_ok(berr) && bu.valid else {
+        let bu, berr = url::parse(buf_a[..]);
+        guard url::is_ok(berr) && bu.valid else {
             out.append("ERR");
             return;
         }
-        let u, err = core::parse_url_with_base(buf_b[..], bu);
-        guard core::is_ok(err) && u.valid else {
+        let u, err = url::parse_with_base(buf_b[..], bu);
+        guard url::is_ok(err) && u.valid else {
             out.append("ERR");
             return;
         }
@@ -151,7 +153,7 @@ fn main() {
             end += 1;
         }
         let line = raw_batch[pos..end];
-        pos = core::add_sat_i64(end, 1);
+        pos = goose_core::add_sat_i64(end, 1);
         process_url_line(line, buf_a, buf_b, out);
         if out.len > 0 {
             print(out[..]);

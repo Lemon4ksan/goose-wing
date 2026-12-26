@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // shim/core_base.c - Minimal crypto-free C11 primitives for wing_core and wing_spar.
-// Provides wing_mulhi_u64, wing_memchr, DSE-immune zeroization, CT value barriers, and CT copy.
+// Provides DSE-immune zeroization, CT value barriers, and CT copy.
 
 #ifndef __STDC_WANT_LIB_EXT1__
 #define __STDC_WANT_LIB_EXT1__ 1
@@ -43,31 +43,6 @@ _Static_assert(offsetof(wing_bytes_rw, len) == sizeof(void *), "wing_bytes_rw le
 _Static_assert(sizeof(wing_bytes_ro) == sizeof(void *) + sizeof(int64_t), "wing_bytes_ro ABI mismatch");
 _Static_assert(sizeof(wing_u16_rw) == sizeof(void *) + sizeof(int64_t), "wing_u16_rw ABI mismatch");
 _Static_assert(sizeof(wing_i32_rw) == sizeof(void *) + sizeof(int64_t), "wing_i32_rw ABI mismatch");
-
-uint64_t wing_mulhi_u64(uint64_t a, uint64_t b) {
-#if defined(__SIZEOF_INT128__)
-    return (uint64_t)(((unsigned __int128)a * (unsigned __int128)b) >> 64);
-#elif defined(_MSC_VER) && defined(_M_X64)
-    return __umulh(a, b);
-#else
-    uint64_t a_lo = (uint32_t)a, a_hi = a >> 32;
-    uint64_t b_lo = (uint32_t)b, b_hi = b >> 32;
-    uint64_t p0 = a_lo * b_lo;
-    uint64_t p1 = a_lo * b_hi;
-    uint64_t p2 = a_hi * b_lo;
-    uint64_t p3 = a_hi * b_hi;
-    uint64_t cy = ((p0 >> 32) + (uint32_t)p1 + (uint32_t)p2) >> 32;
-    return p3 + (p1 >> 32) + (p2 >> 32) + cy;
-#endif
-}
-
-// High-speed vectorized byte search using platform memchr (AVX2 / SSE2)
-int64_t wing_memchr(wing_bytes_ro slice, uint8_t b) {
-    if (!slice.data || slice.len <= 0) return -1;
-    const void *p = memchr(slice.data, b, (size_t)slice.len);
-    if (!p) return -1;
-    return (int64_t)((const uint8_t *)p - slice.data);
-}
 
 static inline void wing_zeroize_raw(void *ptr, size_t byte_len) {
     if (!ptr || byte_len == 0) return;

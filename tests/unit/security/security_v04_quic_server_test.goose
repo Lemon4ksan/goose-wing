@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
@@ -262,7 +264,7 @@ fn test_srv_598_send_http1_response_iov(t: lit::T&) {
         let _ = net::tcp_shutdown(srv1, net::SHUT_WR);
         var got204: u8[>..] = [];
         read_fd_into(cli1, got204);
-        sub.assert_true(core::find(got204[..], "smuggled") < 0, "204 MUST NOT emit body_iov bytes");
+        sub.assert_true(goose_core::find(got204[..], "smuggled") < 0, "204 MUST NOT emit body_iov bytes");
 
         let lis2, cli2, srv2 = open_test_loopback();
         sub.assert_true(lis2 > 0 && cli2 > 0 && srv2 > 0, "loopback pair 2 opened");
@@ -466,7 +468,7 @@ fn test_srv_603_604_605_h2_mux(t: lit::T&) {
             "emitted RST_STREAM (not GOAWAY)",
         );
         sub.assert_eq(r_hdr.stream_id, 1, "RST_STREAM targets stream 1");
-        sub.assert_eq(core::read_be_u32(out2[..], 9), rfc::H2_ERR_STREAM_CLOSED, "RST_STREAM error is STREAM_CLOSED");
+        sub.assert_eq(goose_core::read_be_u32(out2[..], 9), rfc::H2_ERR_STREAM_CLOSED, "RST_STREAM error is STREAM_CLOSED");
     };
 
     t.run("#604 Zero send quota flushes trailing HEADERS and expires SpillSlab lease") { sub =>
@@ -516,7 +518,7 @@ fn test_srv_603_604_605_h2_mux(t: lit::T&) {
             s_err == rfc::H2_ERR_NO_ERROR && sh.frame_type == rfc::H2_FRAME_RST_STREAM,
             "expired SpillSlab emits RST_STREAM",
         );
-        sub.assert_eq(core::read_be_u32(out_sl[..], 9), rfc::H2_ERR_CANCEL, "error code is CANCEL");
+        sub.assert_eq(goose_core::read_be_u32(out_sl[..], 9), rfc::H2_ERR_CANCEL, "error code is CANCEL");
     };
 
     t.run("#605 H2 Extended CONNECT HeaderMap overflow emits RST_STREAM instead of truncating") { sub =>
@@ -600,7 +602,7 @@ fn test_srv_transport_and_async_fixes(t: lit::T&) {
         srv.read_header_timeout_ms = 50;
         srv.read_body_timeout_ms = 50;
         srv.idle_timeout_ms = 50;
-        let old_ns = core::sub_sat_u64(core::monotonic_now().as_nanos(), 200000000);
+        let old_ns = goose_core::sub_sat_u64(core::monotonic_now().as_nanos(), 200000000);
         sub.assert_true(
             server_internal::is_listener_conn_deadline_exceeded(srv, "GET / HTTP/1.1\r\n", old_ns, old_ns),
             "#607 incomplete headers exceed read_header_timeout_ms",

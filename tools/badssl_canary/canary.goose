@@ -7,6 +7,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace net = wing_net;
@@ -80,9 +82,9 @@ fn status_str(st: tls::TlsBackendStatus) -> const u8[:] {
 fn encode_alpn_csv(csv: const u8[:], out: u8[..64]&) -> bool {
     out.clear();
     guard csv.len > 0 && csv != "-" else { return true; }
-    var tok = core::make_byte_tokenizer(csv, ',');
+    var tok = goose_core::make_byte_tokenizer(csv, ',');
     loop {
-        let item, more = core::token_next(tok);
+        let item, more = goose_core::token_next(tok);
         guard more else { break; }
         let p = item.trim_lws();
         guard p.len > 0 && p.len <= 255 else {

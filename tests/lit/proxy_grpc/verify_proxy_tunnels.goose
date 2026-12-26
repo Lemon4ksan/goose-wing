@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace core = wing_core;
@@ -27,7 +29,7 @@ fn send_all_raw_fd(fd: i64, data: const u8[:]) -> bool {
     while off < data.len {
         let n = net::tcp_send(fd, data[off..]);
         guard n > 0 else { return false; }
-        off = core::add_sat_i64(off, n);
+        off = goose_core::add_sat_i64(off, n);
     }
     return true;
 }
@@ -59,7 +61,7 @@ thread_fn plain_origin_worker(listen_fd: i64) {
     var rx: u8[1024] = [0; 1024];
     let n = net::tcp_recv_slice(conn, rx[..], 5000);
     guard n > 0 else { return; }
-    let body = if core::contains(rx[..n], "/socks5h") { "PONG-SOCKS5H" } else { "PONG-HTTP-CONNECT" };
+    let body = if goose_core::contains(rx[..n], "/socks5h") { "PONG-SOCKS5H" } else { "PONG-HTTP-CONNECT" };
     var resp: u8[..256] = [];
     format(resp, "HTTP/1.1 200 OK\r\nContent-Length: ", body.len, "\r\nConnection: close\r\n\r\n", body);
     let _ = send_all_raw_fd(conn, resp[..]);
@@ -80,11 +82,11 @@ thread_fn socks5h_proxy_worker(cfg: RelayTarget) {
     let n2 = net::tcp_recv_slice(conn, buf[..], 5000);
     guard n2 >= 5 && buf[0] == 0x01 else { return; }
     let ulen = buf[1] as i64;
-    let p_off = core::add_sat_i64(2, ulen);
+    let p_off = goose_core::add_sat_i64(2, ulen);
     guard p_off < n2 else { return; }
     let plen = buf[p_off] as i64;
-    let p_start = core::add_sat_i64(p_off, 1);
-    let p_end = core::add_sat_i64(p_start, plen);
+    let p_start = goose_core::add_sat_i64(p_off, 1);
+    let p_end = goose_core::add_sat_i64(p_start, plen);
     guard p_end <= n2 && buf[2..p_off] == "bot" && buf[p_start..p_end] == "s3cr3t" else { return; }
     let a_ok: u8[2] = [0x01, 0x00];
     guard send_all_raw_fd(conn, a_ok[..]) else { return; }
@@ -93,7 +95,7 @@ thread_fn socks5h_proxy_worker(cfg: RelayTarget) {
     let n3 = net::tcp_recv_slice(conn, buf[..], 5000);
     guard n3 >= 7 && buf[0] == 0x05 && buf[1] == 0x01 && buf[3] == 0x03 else { return; }
     let dlen = buf[4] as i64;
-    let d_end = core::add_sat_i64(5, dlen);
+    let d_end = goose_core::add_sat_i64(5, dlen);
     guard d_end <= n3 && buf[5..d_end] == "blocked.telegram.invalid" else { return; }
 
     let up_fd = net::tcp_connect("127.0.0.1", cfg.origin_port, 5000);
@@ -106,7 +108,7 @@ thread_fn socks5h_proxy_worker(cfg: RelayTarget) {
 }
 
 fn check_connect_head(raw: const u8[:], expect_host: const u8[:], expect_user: const u8[:], expect_pwd: const u8[:]) -> bool {
-    guard core::starts_with(raw, "CONNECT ") else { return false; }
+    guard goose_core::starts_with(raw, "CONNECT ") else { return false; }
     let after_m = raw[8..];
     let target, _, ok_sp = after_m.split_once_byte(' ');
     guard ok_sp else { return false; }
@@ -114,7 +116,7 @@ fn check_connect_head(raw: const u8[:], expect_host: const u8[:], expect_user: c
     guard ok_hp && host[..] == expect_host else { return false; }
     let idx = raw.index_of_fold("proxy-authorization:");
     guard idx >= 0 else { return false; }
-    let val_start = core::add_sat_i64(idx, 20);
+    let val_start = goose_core::add_sat_i64(idx, 20);
     let line_tail = raw[val_start..];
     let line_end = line_tail.index_of_byte('\r');
     guard line_end > 0 else { return false; }
@@ -160,7 +162,7 @@ thread_fn tls_origin_worker(listen_fd: i64) {
     defer tr.close();
     var rx: u8[1024] = [0; 1024];
     let n = tr.recv_slice(rx[..], 5000);
-    guard n > 0 && core::starts_with(rx[..n], "GET /secret HTTP/1.1\r\n") else { return; }
+    guard n > 0 && goose_core::starts_with(rx[..n], "GET /secret HTTP/1.1\r\n") else { return; }
     let resp = "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\nPONG-TLS-IN-TLS";
     let _ = tr.send(resp);
 }

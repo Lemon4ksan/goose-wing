@@ -8,6 +8,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http3 = wing_http3;
@@ -24,8 +26,8 @@ fn decode_hex_bytes(hex_str: const u8[:], out: u8[>..]&) -> bool {
     guard (hex_str.len & 1) == 0 else { return false; }
     var i: i64 = 0;
     while i < hex_str.len {
-        let next_i = core::add_sat_i64(i, 2);
-        let b, ok = core::parse_u8_hex(hex_str[i..next_i]);
+        let next_i = goose_core::add_sat_i64(i, 2);
+        let b, ok = goose_core::parse_u8_hex(hex_str[i..next_i]);
         guard ok else {
             out.clear();
             return false;
@@ -56,7 +58,7 @@ fn append_hex_slice(src: const u8[:], out: u8[>..]&) {
     var tmp: u8[..4] = [];
     for b in src {
         tmp.clear();
-        core::format_u64_hex_fixed(b, 2, tmp, false);
+        goose_core::format_u64_hex_fixed(b, 2, tmp, false);
         out.append(tmp[..]);
     }
 }
@@ -146,7 +148,7 @@ fn encode_qpack_prefix(
     guard used_any_dyn else {
         return 0, out.try_push(0x00) && out.try_push(0x00);
     }
-    let ric = core::add_sat_u64(max_dyn_abs, 1);
+    let ric = goose_core::add_sat_u64(max_dyn_abs, 1);
     let _ = http3::qpack_track_unacked_stream(tbl, stream_id, ric);
     let enc_ric = http3::encode_ric(ric, tbl.max_capacity_bytes);
     let sign_bit, delta_base = http3::encode_base(base, ric);
@@ -277,7 +279,7 @@ fn pop_pending_step_id(st: QpackHarnessState&, stream_id: u64, out_id: u8[..96]&
     for i in st.pending.len {
         if st.pending[i].stream_id == stream_id {
             let _ = out_id.try_set(st.pending[i].step_id[..]);
-            let last = core::sub_sat_i64(st.pending.len, 1);
+            let last = goose_core::sub_sat_i64(st.pending.len, 1);
             st.pending[i] = st.pending[last];
             st.pending.pop();
             return true;
@@ -341,7 +343,7 @@ fn drain_ready_blocked_streams(
     var step_id:    u8[..96]   = [];
     var guard_iter: i64        = 0;
     while guard_iter < 128 {
-        guard_iter = core::add_sat_i64(guard_iter, 1);
+        guard_iter = goose_core::add_sat_i64(guard_iter, 1);
         let ready_idx = find_ready_blocked_stream_idx(st.dec_tbl);
         guard ready_idx >= 0 else { break; }
         decode_and_report_unblocked(st, ready_idx, saved_wire, step_id, fields, rt_fields, dec_hex, rt_hex);
@@ -435,9 +437,9 @@ fn process_qpack_batch(batch_raw: const u8[:]) {
     var dec_hex:   u8[>..]                 = [];
     var rt_hex:    u8[>..]                 = [];
 
-    var tok = core::make_byte_tokenizer(batch_raw, '\n');
+    var tok = goose_core::make_byte_tokenizer(batch_raw, '\n');
     loop {
-        let raw_line, has_more = core::token_next(tok);
+        let raw_line, has_more = goose_core::token_next(tok);
         guard has_more else { break; }
         let line = raw_line.trim_end_byte('\r');
         guard line.len > 0 else { continue; }

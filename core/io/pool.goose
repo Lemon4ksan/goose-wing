@@ -6,7 +6,7 @@
 namespace wing_core;
 
 import std;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 // Allocates a non-zero wrapping generation ID from `counter` (post-increment, skips 0).
 fn next_generation(counter: u64&) -> u64 {
@@ -56,7 +56,7 @@ fn intrusive_acquire_bounded<T>(
     }
     let idx = intrusive_acquire(items, free_head);
     guard idx >= 0 else { return -1; }
-    live_count = add_sat_i64(live_count, 1);
+    live_count = goose_core::add_sat_i64(live_count, 1);
     return idx;
 }
 

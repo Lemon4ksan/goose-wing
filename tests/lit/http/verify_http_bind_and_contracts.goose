@@ -6,6 +6,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import json;
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace cookie = wing_cookie;
@@ -91,7 +93,7 @@ fn wing_http::json_encode(v: DemoRole, out: u8[>..]&) {
 
 fn wing_http::json_decode(dst: DemoRole&, r: json::Reader&) {
     var tok: u8[..16] = [];
-    guard core::read_json_string_into(r, tok) else {
+    guard goose_core::read_json_string_into(r, tok) else {
         if r.error.len == 0 { json::fail(r, "bad role"); }
         return;
     }

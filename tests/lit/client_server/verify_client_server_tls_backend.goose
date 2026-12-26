@@ -10,6 +10,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
@@ -176,7 +178,7 @@ fn encode_pem_block(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -270,7 +272,7 @@ thread_fn pure_transport_loopback_worker(listener_fd: i64) {
     assert(tr1.is_connected());
     var rx1: u8[1024] = [0; 1024];
     let n1 = tr1.recv_slice(rx1[..], 5000);
-    assert(n1 > 0 && core::starts_with(rx1[..n1], "GET /hello HTTP/1.1\r\n"));
+    assert(n1 > 0 && goose_core::starts_with(rx1[..n1], "GET /hello HTTP/1.1\r\n"));
     let resp1 = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 21\r\nConnection: close\r\n\r\nhello-from-tlsbackend";
     assert(tr1.send(resp1) == resp1.len as i32);
     tr1.close();
@@ -345,11 +347,11 @@ fn test_loopback_tls_backend_transport_pure() {
     while total_rx < 1024 {
         let nr = ctr1.recv_slice(resp_buf[total_rx..], 5000);
         if nr <= 0 { break; }
-        total_rx = core::add_sat_i64(total_rx, nr);
+        total_rx = goose_core::add_sat_i64(total_rx, nr);
     }
     let h1_ok = (cneg1[..] == "http/1.1") &&
-        core::starts_with(resp_buf[..total_rx], "HTTP/1.1 200 OK\r\n") &&
-        core::ends_with(resp_buf[..total_rx], "hello-from-tlsbackend");
+        goose_core::starts_with(resp_buf[..total_rx], "HTTP/1.1 200 OK\r\n") &&
+        goose_core::ends_with(resp_buf[..total_rx], "hello-from-tlsbackend");
     ctr1.close();
     ctr1.close();
     assert(!ctr1.is_connected());

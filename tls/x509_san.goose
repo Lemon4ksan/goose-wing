@@ -17,6 +17,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import rfc.psl;
 import .internal;
@@ -137,10 +138,10 @@ fn validate_san_dns_name(dns: const u8[:]) -> bool {
     guard dns.len >= 1 && dns.len <= 253 else { return false; }
     guard dns[0] != '.' && dns[dns.len - 1] != '.' else { return false; }
 
-    var tok = core::make_byte_tokenizer(dns, '.');
+    var tok = goose_core::make_byte_tokenizer(dns, '.');
     var label_idx: i64 = 0;
     loop {
-        let label, ok = core::token_next(tok);
+        let label, ok = goose_core::token_next(tok);
         if !ok { break; }
         guard tls_internal::x509_validate_dns_label(label, label_idx) else { return false; }
         label_idx++;
@@ -253,7 +254,7 @@ fn match_dns_name_constraint(candidate_dns: const u8[:], constraint: const u8[:]
     let cand = x509_strip_trailing_dot(candidate_dns);
     let cons = x509_strip_trailing_dot(constraint);
     guard tls_internal::x509_validate_dns_candidate(cand) else { return false; }
-    guard cons.len > 0 && core::find(cons, "..") < 0 else { return false; }
+    guard cons.len > 0 && goose_core::find(cons, "..") < 0 else { return false; }
 
     if cons[0] == '.' {
         return tls_internal::x509_match_dns_dotted_constraint(cand, cons);

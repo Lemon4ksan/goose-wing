@@ -15,6 +15,8 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
 namespace http = wing_http;
@@ -63,7 +65,7 @@ fn encode_pem_file_bytes(label: const u8[:], der: const u8[:], out: u8[>..]&) {
     core::base64_encode(der, b64);
     var pos: i64 = 0;
     while pos < b64.len {
-        let end = min(core::add_sat_i64(pos, 64), b64.len);
+        let end = min(goose_core::add_sat_i64(pos, 64), b64.len);
         out.append(b64[pos..end]);
         out.push('\n');
         pos = end;
@@ -190,10 +192,10 @@ fn write_test_keypair_pem(
 }
 
 fn has_valid_keylog_traffic_secret(content: const u8[:]) -> bool {
-    return core::contains(content, "CLIENT_HANDSHAKE_TRAFFIC_SECRET ") &&
-        core::contains(content, "SERVER_HANDSHAKE_TRAFFIC_SECRET ") &&
-        core::contains(content, "CLIENT_TRAFFIC_SECRET_0 ") &&
-        core::contains(content, "SERVER_TRAFFIC_SECRET_0 ");
+    return goose_core::contains(content, "CLIENT_HANDSHAKE_TRAFFIC_SECRET ") &&
+        goose_core::contains(content, "SERVER_HANDSHAKE_TRAFFIC_SECRET ") &&
+        goose_core::contains(content, "CLIENT_TRAFFIC_SECRET_0 ") &&
+        goose_core::contains(content, "SERVER_TRAFFIC_SECRET_0 ");
 }
 
 // ---- 1. Server mTLS, ALPN, and Keylog Validation ---------------------------
@@ -362,9 +364,9 @@ fn run_ossl_client_get(
     while total < 4096 {
         let nr = tr.recv_slice(rx[total..], 4000);
         if nr <= 0 { break; }
-        total = core::add_sat_i64(total, nr);
+        total = goose_core::add_sat_i64(total, nr);
     }
-    let body_ok = total > 0 && core::contains(rx[..total], "mtls-verified");
+    let body_ok = total > 0 && goose_core::contains(rx[..total], "mtls-verified");
     return true, neg_out, body_ok;
 }
 
@@ -486,32 +488,32 @@ fn test_server_dos_limits() {
     var out_431: u8[..4096] = [];
     let _, ok_431 = server::handle_connection_wire(srv, "127.0.0.1", big_hdr_req[..], 1000000000, out_431);
     let wire_431_ok = !ok_431 &&
-        core::starts_with(out_431[..], "HTTP/1.1 431 Request Header Fields Too Large\r\n");
+        goose_core::starts_with(out_431[..], "HTTP/1.1 431 Request Header Fields Too Large\r\n");
 
     var out_431_pipe: u8[..4096] = [];
     let _, _, ok_431_p, close_431_p = server::handle_connection_wire_pipelined_stream(
         srv, "127.0.0.1", big_hdr_req[..], 1000000000, out_431_pipe,
     );
     let pipe_431_ok = !ok_431_p && close_431_p &&
-        core::starts_with(out_431_pipe[..], "HTTP/1.1 431 Request Header Fields Too Large\r\n");
+        goose_core::starts_with(out_431_pipe[..], "HTTP/1.1 431 Request Header Fields Too Large\r\n");
 
     // 4b. Oversized Content-Length (> 32 bytes) -> 413 Content Too Large (even before body arrives)
     let cl_over = "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 64\r\n\r\nshort";
     var out_413: u8[..4096] = [];
     let _, ok_413 = server::handle_connection_wire(srv, "127.0.0.1", cl_over, 1000000000, out_413);
-    let cl_413_ok = !ok_413 && core::starts_with(out_413[..], "HTTP/1.1 413 Content Too Large\r\n");
+    let cl_413_ok = !ok_413 && goose_core::starts_with(out_413[..], "HTTP/1.1 413 Content Too Large\r\n");
 
     // 4c. Oversized chunked body (> 32 bytes) -> 413 Content Too Large
     let chunk_over = "POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n28\r\n0123456789012345678901234567890123456789\r\n0\r\n\r\n";
     var out_chunk_413: u8[..4096] = [];
     let _, ok_c413 = server::handle_connection_wire(srv, "127.0.0.1", chunk_over, 1000000000, out_chunk_413);
-    let chunk_413_ok = !ok_c413 && core::starts_with(out_chunk_413[..], "HTTP/1.1 413 Content Too Large\r\n");
+    let chunk_413_ok = !ok_c413 && goose_core::starts_with(out_chunk_413[..], "HTTP/1.1 413 Content Too Large\r\n");
 
     // 4d. Within limits -> 200 OK
     let valid_post = "POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello";
     var out_ok: u8[..4096] = [];
     let _, ok_200 = server::handle_connection_wire(srv, "127.0.0.1", valid_post, 1000000000, out_ok);
-    let valid_200_ok = ok_200 && core::starts_with(out_ok[..], "HTTP/1.1 200 OK\r\n");
+    let valid_200_ok = ok_200 && goose_core::starts_with(out_ok[..], "HTTP/1.1 200 OK\r\n");
 
     // 4e. Direct pipeline DoS check (`check_pipeline_dos_limits`)
     var d_req = http::new_request("POST", "/upload");
@@ -525,8 +527,8 @@ fn test_server_dos_limits() {
     );
     let h2_exact_42_ok = ok_h2 && h2_out.len >= 15 &&
         h2_out[3] == rfc::H2_FRAME_SETTINGS &&
-        core::read_be_u16(h2_out[..], 9) == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS &&
-        core::read_be_u32(h2_out[..], 11) == 42;
+        goose_core::read_be_u16(h2_out[..], 9) == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS &&
+        goose_core::read_be_u32(h2_out[..], 11) == 42;
 
     var srv_h2_over = server::new_http_server("127.0.0.1", 0);
     server::set_server_limits(srv_h2_over, 128, 32, 4, 200);
@@ -536,8 +538,8 @@ fn test_server_dos_limits() {
     );
     let h2_clamped_ok = ok_h2_over && h2_out_over.len >= 15 &&
         h2_out_over[3] == rfc::H2_FRAME_SETTINGS &&
-        core::read_be_u16(h2_out_over[..], 9) == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS &&
-        core::read_be_u32(h2_out_over[..], 11) == 128;
+        goose_core::read_be_u16(h2_out_over[..], 9) == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS &&
+        goose_core::read_be_u32(h2_out_over[..], 11) == 128;
 
     var srv_h2_12 = server::new_http_server("127.0.0.1", 0);
     server::set_server_limits(srv_h2_12, 128, 32, 4, 12);
@@ -547,8 +549,8 @@ fn test_server_dos_limits() {
     );
     let h2_below_ok = ok_h2_12 && h2_out_12.len >= 15 &&
         h2_out_12[3] == rfc::H2_FRAME_SETTINGS &&
-        core::read_be_u16(h2_out_12[..], 9) == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS &&
-        core::read_be_u32(h2_out_12[..], 11) == 12;
+        goose_core::read_be_u16(h2_out_12[..], 9) == rfc::H2_SETTING_MAX_CONCURRENT_STREAMS &&
+        goose_core::read_be_u32(h2_out_12[..], 11) == 12;
     let h2_settings_ok = h2_exact_42_ok && h2_clamped_ok && h2_below_ok;
 
     print("limits_cfg=", cfg_ok, " h431=", wire_431_ok && pipe_431_ok,
@@ -572,17 +574,17 @@ fn test_server_header_visibility() {
     var out_std: u8[..2048] = [];
     server::set_server_header_visibility(srv, server::ServerHeaderPolicy.Standard);
     let _, ok_std = server::handle_connection_wire(srv, "127.0.0.1", req_wire, 1000000000, out_std);
-    let std_ok = ok_std && core::contains(out_std[..], "\r\nServer: ") && core::contains(out_std[..], "\r\nDate: ");
+    let std_ok = ok_std && goose_core::contains(out_std[..], "\r\nServer: ") && goose_core::contains(out_std[..], "\r\nDate: ");
 
     var out_nosrv: u8[..2048] = [];
     server::set_server_header_visibility(srv, server::ServerHeaderPolicy.OmitServer);
     let _, ok_ns = server::handle_connection_wire(srv, "127.0.0.1", req_wire, 1000000000, out_nosrv);
-    let nosrv_ok = ok_ns && !core::contains(out_nosrv[..], "\r\nServer: ") && core::contains(out_nosrv[..], "\r\nDate: ");
+    let nosrv_ok = ok_ns && !goose_core::contains(out_nosrv[..], "\r\nServer: ") && goose_core::contains(out_nosrv[..], "\r\nDate: ");
 
     var out_nodate: u8[..2048] = [];
     server::set_server_header_visibility(srv, server::ServerHeaderPolicy.OmitDate);
     let _, ok_nd = server::handle_connection_wire(srv, "127.0.0.1", req_wire, 1000000000, out_nodate);
-    let nodate_ok = ok_nd && core::contains(out_nodate[..], "\r\nServer: ") && !core::contains(out_nodate[..], "\r\nDate: ");
+    let nodate_ok = ok_nd && goose_core::contains(out_nodate[..], "\r\nServer: ") && !goose_core::contains(out_nodate[..], "\r\nDate: ");
 
     // OmitBoth on both single-turn wire AND pipelined static L0 route AND chunked response
     var out_none: u8[..2048] = [];
@@ -600,9 +602,9 @@ fn test_server_header_visibility() {
         ch_res, srv.server_name[..], out_chunk_none, 0, server::ServerHeaderPolicy.OmitBoth,
     );
     let both_ok = ok_nb && ok_pnb &&
-        !core::contains(out_none[..], "\r\nServer: ") && !core::contains(out_none[..], "\r\nDate: ") &&
-        !core::contains(out_pipe_none[..], "\r\nServer: ") && !core::contains(out_pipe_none[..], "\r\nDate: ") &&
-        !core::contains(out_chunk_none[..], "\r\nServer: ") && !core::contains(out_chunk_none[..], "\r\nDate: ");
+        !goose_core::contains(out_none[..], "\r\nServer: ") && !goose_core::contains(out_none[..], "\r\nDate: ") &&
+        !goose_core::contains(out_pipe_none[..], "\r\nServer: ") && !goose_core::contains(out_pipe_none[..], "\r\nDate: ") &&
+        !goose_core::contains(out_chunk_none[..], "\r\nServer: ") && !goose_core::contains(out_chunk_none[..], "\r\nDate: ");
 
     print("std=", std_ok, " omit_server=", nosrv_ok, " omit_date=", nodate_ok, " omit_both=", both_ok);
     // CHECK: std=true omit_server=true omit_date=true omit_both=true
@@ -653,10 +655,10 @@ fn test_socket_options_and_listen_http_server() {
     assert(thread_wait(tid));
     net::tcp_close(lfd);
 
-    let resp_ok = core::starts_with(rx[..], "HTTP/1.1 200 OK\r\n") &&
-        core::contains(rx[..], "cap-ok") &&
-        !core::contains(rx[..], "\r\nServer: ") &&
-        !core::contains(rx[..], "\r\nDate: ");
+    let resp_ok = goose_core::starts_with(rx[..], "HTTP/1.1 200 OK\r\n") &&
+        goose_core::contains(rx[..], "cap-ok") &&
+        !goose_core::contains(rx[..], "\r\nServer: ") &&
+        !goose_core::contains(rx[..], "\r\nDate: ");
 
     // Also verify reactor_listen_accelerated respects srv.listen_backlog
     let afd = server::reactor_listen_accelerated(srv);

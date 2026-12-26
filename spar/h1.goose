@@ -31,13 +31,7 @@
 namespace wing_spar;
 
 import std;
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.parse;
-import core.bytes.format;
-import core.math.bits;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core.time.airbrake;
 import .quill;
 import .effect;
@@ -158,7 +152,7 @@ checkfree inline fn h1_has_bad_field_val_byte(s: const u8[:]) -> bool {
     let n = s.len;
     var i: i64 = 0;
     while i <= n - 8 {
-        let w = core::read_le_u64(s, i);
+        let w = goose_core::read_le_u64(s, i);
         let lt20 = (w - 0x2020202020202020) & ~w & 0x8080808080808080;
         let d7f = w ^ 0x7F7F7F7F7F7F7F7F;
         let eq7f = (d7f - 0x0101010101010101) & ~d7f & 0x8080808080808080;
@@ -176,7 +170,7 @@ checkfree inline fn h1_has_bad_field_val_byte(s: const u8[:]) -> bool {
 inline fn h1_view_method_is(view: const QuillView&, method: const u8[:]) -> bool {
     let idx = quill_find_id(view, KnownId.Method);
     guard idx >= 0 && idx < view.entries.len else { return false; }
-    return core::equal_short(quill_val(view, view.entries[idx]), method);
+    return goose_core::equal_short(quill_val(view, view.entries[idx]), method);
 }
 
 // Non-aliasing 32B/8B block copy via hoisted stack bounce so GCC SROA lowers slice copies
@@ -238,7 +232,7 @@ checkfree inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> b
 inline fn h1_write_u64_dec(out: u8[:], pos: i64&, val: u64) -> bool {
     let p = pos;
     guard p >= 0 && p < out.len else { return false; }
-    let written = core::fast_u64toa(val, out[p..]);
+    let written = goose_core::fast_u64toa(val, out[p..]);
     guard written > 0 else { return false; }
     pos = p + written;
     return true;
@@ -302,7 +296,7 @@ fn h1_wait_head_bytes(
     out:    u8[:],
     now_ns: u64,
 ) -> Effect {
-    let lf = core::index_of_byte(rem, '\n');
+    let lf = goose_core::index_of_byte(rem, '\n');
     if lf >= 0 && lf < rem.len && (lf == 0 || rem[lf - 1] != '\r') {
         return h1_fail(s, ProtoError.InvalidHeader, out);
     }
@@ -325,7 +319,7 @@ checkfree inline fn h1_is_valid_target(target: const u8[:]) -> bool {
     guard n > 0 else { return false; }
     var i: i64 = 0;
     while i <= n - 8 {
-        let w = core::read_le_u64(target, i);
+        let w = goose_core::read_le_u64(target, i);
         let le20 = (w - 0x2121212121212121) & ~w & 0x8080808080808080;
         let d7f = w ^ 0x7F7F7F7F7F7F7F7F;
         let eq7f = (d7f - 0x0101010101010101) & ~d7f & 0x8080808080808080;
@@ -342,7 +336,7 @@ checkfree inline fn h1_is_valid_target(target: const u8[:]) -> bool {
 
 checkfree inline fn h1_parse_version(ver: const u8[:]) -> u8, bool {
     guard ver.len == 8 else { return 0, false; }
-    let w = core::read_le_u64(ver, 0);
+    let w = goose_core::read_le_u64(ver, 0);
     if w == H1_HTTP11_LE { return 1, true; }
     if w == H1_HTTP10_LE { return 0, true; }
     return 0, false;
@@ -354,12 +348,12 @@ checkfree inline fn h1_parse_version(ver: const u8[:]) -> u8, bool {
 //   line = "GET / HTTP/1.1", limit = 5 -> 3
 checkfree inline fn h1_scan_req_method(line: const u8[:], limit: i64) -> i64 {
     guard limit >= 1 && limit <= line.len else { return -1; }
-    let w0 = core::read_le_u32(line, 0);
+    let w0 = goose_core::read_le_u32(line, 0);
     if w0 == H1_GET_SP_LE { return 3; }
     if limit > 4 && w0 == H1_POST_LE && line[4] == ' ' { return 4; }
     var mlen: i64 = 0;
     while mlen < limit && line[mlen] != ' ' {
-        guard core::is_tchar(line[mlen]) else { return -1; }
+        guard goose_core::is_tchar(line[mlen]) else { return -1; }
         mlen += 1;
     }
     guard mlen > 0 && mlen < limit && line[mlen] == ' ' else { return -1; }
@@ -419,8 +413,8 @@ fn parse_h1_request_line(s: H1Conn&, line: const u8[:]) -> ProtoError {
     }
     let t_start = mlen + 1;
     let target = line[t_start..t_end];
-    let is_connect = mlen == 7 && core::equal_short(line[..mlen], "CONNECT");
-    let is_head = mlen == 4 && core::read_le_u32(line, 0) == H1_HEAD_LE;
+    let is_connect = mlen == 7 && goose_core::equal_short(line[..mlen], "CONNECT");
+    let is_head = mlen == 4 && goose_core::read_le_u32(line, 0) == H1_HEAD_LE;
     let target_ok = if is_connect { is_valid_authority(target) } else { h1_is_valid_target(target) };
     guard target_ok else { return ProtoError.InvalidHeader; }
     s.http_minor = minor;
@@ -442,8 +436,8 @@ fn parse_h1_status_line(s: H1Conn&, line: const u8[:]) -> ProtoError {
     let d0 = line[9];
     let d1 = line[10];
     let d2 = line[11];
-    guard core::is_ascii_digit(d0) && core::is_ascii_digit(d1) &&
-          core::is_ascii_digit(d2) else {
+    guard goose_core::is_ascii_digit(d0) && goose_core::is_ascii_digit(d1) &&
+          goose_core::is_ascii_digit(d2) else {
         return ProtoError.InvalidHeader;
     }
     if line.len > 12 {
@@ -470,7 +464,7 @@ checkfree inline fn h1_scan_crlf_line(wire: const u8[:], start: i64) -> i64, Pro
     let n = wire.len;
     var p = start;
     while p <= n - 8 {
-        let w = core::read_le_u64(wire, p);
+        let w = goose_core::read_le_u64(wire, p);
         let lt20 = (w - 0x2020202020202020) & ~w & 0x8080808080808080;
         if lt20 != 0 {
             let off = p + (ctz(lt20) >> 3);
@@ -509,7 +503,7 @@ checkfree inline fn h1_scan_hdr_val_crlf(wire: const u8[:], start: i64) -> i64, 
     var p = start;
     let limit = n - 8;
     while p >= 0 && p <= limit {
-        let w = core::read_le_u64(wire, p);
+        let w = goose_core::read_le_u64(wire, p);
         let hit = ((w - 0x2020202020202020) |
             ((w & 0x7F7F7F7F7F7F7F7F) + 0x0101010101010101)) & ~w & 0x8080808080808080;
         if hit != 0 {
@@ -551,7 +545,7 @@ checkfree inline fn h1_scan_hdr_colon(wire: const u8[:], off: i64) -> i64, Proto
     var p = off;
     let limit = n - 8;
     while p >= 0 && p <= limit {
-        let w = core::read_le_u64(wire, p);
+        let w = goose_core::read_le_u64(wire, p);
         let d3a = w ^ 0x3A3A3A3A3A3A3A3A;
         let eq3a = (d3a - 0x0101010101010101) & ~d3a & 0x8080808080808080;
         let le20 = (w - 0x2121212121212121) & ~w & 0x8080808080808080;
@@ -581,7 +575,7 @@ checkfree inline fn h1_scan_hdr_colon(wire: const u8[:], off: i64) -> i64, Proto
 checkfree inline fn h1_fast_req_line(s: H1Conn&, wire: const u8[:]) -> i64, bool {
     let n = wire.len;
     guard n >= 16 && n <= MAX_QUILL_WIRE_BYTES else { return 0, false; }
-    let w0 = core::read_le_u32(wire, 0);
+    let w0 = goose_core::read_le_u32(wire, 0);
     let mlen: i64 = if w0 == H1_GET_SP_LE {
         3
     } else if w0 == H1_POST_LE && wire[4] == ' ' {
@@ -594,7 +588,7 @@ checkfree inline fn h1_fast_req_line(s: H1Conn&, wire: const u8[:]) -> i64, bool
     let limit = n - 8;
     var sp_pos: i64 = -1;
     while p >= 0 && p <= limit {
-        let w = core::read_le_u64(wire, p);
+        let w = goose_core::read_le_u64(wire, p);
         let hit = ((w - 0x2121212121212121) |
             ((w & 0x7F7F7F7F7F7F7F7F) + 0x0101010101010101)) & ~w & 0x8080808080808080;
         if hit != 0 {
@@ -617,7 +611,7 @@ checkfree inline fn h1_fast_req_line(s: H1Conn&, wire: const u8[:]) -> i64, bool
         }
     }
     guard sp_pos > t_start && sp_pos + 11 <= n else { return 0, false; }
-    let ver_w = core::read_le_u64(wire, sp_pos + 1);
+    let ver_w = goose_core::read_le_u64(wire, sp_pos + 1);
     let minor: u8 = if ver_w == H1_HTTP11_LE {
         1
     } else if ver_w == H1_HTTP10_LE {
@@ -625,7 +619,7 @@ checkfree inline fn h1_fast_req_line(s: H1Conn&, wire: const u8[:]) -> i64, bool
     } else {
         return 0, false;
     };
-    guard core::read_le_u16(wire, sp_pos + 9) == H1_CRLF_LE else { return 0, false; }
+    guard goose_core::read_le_u16(wire, sp_pos + 9) == H1_CRLF_LE else { return 0, false; }
     guard s.quill.entries.len <= MAX_QUILL_HEADERS - 2 else { return 0, false; }
     s.http_minor = minor;
     h1_push_req_pseudos(s.quill, mlen, t_start, sp_pos - t_start, false);
@@ -714,11 +708,11 @@ fn parse_h1_hdr_lines(q: Quill&, wire: const u8[:], start_off: i64, end_off: i64
 }
 
 inline fn h1_val_has_token(val: const u8[:], token: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(val, ',');
+    var tok = goose_core::make_byte_tokenizer(val, ',');
     while true {
-        let part, ok = core::token_next(tok);
+        let part, ok = goose_core::token_next(tok);
         guard ok else { break; }
-        if core::eq_ascii_fold(core::trim_lws(part), token) { return true; }
+        if goose_core::eq_ascii_fold(goose_core::trim_lws(part), token) { return true; }
     }
     return false;
 }
@@ -732,16 +726,16 @@ inline fn h1_has_conn_token(v: const QuillView&, token: const u8[:]) -> bool {
 }
 
 inline fn h1_conn_val_mode(val: const u8[:]) -> u8 {
-    if core::eq_ascii_fold(val, "keep-alive") { return H1_CONN_KEEP_ALIVE; }
-    if core::eq_ascii_fold(val, "close") { return H1_CONN_ONLY_CLOSE; }
+    if goose_core::eq_ascii_fold(val, "keep-alive") { return H1_CONN_KEEP_ALIVE; }
+    if goose_core::eq_ascii_fold(val, "close") { return H1_CONN_ONLY_CLOSE; }
     var mode = H1_CONN_KEEP_ALIVE;
-    var tok = core::make_byte_tokenizer(val, ',');
+    var tok = goose_core::make_byte_tokenizer(val, ',');
     while true {
-        let part, ok = core::token_next(tok);
+        let part, ok = goose_core::token_next(tok);
         guard ok else { break; }
-        let t = core::trim_lws(part);
-        if t.len == 0 || core::eq_ascii_fold(t, "keep-alive") { continue; }
-        if core::eq_ascii_fold(t, "close") { mode = H1_CONN_ONLY_CLOSE; continue; }
+        let t = goose_core::trim_lws(part);
+        if t.len == 0 || goose_core::eq_ascii_fold(t, "keep-alive") { continue; }
+        if goose_core::eq_ascii_fold(t, "close") { mode = H1_CONN_ONLY_CLOSE; continue; }
         return H1_CONN_CUSTOM_TOKS;
     }
     return mode;
@@ -974,7 +968,7 @@ checkfree inline fn h1_skip_bws(s: const u8[:], pos: i64&) {
     var p = pos;
     while p < s.len {
         guard p >= 0 && p < s.len else { break; }
-        if !core::is_lws(s[p]) { break; }
+        if !goose_core::is_lws(s[p]) { break; }
         p += 1;
     }
     pos = p;
@@ -1012,7 +1006,7 @@ checkfree fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
         h1_skip_bws(ext, pos);
         guard pos >= 0 && pos < n else { return false; }
         let name_start = pos;
-        while pos >= 0 && pos < n && core::is_tchar(ext[pos]) { pos += 1; }
+        while pos >= 0 && pos < n && goose_core::is_tchar(ext[pos]) { pos += 1; }
         guard pos > name_start else { return false; }
         let after_name = pos;
         h1_skip_bws(ext, pos);
@@ -1027,7 +1021,7 @@ checkfree fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
                 guard h1_scan_chunk_ext_quoted(ext, pos) else { return false; }
             } else {
                 let val_start = pos;
-                while pos >= 0 && pos < n && core::is_tchar(ext[pos]) { pos += 1; }
+                while pos >= 0 && pos < n && goose_core::is_tchar(ext[pos]) { pos += 1; }
                 guard pos > val_start else { return false; }
             }
             let after_val = pos;
@@ -1049,19 +1043,19 @@ checkfree fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
 //   line = "1a;ext=1"
 //   returns: size = 26, ext_len = 5, err = ProtoError.None
 fn parse_h1_chunk_size(line: const u8[:]) -> u64, u16, ProtoError {
-    let raw_sz, ext, has_ext = core::split_once_byte(line, ';');
+    let raw_sz, ext, has_ext = goose_core::split_once_byte(line, ';');
     if has_ext {
         guard ext.len <= H1_MAX_CHUNK_EXT && h1_is_valid_chunk_ext(ext) else {
             return 0, 0, ProtoError.BadFrame;
         }
     }
-    let sz_part = if has_ext { core::trim_lws_end(raw_sz) } else { raw_sz };
+    let sz_part = if has_ext { goose_core::trim_lws_end(raw_sz) } else { raw_sz };
     guard sz_part.len > 0 && sz_part.len <= H1_MAX_CHUNK_HEX_LEN else {
         return 0, 0, ProtoError.BadFrame;
     }
     var val: u64 = 0;
     for b in sz_part {
-        let d = core::hex_digit_to_val(b);
+        let d = goose_core::hex_digit_to_val(b);
         guard d >= 0 && d <= 15 && val <= (H1_MAX_CHUNK_SIZE >> 4) else {
             return 0, 0, ProtoError.BadFrame;
         }
@@ -1081,11 +1075,11 @@ fn h1_on_chunk_size(
         if eof { return false, h1_close_eof(s); }
         return false, Effect.NeedBytes { min_bytes: 1 };
     }
-    let lf = core::index_of_byte(rest, '\n');
+    let lf = goose_core::index_of_byte(rest, '\n');
     if lf < 0 {
-        let cr = core::index_of_byte(rest, '\r');
+        let cr = goose_core::index_of_byte(rest, '\r');
         if cr >= 0 && cr < rest.len - 1 { return false, h1_fail(s, ProtoError.BadFrame, out); }
-        let semi = core::index_of_byte(rest, ';');
+        let semi = goose_core::index_of_byte(rest, ';');
         let too_long = if semi >= 0 {
             rest.len - (semi + 1) > H1_MAX_CHUNK_EXT
         } else {
@@ -1099,7 +1093,7 @@ fn h1_on_chunk_size(
         return false, h1_fail(s, ProtoError.BadFrame, out);
     }
     let line = rest[..lf - 1];
-    guard core::index_of_byte(line, '\r') < 0 else {
+    guard goose_core::index_of_byte(line, '\r') < 0 else {
         return false, h1_fail(s, ProtoError.BadFrame, out);
     }
     let sz, ext_len, err = parse_h1_chunk_size(line);
@@ -1130,7 +1124,7 @@ fn h1_on_chunk_crlf(
         if eof { return false, h1_close_eof(s); }
         return false, Effect.NeedBytes { min_bytes: 2 };
     }
-    guard core::read_le_u16(rest, 0) == H1_CRLF_LE else {
+    guard goose_core::read_le_u16(rest, 0) == H1_CRLF_LE else {
         return false, h1_fail(s, ProtoError.BadFrame, out);
     }
     consumed += 2;
@@ -1150,7 +1144,7 @@ fn h1_on_chunk_trailer(
         if eof { return h1_close_eof(s); }
         return Effect.NeedBytes { min_bytes: 2 };
     }
-    if rest.len >= 2 && core::read_le_u16(rest, 0) == H1_CRLF_LE {
+    if rest.len >= 2 && goose_core::read_le_u16(rest, 0) == H1_CRLF_LE {
         consumed += 2;
         h1_finish_msg(s);
         let ev = HttpEvent.Data { stream_id: H1_STREAM_ID, chunk: "", end_stream: true };
@@ -1267,7 +1261,7 @@ inline fn h1_write_hdr_line(
         return false, ProtoError.InvalidHeader;
     }
     for b in name {
-        guard core::is_tchar(b) else { return false, ProtoError.InvalidHeader; }
+        guard goose_core::is_tchar(b) else { return false, ProtoError.InvalidHeader; }
     }
     let p = pos;
     let max_part = out.len - p;
@@ -1299,20 +1293,20 @@ checkfree inline fn h1_is_valid_authority_form(target: const u8[:]) -> bool {
     }
     var port_off: i64 = 0;
     if target[0] == '[' {
-        let close_idx = core::index_of_byte(target, ']');
+        let close_idx = goose_core::index_of_byte(target, ']');
         guard close_idx > 1 && close_idx < target.len - 2 else { return false; }
         let rest = target[close_idx + 1..];
         guard rest.len >= 2 && rest[0] == ':' else { return false; }
         port_off = target.len - rest.len + 1;
     } else {
-        let col = core::index_of_byte(target, ':');
+        let col = goose_core::index_of_byte(target, ':');
         guard col > 0 && col < target.len - 1 else { return false; }
         port_off = col + 1;
     }
     guard port_off > 0 && port_off < target.len else { return false; }
     var port_val: i64 = 0;
     for b in target[port_off..] {
-        guard core::is_ascii_digit(b) else { return false; }
+        guard goose_core::is_ascii_digit(b) else { return false; }
         port_val = port_val * 10 + (b - '0');
         guard port_val <= 65535 else { return false; }
     }
@@ -1349,9 +1343,9 @@ fn h1_encode_req_start(view: const QuillView&, out: u8[:], pos: i64&) -> bool, P
     let method = quill_val(view, view.entries[m_idx]);
     guard method.len > 0 else { return false, ProtoError.InvalidHeader; }
     for b in method {
-        guard core::is_tchar(b) else { return false, ProtoError.InvalidHeader; }
+        guard goose_core::is_tchar(b) else { return false, ProtoError.InvalidHeader; }
     }
-    let is_connect = core::equal_short(method, "CONNECT");
+    let is_connect = goose_core::equal_short(method, "CONNECT");
     let t_idx = quill_find_id(view, if is_connect { KnownId.Authority } else { KnownId.Path });
     guard t_idx >= 0 && t_idx < view.entries.len else { return false, ProtoError.InvalidHeader; }
     let target = quill_val(view, view.entries[t_idx]);
@@ -1383,7 +1377,7 @@ fn h1_encode_resp_start(view: const QuillView&, out: u8[:], pos: i64&) -> i32, b
         guard st_idx >= 0 && st_idx < view.entries.len else {
             return 0, false, ProtoError.InvalidHeader;
         }
-        let parsed, ok_p = core::parse_u64_dec(quill_val(view, view.entries[st_idx]));
+        let parsed, ok_p = goose_core::parse_u64_dec(quill_val(view, view.entries[st_idx]));
         guard ok_p && parsed >= 100 && parsed <= 999 else {
             return 0, false, ProtoError.InvalidHeader;
         }
@@ -1418,7 +1412,7 @@ inline fn h1_should_strip_hdr(
     let is_prot = e.name_id == QUILL_SLOT_HOST || e.name_id == QUILL_SLOT_CL;
     guard conn_mode != H1_CONN_KEEP_ALIVE && !is_prot else { return false; }
     if conn_mode == H1_CONN_ONLY_CLOSE {
-        return name.len == 5 && core::eq_ascii_fold(name, "close");
+        return name.len == 5 && goose_core::eq_ascii_fold(name, "close");
     }
     return h1_has_conn_token(view, name);
 }
@@ -1485,7 +1479,7 @@ inline fn h1_finalize_coalesce_mask(
             let drop = if has_custom {
                 h1_has_conn_token(view, name)
             } else {
-                name.len == 5 && core::eq_ascii_fold(name, "close")
+                name.len == 5 && goose_core::eq_ascii_fold(name, "close")
             };
             if drop { h1_mark_strip_bit(strip_lo, i); }
         }
@@ -1752,7 +1746,7 @@ fn h1_on_send_data(s: H1Conn&, data: const u8[:], end_stream: bool, out: u8[:]) 
         var pos: i64 = 0;
         if data.len > 0 {
             var hex_buf: u8[..24] = [];
-            core::format_u64_hex(data.len as! u64, hex_buf, false);
+            goose_core::format_u64_hex(data.len as! u64, hex_buf, false);
             let ok = h1_write_bytes(out, pos, hex_buf[..]) &&
                 h1_write_bytes(out, pos, "\r\n") &&
                 h1_write_bytes(out, pos, data) &&

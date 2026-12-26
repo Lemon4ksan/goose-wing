@@ -13,6 +13,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace cookie = wing_cookie;
 namespace core = wing_core;
@@ -309,30 +311,30 @@ fn check_japanese_city_psl(t: lit::T&, city: const u8[:]) {
     var etld: u8[..128] = [];
 
     // Bare designated city and <ward>.<city> are public suffixes -> eTLD+1 must be empty
-    t.assert_true(core::compute_public_suffix(city, suf), city);
+    t.assert_true(url::compute_public_suffix(city, suf), city);
     t.assert_bytes_eq(suf[..], city, city);
-    core::extract_etld_plus_one(city, etld);
+    url::extract_etld_plus_one(city, etld);
     t.assert_bytes_eq(etld[..], "", city);
 
-    t.assert_true(core::compute_public_suffix(host_ward[..], suf), host_ward[..]);
+    t.assert_true(url::compute_public_suffix(host_ward[..], suf), host_ward[..]);
     t.assert_bytes_eq(suf[..], host_ward[..], host_ward[..]);
-    core::extract_etld_plus_one(host_ward[..], etld);
+    url::extract_etld_plus_one(host_ward[..], etld);
     t.assert_bytes_eq(etld[..], "", host_ward[..]);
 
     // 3rd-level subdomains under *.<city> are isolated eTLD+1 sites
-    t.assert_true(core::compute_public_suffix(host_a[..], suf), host_a[..]);
+    t.assert_true(url::compute_public_suffix(host_a[..], suf), host_a[..]);
     t.assert_bytes_eq(suf[..], host_ward[..], host_a[..]);
-    core::extract_etld_plus_one(host_a[..], etld);
+    url::extract_etld_plus_one(host_a[..], etld);
     t.assert_bytes_eq(etld[..], host_a[..], host_a[..]);
-    core::extract_etld_plus_one(host_sub_a[..], etld);
+    url::extract_etld_plus_one(host_sub_a[..], etld);
     t.assert_bytes_eq(etld[..], host_a[..], host_sub_a[..]);
 
     // !city.<city> exception rule yields suffix = <city> and eTLD+1 = city.<city>
-    t.assert_true(core::compute_public_suffix(host_city[..], suf), host_city[..]);
+    t.assert_true(url::compute_public_suffix(host_city[..], suf), host_city[..]);
     t.assert_bytes_eq(suf[..], city, host_city[..]);
-    core::extract_etld_plus_one(host_city[..], etld);
+    url::extract_etld_plus_one(host_city[..], etld);
     t.assert_bytes_eq(etld[..], host_city[..], host_city[..]);
-    core::extract_etld_plus_one(host_www[..], etld);
+    url::extract_etld_plus_one(host_www[..], etld);
     t.assert_bytes_eq(etld[..], host_city[..], host_www[..]);
 
     // Cross-Origin-Resource-Policy: same-site enforcement under require-corp
@@ -398,11 +400,11 @@ fn test_alert_436_japanese_designated_cities_psl(t: lit::T&) {
 
     // Mixed-case & trailing FQDN dot normalization
     var etld_up: u8[..128] = [];
-    core::extract_etld_plus_one("A.WARD.YOKOHAMA.JP.", etld_up);
+    url::extract_etld_plus_one("A.WARD.YOKOHAMA.JP.", etld_up);
     t.assert_bytes_eq(etld_up[..], "a.ward.yokohama.jp");
 
     var etld_exc: u8[..128] = [];
-    core::extract_etld_plus_one("PORTAL.CITY.SENDAI.JP.", etld_exc);
+    url::extract_etld_plus_one("PORTAL.CITY.SENDAI.JP.", etld_exc);
     t.assert_bytes_eq(etld_exc[..], "city.sendai.jp");
 }
 

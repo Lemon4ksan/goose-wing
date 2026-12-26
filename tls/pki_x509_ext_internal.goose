@@ -16,6 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .internal;
 import .asn1;
@@ -75,7 +76,7 @@ fn read_tbs_sig_alg(
     if !tls::get_asn1_element(tbs_seq, rfc::ASN1_TAG_SEQUENCE, sig_alg) {
         return tls::Span16 { .. }, false;
     }
-    let sig_alg_end = core::sub_sat_i64(tbs_end, tbs_seq.cursor_len());
+    let sig_alg_end = goose_core::sub_sat_i64(tbs_end, tbs_seq.cursor_len());
     let inner_span = tls::span_from_end(tbs_end, tbs_seq.cursor_len(), sig_alg.buf.len);
     var sig_oid = core::cursor_from(raw_cert[..0]);
     if !tls::get_asn1_element(sig_alg, rfc::ASN1_TAG_OID, sig_oid) || sig_oid.buf.len == 0 {
@@ -124,14 +125,14 @@ fn read_tbs_spki(
     let spki_raw_start = tbs_seq.buf;
     var spki = core::cursor_from(raw_cert[..0]);
     if !tls::get_asn1_element(tbs_seq, rfc::ASN1_TAG_SEQUENCE, spki) { return false; }
-    let spki_end = core::sub_sat_i64(tbs_end, tbs_seq.cursor_len());
-    let spki_tlv_len = core::sub_sat_i64(spki_raw_start.len, tbs_seq.cursor_len());
+    let spki_end = goose_core::sub_sat_i64(tbs_end, tbs_seq.cursor_len());
+    let spki_tlv_len = goose_core::sub_sat_i64(spki_raw_start.len, tbs_seq.cursor_len());
     guard spki_tlv_len > 0 else { return false; }
     out.spki_raw = tls::span_from_end(tbs_end, tbs_seq.cursor_len(), spki_tlv_len);
 
     var spki_alg = core::cursor_from(raw_cert[..0]);
     if !tls::get_asn1_element(spki, rfc::ASN1_TAG_SEQUENCE, spki_alg) { return false; }
-    let spki_alg_end = core::sub_sat_i64(spki_end, spki.cursor_len());
+    let spki_alg_end = goose_core::sub_sat_i64(spki_end, spki.cursor_len());
     var spki_oid = core::cursor_from(raw_cert[..0]);
     if !tls::get_asn1_element(spki_alg, rfc::ASN1_TAG_OID, spki_oid) || spki_oid.buf.len == 0 { return false; }
     guard validate_x509_spki_alg_params(spki_oid.buf, spki_alg, spki_alg_end, out.spki_alg_oid) else {
@@ -250,7 +251,7 @@ fn x509_parse_akid_ext(
         cert.has_unsupported_critical = true;
         return;
     }
-    let akid_seq_end = core::sub_sat_i64(ext_val_end, ext_val.cursor_len());
+    let akid_seq_end = goose_core::sub_sat_i64(ext_val_end, ext_val.cursor_len());
     guard akid_seq.buf.len > 0 else { return; }
     if akid_seq.buf[0] != 0x80 {
         cert.akid_has_extra_fields = true;
@@ -640,7 +641,7 @@ fn x509_parse_single_cert_extension(
         cert.has_unsupported_critical = true;
         return false;
     }
-    let ext_val_end = core::sub_sat_i64(single_ext_end, single_ext.cursor_len());
+    let ext_val_end = goose_core::sub_sat_i64(single_ext_end, single_ext.cursor_len());
 
     if single_ext.cursor_len() > 0 {
         cert.has_unsupported_critical = true;
@@ -710,7 +711,7 @@ fn read_tbs_optional_elem(
         out.has_unsupported_critical = true;
         return false;
     }
-    let ext_seq_end = core::sub_sat_i64(ext_container_end, ext_container.cursor_len());
+    let ext_seq_end = goose_core::sub_sat_i64(ext_container_end, ext_container.cursor_len());
     out.extensions_raw = tls::span_from_end(ext_container_end, ext_container.cursor_len(), ext_seq.buf.len);
     return read_cert_extensions(raw_cert, ext_seq, out, ext_seq_end);
 }

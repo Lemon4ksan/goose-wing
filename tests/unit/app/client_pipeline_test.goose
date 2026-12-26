@@ -9,6 +9,8 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace client = wing_client;
@@ -35,22 +37,22 @@ fn test_psl_scoping_and_tenants(t: lit::T&) {
     t.run("Private Suffix Section, Exception & Strict Tenant Isolation") { sub =>
         // Exception rule: !www.ck -> www.ck is registrable domain
         var etld_ex: u8[..64] = [];
-        core::extract_etld_plus_one("www.ck", etld_ex);
+        url::extract_etld_plus_one("www.ck", etld_ex);
         sub.assert_bytes_eq(etld_ex[..], "www.ck", "www.ck is eTLD+1 due to exception rule");
 
         // Tenant isolation: alice.github.io must have eTLD+1 alice.github.io
         var etld_alice: u8[..64] = [];
-        core::extract_etld_plus_one("alice.github.io", etld_alice);
+        url::extract_etld_plus_one("alice.github.io", etld_alice);
         sub.assert_bytes_eq(etld_alice[..], "alice.github.io", "alice.github.io is isolated tenant");
 
         // Bob's tenant: bob.github.io must have eTLD+1 bob.github.io
         var etld_bob: u8[..64] = [];
-        core::extract_etld_plus_one("bob.github.io", etld_bob);
+        url::extract_etld_plus_one("bob.github.io", etld_bob);
         sub.assert_bytes_eq(etld_bob[..], "bob.github.io", "bob.github.io is isolated tenant");
 
         // Deep subdomains inside tenant: project.alice.github.io -> eTLD+1 is alice.github.io
         var etld_proj: u8[..64] = [];
-        core::extract_etld_plus_one("project.alice.github.io", etld_proj);
+        url::extract_etld_plus_one("project.alice.github.io", etld_proj);
         sub.assert_bytes_eq(etld_proj[..], "alice.github.io", "subdomain bound to tenant eTLD+1");
     };
 }
@@ -563,11 +565,11 @@ fn test_network_pipeline_edge_invariants(t: lit::T&) {
 
     t.run("SSRF Case-Insensitive .LOCALHOST with Long Host") { sub =>
         let long_localhost = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.LOCALHOST";
-        sub.assert_true(security::is_localhost_name(long_localhost), "uppercase .LOCALHOST recognized as localhost");
-        sub.assert_true(security::is_private_or_reserved_ip(long_localhost), "long .LOCALHOST blocked by SSRF filter");
+        sub.assert_true(url::is_localhost_name(long_localhost), "uppercase .LOCALHOST recognized as localhost");
+        sub.assert_true(url::is_private_or_reserved_ip(long_localhost), "long .LOCALHOST blocked by SSRF filter");
 
         // RFC 6890 / RFC 3849 documentation prefix
-        sub.assert_true(security::is_private_or_reserved_ip("2001:db8::1"), "2001:db8::/32 documentation blocked");
+        sub.assert_true(url::is_private_or_reserved_ip("2001:db8::1"), "2001:db8::/32 documentation blocked");
     };
 
     t.run("Header Override: Request Headers Replace Session Default Headers") { sub =>
@@ -586,7 +588,7 @@ fn test_network_pipeline_edge_invariants(t: lit::T&) {
         var final_accept: u8[..64] = [];
         for idx in 0..resp.sent_headers.entries.len {
             let entry = resp.sent_headers.entries[idx];
-            if core::eq_ascii_fold(http::entry_name(resp.sent_headers, entry), "Accept") {
+            if goose_core::eq_ascii_fold(http::entry_name(resp.sent_headers, entry), "Accept") {
                 accept_count += 1;
                 final_accept.clear();
                 final_accept.append(http::entry_value(resp.sent_headers, entry));
@@ -1166,18 +1168,18 @@ fn test_vector_b_enhancements(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_client_round3_repro_vectors(t: lit::T&) {
     t.run("SSRF IPv6 NAT64 (64:ff9b:1::/48) and ORCHIDv2 (2001:20::/28) sweeps") { sub =>
-        sub.assert_true(security::is_private_or_reserved_ip("64:ff9b:1::"), "NAT64 local prefix base");
-        sub.assert_true(security::is_private_or_reserved_ip("64:ff9b:1::1"), "NAT64 local prefix with host");
-        sub.assert_true(security::is_private_or_reserved_ip("64:ff9b:1:abcd::1"), "NAT64 local prefix with word 4");
-        sub.assert_true(security::is_private_or_reserved_ip("64:ff9b:1::8.8.8.8"), "NAT64 local prefix is blocked even with public IPv4 suffix");
-        sub.assert_false(security::is_private_or_reserved_ip("64:ff9b::8.8.8.8"), "well-known NAT64 64:ff9b::/96 with public IPv4 is routable");
+        sub.assert_true(url::is_private_or_reserved_ip("64:ff9b:1::"), "NAT64 local prefix base");
+        sub.assert_true(url::is_private_or_reserved_ip("64:ff9b:1::1"), "NAT64 local prefix with host");
+        sub.assert_true(url::is_private_or_reserved_ip("64:ff9b:1:abcd::1"), "NAT64 local prefix with word 4");
+        sub.assert_true(url::is_private_or_reserved_ip("64:ff9b:1::8.8.8.8"), "NAT64 local prefix is blocked even with public IPv4 suffix");
+        sub.assert_false(url::is_private_or_reserved_ip("64:ff9b::8.8.8.8"), "well-known NAT64 64:ff9b::/96 with public IPv4 is routable");
 
-        sub.assert_true(security::is_private_or_reserved_ip("2001:20::1"), "ORCHIDv2 word 0x0020");
-        sub.assert_true(security::is_private_or_reserved_ip("2001:2f::1"), "ORCHIDv2 word 0x002F");
-        sub.assert_false(security::is_private_or_reserved_ip("2001:30::1"), "2001:30:: is outside ORCHIDv2 /28");
+        sub.assert_true(url::is_private_or_reserved_ip("2001:20::1"), "ORCHIDv2 word 0x0020");
+        sub.assert_true(url::is_private_or_reserved_ip("2001:2f::1"), "ORCHIDv2 word 0x002F");
+        sub.assert_false(url::is_private_or_reserved_ip("2001:30::1"), "2001:30:: is outside ORCHIDv2 /28");
 
-        sub.assert_false(security::is_private_or_reserved_ip("2002:808::"), "6to4 8.8.0.0 is public not private");
-        sub.assert_true(security::is_private_or_reserved_ip("2002:a00::"), "6to4 10.0.0.0/8 is private");
+        sub.assert_false(url::is_private_or_reserved_ip("2002:808::"), "6to4 8.8.0.0 is public not private");
+        sub.assert_true(url::is_private_or_reserved_ip("2002:a00::"), "6to4 10.0.0.0/8 is private");
     };
 
     t.run("RFC 8470 Section 5.2: 425 Too Early retry idempotency and rewind guards") { sub =>
@@ -1265,22 +1267,22 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
         client::apply_app_interceptors_request(pipeline, req, 1000);
         let tp = http::header(req, "traceparent");
         sub.assert_true(tp.len > 0, "traceparent header injected");
-        sub.assert_false(core::ends_with(tp, "-0000000000000000-00"), "traceparent must never have all-zero parent id");
+        sub.assert_false(goose_core::ends_with(tp, "-0000000000000000-00"), "traceparent must never have all-zero parent id");
     };
 
     t.run("HTTP/1.1 Smuggling: Content-Length omitted on chunked Transfer-Encoding") { sub =>
         var req = http::new_post("http://example.invalid");
         req.body.append("chunked-payload");
         http::set_header(req, "Transfer-Encoding", "chunked");
-        let u = core::new_url("http://example.invalid");
+        let u, _ = url::parse("http://example.invalid");
         var hdr_out: u8[..4096] = [];
         wing::serialize_h1_request(req, u, hdr_out);
         sub.assert_false(
-            core::contains(hdr_out[..], "Content-Length:"),
+            goose_core::contains(hdr_out[..], "Content-Length:"),
             "Content-Length must be omitted when Transfer-Encoding: chunked is present",
         );
         sub.assert_true(
-            core::contains(hdr_out[..], "Transfer-Encoding: chunked"),
+            goose_core::contains(hdr_out[..], "Transfer-Encoding: chunked"),
             "Transfer-Encoding: chunked header is serialized",
         );
     };
@@ -1312,7 +1314,7 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
         qi.value.append("v");
         qitems.push(qi);
         client_internal::append_query_params_preserving_fragment(url_buf, qitems[..]);
-        sub.assert_true(core::contains(url_buf[..], "?k=v#"), "query param inserted before fragment");
+        sub.assert_true(goose_core::contains(url_buf[..], "?k=v#"), "query param inserted before fragment");
         sub.assert_gt(url_buf.len, 600, "fragment longer than 512B was preserved completely");
     };
 
@@ -1336,7 +1338,7 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
         var ctx = client_internal::RequestExecutionContext { .. };
         ctx.top_frame_origin.scheme.append("https");
         ctx.top_frame_origin.host.append("publisher.example.com");
-        let u = core::new_url("https://ad.tracker.com/track");
+        let u, _ = url::parse("https://ad.tracker.com/track");
         var part_key: u8[..256] = [];
         client_internal::compute_hop_partition_key(ctx, u, part_key);
         sub.assert_bytes_eq(part_key[..], "https://example.com", "top frame site eTLD+1 used as CHIPS partition key");
@@ -1354,7 +1356,7 @@ fn test_redirect_stale_host_header_leakage(t: lit::T&) {
         http::append_header(headers, "Host", "internal-vault.corp.local");
         http::append_header(headers, "X-Custom", "keep");
 
-        let origin_target = core::new_url("https://evil-phishing.com/harvest");
+        let origin_target, _ = url::parse("https://evil-phishing.com/harvest");
 
         var rinfo = client::RedirectInfo {
             status_code:         302,
@@ -1651,7 +1653,7 @@ fn test_chromium_multi_component_pipeline_integration(t: lit::T&) {
         );
 
         // Subresource request (is_main_frame=false) with same-site SiteForCookies and cross-site initiator
-        let echo_url = core::new_url("https://api.example.com/echo");
+        let echo_url, _ = url::parse("https://api.example.com/echo");
         var sub_req = http::new_request("GET", "https://api.example.com/echo");
         sub_req.is_main_frame = false;
         sub_req.site_for_cookies = cookie::site_for_cookies_from_url("https://api.example.com/");
@@ -1710,7 +1712,7 @@ fn test_chromium_multi_component_pipeline_integration(t: lit::T&) {
         sub.assert_true(http::ok(err_tok), "401 PrivateToken challenge retry succeeded");
         let sent_auth = http::sent_header(res_tok, "Authorization");
         sub.assert_true(
-            core::starts_with_fold(sent_auth, "PrivateToken token="),
+            goose_core::starts_with_fold(sent_auth, "PrivateToken token="),
             "Retry hop attached Authorization: PrivateToken header",
         );
         sub.assert_true(
@@ -1849,8 +1851,8 @@ fn test_goose2rfc_client_audit_regressions(t: lit::T&) {
             cors_mode:     true,
             ..
         };
-        ctx.initiator.kind = core::OriginKind.Opaque;
-        let target_url = core::new_url("https://api.example.com/data");
+        ctx.initiator.kind = url::OriginKind.Opaque;
+        let target_url, _ = url::parse("https://api.example.com/data");
         var resp_no_cors = http::Response { status_code: 200, .. };
         var empty_cors_arena = http::OverflowArena { .. };
         let cors_err1 = client_internal::validate_cors_and_corp_response(ctx, target_url, resp_no_cors, empty_cors_arena);
@@ -1870,7 +1872,7 @@ fn test_goose2rfc_client_audit_regressions(t: lit::T&) {
         var raw_h1: u8[..4096] = [];
         let _ = wing::serialize_h1_request(post_req, target_url, raw_h1);
         sub.assert_true(
-            core::contains(raw_h1[..], "Content-Length: 0\r\n"),
+            goose_core::contains(raw_h1[..], "Content-Length: 0\r\n"),
             "Empty POST emits Content-Length: 0 in HTTP/1.1",
         );
 
@@ -1903,7 +1905,7 @@ fn check_wave7_invalid_tls_and_sig(t: lit::T&) {
     var bad_sig_cli = client::new_client(client::Config { sig_key_id: "k", sig_public_key: "short", .. });
     t.assert_true(bad_sig_cli.has_invalid_sig_config, "Malformed sig_public_key flags has_invalid_sig_config");
     let req_s = http::new_get("https://api.example.com/v1");
-    let u_s = core::new_url("https://api.example.com/v1");
+    let u_s, _ = url::parse("https://api.example.com/v1");
     let resp_s = http::Response { status_code: 200, .. };
     t.assert_false(
         client_internal::verify_response_signature(bad_sig_cli, req_s, u_s, "GET", req_s.headers, resp_s),
@@ -1966,7 +1968,7 @@ fn test_wave7_client_audit_regressions(t: lit::T&) {
         sub.assert_eq(cli.creds.cnonce.len, 0, "Credentials.cnonce defaults empty (no static cnonce, EDGE-05)");
 
         let _ = client::set_credentials(cli, "alice", "secret");
-        let u = core::new_url("https://api.example.com/protected");
+        let u, _ = url::parse("https://api.example.com/protected");
         var ctx = client_internal::RequestExecutionContext { .. };
         let _ = ctx.current_method.try_set("GET");
 
@@ -2154,7 +2156,7 @@ fn test_client_overflow_arena_headers(t: lit::T&) {
         let ok_dec, limit_hit = http::decode_body_with_dictionary_checked_spill(resp, arena, dict_cache, 0, 16777216);
         sub.assert_true(ok_dec && !limit_hit, "spilled Content-Encoding: br CSS decodes cleanly");
         sub.assert_eq(resp.body.len, 1032, "decompressed CSS body is 1032 bytes");
-        sub.assert_true(core::starts_with(resp.body[..], "body{margin:0;"), "decoded CSS begins with expected rule");
+        sub.assert_true(goose_core::starts_with(resp.body[..], "body{margin:0;"), "decoded CSS begins with expected rule");
         sub.assert_eq(
             http::header_spill(resp, arena, "Content-Encoding").len,
             0,
@@ -2223,13 +2225,13 @@ fn test_alerts_31_corp_and_cors_spill(t: lit::T&) {
         sub.assert_eq(http::header(resp, "Cross-Origin-Resource-Policy").len, 0, "CORP spilled into OverflowArena");
         sub.assert_bytes_eq(http::header_spill(resp, arena, "Cross-Origin-Resource-Policy"), "same-origin", "CORP in arena");
 
-        let app_url = core::new_url("https://app.example.com/page");
+        let app_url, _ = url::parse("https://app.example.com/page");
         var ctx = client_internal::RequestExecutionContext {
-            initiator:     core::origin_from_url(app_url),
+            initiator:     url::origin(app_url),
             has_initiator: true,
             ..
         };
-        let target_url = core::new_url("https://cdn.other.test/asset.js");
+        let target_url, _ = url::parse("https://cdn.other.test/asset.js");
         let err = client_internal::validate_cors_and_corp_response(ctx, target_url, resp, arena);
         sub.assert_false(http::ok(err), "Alert #31: spilled CORP same-origin rejects cross-origin subresource");
         sub.assert_eq(err.code, rfc::STATUS_FORBIDDEN, "spilled CORP returns 403");
@@ -2244,13 +2246,13 @@ fn test_alerts_31_corp_and_cors_spill(t: lit::T&) {
         var resp = http::Response { .. };
         var arena = http::OverflowArena { .. };
         sub.assert_true(wing::parse_response_headers_spill(raw[..], resp, arena), "parse dup CORP spill");
-        let app_url = core::new_url("https://app.example.com/page");
+        let app_url, _ = url::parse("https://app.example.com/page");
         var ctx = client_internal::RequestExecutionContext {
-            initiator:     core::origin_from_url(app_url),
+            initiator:     url::origin(app_url),
             has_initiator: true,
             ..
         };
-        let target_url = core::new_url("https://cdn.other.test/asset.js");
+        let target_url, _ = url::parse("https://cdn.other.test/asset.js");
         let corp_err = client_internal::validate_cors_and_corp_response(ctx, target_url, resp, arena);
         sub.assert_false(http::ok(corp_err), "duplicate CORP across stack and arena fails closed");
 
@@ -2292,7 +2294,7 @@ fn test_alerts_32_digest_spill(t: lit::T&) {
         sess.auto_decompress = false;
         sess.verify_content_digest = true;
         let req = http::new_get("https://api.example.com/item");
-        let url = core::new_url("https://api.example.com/item");
+        let url, _ = url::parse("https://api.example.com/item");
         let ctx = client_internal::RequestExecutionContext { .. };
         var out_err = http::Error { .. };
         let v_raw_bad = client_internal::run_client_decompress_and_limit_stage(
@@ -2359,7 +2361,7 @@ fn test_alerts_33_redirect_and_siblings_spill(t: lit::T&) {
         sub.assert_true(wing::parse_response_headers_spill(raw_dup[..], resp_dup, arena_dup), "parse dup Location spill");
 
         var sess = client::new_session();
-        let start_url = core::new_url("https://a.example.com/start");
+        let start_url, _ = url::parse("https://a.example.com/start");
         var ctx = client_internal::RequestExecutionContext {
             current_referrer_policy: client::ReferrerPolicy.UnsafeUrl,
             ..
@@ -2415,7 +2417,7 @@ fn test_alerts_33_redirect_and_siblings_spill(t: lit::T&) {
 
         var sess = client::new_client();
         sub.assert_true(sess.set_credentials("alice", "secret"), "set basic/digest credentials");
-        let auth_url = core::new_url("https://auth.example.com/private");
+        let auth_url, _ = url::parse("https://auth.example.com/private");
         var ctx = client_internal::RequestExecutionContext { .. };
         let _ = ctx.current_method.try_set("GET");
         let _ = ctx.url_chain.try_push(auth_url);
@@ -2489,8 +2491,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
 
         // Cross-origin request hits cache via execute_pipeline_with_stage and must be blocked by CORP
         var req_xorig = http::new_get("https://api.example.com/private");
-        let xorig_url = core::new_url("https://evil.example.net/page");
-        req_xorig.initiator = core::origin_from_url(xorig_url);
+        let xorig_url, _ = url::parse("https://evil.example.net/page");
+        req_xorig.initiator = url::origin(xorig_url);
         req_xorig.has_initiator = true;
         var noop = wire::NoOpStage {};
         let hit_resp, hit_err = client::execute_pipeline_with_stage(sess, req_xorig, noop);
@@ -2507,8 +2509,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
         sub.assert_true(http::ok(warm_err2), "warm cors-data succeeds");
 
         var req_cors = http::new_get("https://api.example.com/cors-data");
-        let app_u = core::new_url("https://app.other.test/ui");
-        req_cors.initiator = core::origin_from_url(app_u);
+        let app_u, _ = url::parse("https://app.other.test/ui");
+        req_cors.initiator = url::origin(app_u);
         req_cors.has_initiator = true;
         req_cors.cors_mode = true;
         let cors_resp, cors_err = client::execute_request(sess, req_cors);
@@ -2526,8 +2528,8 @@ fn test_security_alerts_340_341_cache_cors_corp(t: lit::T&) {
         sub.assert_true(http::ok(warm_err3), "warm public-cors succeeds");
 
         var req_pub = http::new_get("https://api.example.com/public-cors");
-        let app_pub_u = core::new_url("https://app.other.test/ui");
-        req_pub.initiator = core::origin_from_url(app_pub_u);
+        let app_pub_u, _ = url::parse("https://app.other.test/ui");
+        req_pub.initiator = url::origin(app_pub_u);
         req_pub.has_initiator = true;
         req_pub.cors_mode = true;
         let pub_resp, pub_err = client::execute_request(sess, req_pub);

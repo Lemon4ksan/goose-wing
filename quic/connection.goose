@@ -18,6 +18,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import core;
 import .packet;
 import .AckFrame;
@@ -242,7 +243,7 @@ fn record_sent(
     ack_eliciting: bool,
     now_us:        u64,
 ) {
-    conn.bytes_sent = core::add_sat_u64(conn.bytes_sent, size_bytes);
+    conn.bytes_sent = goose_core::add_sat_u64(conn.bytes_sent, size_bytes);
     conn.packets_tx = conn.packets_tx + 1;
 
     let meta = SentPacketMeta {
@@ -256,14 +257,14 @@ fn record_sent(
     match space_id {
         Initial => {
             quic_internal::record_space_sent_packet(conn.initial_space, meta);
-            conn.tx_initial_space.aead_encrypted_packets = core::add_sat_u64(
+            conn.tx_initial_space.aead_encrypted_packets = goose_core::add_sat_u64(
                 conn.tx_initial_space.aead_encrypted_packets,
                 1,
             );
         },
         Handshake => {
             quic_internal::record_space_sent_packet(conn.handshake_space, meta);
-            conn.tx_handshake_space.aead_encrypted_packets = core::add_sat_u64(
+            conn.tx_handshake_space.aead_encrypted_packets = goose_core::add_sat_u64(
                 conn.tx_handshake_space.aead_encrypted_packets,
                 1,
             );
@@ -274,7 +275,7 @@ fn record_sent(
                 conn.tx_app_space.phase_lowest_pn = pn;
                 conn.tx_app_space.has_phase_lowest_pn = true;
             }
-            conn.tx_app_space.aead_encrypted_packets = core::add_sat_u64(
+            conn.tx_app_space.aead_encrypted_packets = goose_core::add_sat_u64(
                 conn.tx_app_space.aead_encrypted_packets,
                 1,
             );
@@ -598,7 +599,7 @@ fn verify_retry_integrity_tag(
 fn set_congestion_control(conn: QuicConnection&, algo: QuicCcAlgorithm) {
     conn.cc_algo = algo;
     if algo == QuicCcAlgorithm.Cubic {
-        conn.bbr.cwnd_bytes = core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE);
+        conn.bbr.cwnd_bytes = goose_core::mul_sat_u64(conn.cubic.cwnd_segments, rfc::PMTU_BASE);
     } else {
         update_pacing_and_cwnd(conn.bbr, 0);
     }
@@ -723,7 +724,7 @@ fn seal_packet_tracked<B>(
     path_id:   u64 = 0,
 ) -> bool {
     guard seal_packet(space, hdr, pn_len, plaintext, out, path_id) else { return false; }
-    space.aead_encrypted_packets = core::add_sat_u64(space.aead_encrypted_packets, 1);
+    space.aead_encrypted_packets = goose_core::add_sat_u64(space.aead_encrypted_packets, 1);
     return true;
 }
 
@@ -797,7 +798,7 @@ fn process_datagram(
     }
 
     if any_handled && handled_bytes > 0 {
-        conn.bytes_received = core::add_sat_u64(conn.bytes_received, handled_bytes);
+        conn.bytes_received = goose_core::add_sat_u64(conn.bytes_received, handled_bytes);
     }
 
     return ProcessResult { handled: any_handled, needs_ack: final_needs_ack };

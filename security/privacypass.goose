@@ -19,6 +19,7 @@ namespace wing_security;
 import std;
 import core;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.rsa;
 import rfc.http;
 import .crypto_internal;
@@ -79,11 +80,11 @@ struct BlindRsaBlindState {
 // Marshals TokenChallenge into RFC 9577 §2.1.1 wire presentation format:
 // token_type(2) + issuer_len(2) + issuer + ctx_len(1) + ctx + origin_len(2) + origin.
 fn marshal_token_challenge<B>(challenge: const TokenChallenge&, out: B&) -> bool {
-    let needed = core::add_sat_i64(
+    let needed = goose_core::add_sat_i64(
         7,
-        core::add_sat_i64(
+        goose_core::add_sat_i64(
             challenge.issuer_name.len,
-            core::add_sat_i64(challenge.redemption_context.len, challenge.origin_info.len),
+            goose_core::add_sat_i64(challenge.redemption_context.len, challenge.origin_info.len),
         ),
     );
     guard security_internal::can_fit(out, needed) else {
@@ -150,9 +151,9 @@ fn compute_challenge_digest(challenge: const TokenChallenge&) -> u8[32] {
 // Marshals Token into RFC 9577 §2.2.1 wire format:
 // token_type(2) + nonce(32) + challenge_digest(32) + key_id(Nid) + authenticator(Nk).
 fn marshal_token<B>(token: const Token&, out: B&) -> bool {
-    let needed = core::add_sat_i64(
+    let needed = goose_core::add_sat_i64(
         66,
-        core::add_sat_i64(token.token_key_id.len, token.authenticator.len),
+        goose_core::add_sat_i64(token.token_key_id.len, token.authenticator.len),
     );
     guard security_internal::can_fit(out, needed) else {
         out.clear();
@@ -233,7 +234,7 @@ fn parse_private_token_challenge<B>(header_val: const u8[:], out: B&) -> TokenCh
         guard idx >= 0 && idx <= clean.len else { return TokenChallenge { .. }, 0, false; }
 
         if scheme.eq_ascii_fold(rfc::SCHEME_PRIVATE_TOKEN) {
-            guard idx < clean.len && core::is_lws(clean[idx]) else { return TokenChallenge { .. }, 0, false; }
+            guard idx < clean.len && goose_core::is_lws(clean[idx]) else { return TokenChallenge { .. }, 0, false; }
             idx++;
             var challenge_b64:  u8[..1024] = [];
             var temp_token_key: u8[..1024] = [];
@@ -258,7 +259,7 @@ fn parse_private_token_challenge<B>(header_val: const u8[:], out: B&) -> TokenCh
                 return TokenChallenge { .. }, 0, false;
             }
         } else {
-            guard idx < clean.len && core::is_lws(clean[idx]) else { return TokenChallenge { .. }, 0, false; }
+            guard idx < clean.len && goose_core::is_lws(clean[idx]) else { return TokenChallenge { .. }, 0, false; }
             idx++;
             guard security_internal::skip_other_auth_challenge_params(clean, idx) else {
                 return TokenChallenge { .. }, 0, false;
@@ -277,12 +278,12 @@ fn parse_private_token_challenge<B>(header_val: const u8[:], out: B&) -> TokenCh
 // Encodes binary bytes as RFC 4648 Section 5 base64url with mandatory '=' padding.
 fn encode_padded_base64url<B>(data: const u8[:], out: B&) -> bool {
     let start_len = out.len;
-    let b64_len = core::mul_sat_i64(div_euclid(core::add_sat_i64(data.len, 2), 3), 4);
-    guard security_internal::can_fit(out, core::add_sat_i64(start_len, b64_len)) else {
+    let b64_len = goose_core::mul_sat_i64(div_euclid(goose_core::add_sat_i64(data.len, 2), 3), 4);
+    guard security_internal::can_fit(out, goose_core::add_sat_i64(start_len, b64_len)) else {
         return false;
     }
     core::base64url_encode(data, out);
-    let rem = core::sub_sat_i64(out.len, start_len) & 3;
+    let rem = goose_core::sub_sat_i64(out.len, start_len) & 3;
     if rem == 2 {
         return out.try_append("==");
     }
@@ -345,7 +346,7 @@ fn put_private_token(
     guard entry.raw_token.try_set(raw_token) else { return false; }
     entry.challenge_digest = digest;
     entry.token = token;
-    entry.expires_at_sec = if ttl_sec > 0 { core::add_sat_i64(now_sec, ttl_sec) } else { 0 };
+    entry.expires_at_sec = if ttl_sec > 0 { goose_core::add_sat_i64(now_sec, ttl_sec) } else { 0 };
     entry.used = false;
     return true;
 }

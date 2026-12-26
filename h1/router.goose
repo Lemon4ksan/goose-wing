@@ -20,9 +20,7 @@
 namespace wing_h1;
 
 import std;
-import core.bytes.case;
-import core.bytes.split;
-import core.math.arithmetic;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import .wire;
 
 namespace core = wing_core;
@@ -69,7 +67,7 @@ inline fn push_route_param(params: RouteParams&, name: const u8[:], val_start: i
     guard buf_set(sp.name, name) else { return false; }
     sp.val_start = val_start as u16;
     sp.val_end = val_end as u16;
-    params.len = core::add_sat_i64(idx, 1);
+    params.len = goose_core::add_sat_i64(idx, 1);
     return true;
 }
 
@@ -99,13 +97,13 @@ enum RouteMatch {
 
 // Applies one normalized path segment (skip `.`, pop on `..`, or append `/seg`) into `out`.
 inline fn apply_canonical_segment<B>(seg: const u8[:], out: B&) -> bool {
-    if seg == "." || core::eq_ascii_fold(seg, "%2e") {
+    if seg == "." || goose_core::eq_ascii_fold(seg, "%2e") {
         return true;
     }
     if seg == ".." ||
-       core::eq_ascii_fold(seg, "%2e%2e") ||
-       core::eq_ascii_fold(seg, ".%2e") ||
-       core::eq_ascii_fold(seg, "%2e.") {
+       goose_core::eq_ascii_fold(seg, "%2e%2e") ||
+       goose_core::eq_ascii_fold(seg, ".%2e") ||
+       goose_core::eq_ascii_fold(seg, "%2e.") {
         pop_last_path_segment(out);
         return true;
     }
@@ -128,8 +126,8 @@ fn canonicalize_path<B>(raw_path: const u8[:], out: B&) -> bool {
         return true;
     }
 
-    let no_frag, _, _ = core::split_once_byte(raw_path, '#');
-    let path_only, _, _ = core::split_once_byte(no_frag, '?');
+    let no_frag, _, _ = goose_core::split_once_byte(raw_path, '#');
+    let path_only, _, _ = goose_core::split_once_byte(no_frag, '?');
     var idx: i64 = 0;
     for _ in path_only.len {
         guard idx >= 0 && idx < path_only.len else { break; }
@@ -181,7 +179,7 @@ fn classify_route_priority(pattern: const u8[:]) -> u8 {
     var prio: u8 = ROUTE_PRIO_STATIC;
     var rem = if pattern.len > 0 && pattern[0] == '/' { pattern[1..] } else { pattern };
     while rem.len > 0 {
-        let seg, tail, has_slash = core::split_once_byte(rem, '/');
+        let seg, tail, has_slash = goose_core::split_once_byte(rem, '/');
         let _, is_param, is_wild = inspect_pattern_segment(seg);
         if is_wild { return ROUTE_PRIO_WILDCARD; }
         if is_param { prio = ROUTE_PRIO_PARAM; }
@@ -229,7 +227,7 @@ fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
     }
     let start = cur;
     guard start >= 0 && start <= s.len else { return s.len, s.len; }
-    let rel = core::index_of_byte(s[start..], '/');
+    let rel = goose_core::index_of_byte(s[start..], '/');
     if rel >= 0 {
         let slash_i = start + rel;
         guard slash_i >= start && slash_i <= s.len else { return start, s.len; }
@@ -242,7 +240,7 @@ fn next_path_segment_bounds(s: const u8[:], pos: i64&) -> i64, i64 {
 
 inline fn match_wildcard_tail(path: const u8[:], r_cur: i64, pname: const u8[:], params: RouteParams&) -> bool {
     let tail_start = if r_cur >= 0 && r_cur < path.len && path[r_cur] == '/' {
-        core::add_sat_i64(r_cur, 1)
+        goose_core::add_sat_i64(r_cur, 1)
     } else {
         r_cur
     };

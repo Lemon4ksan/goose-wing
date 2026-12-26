@@ -16,6 +16,7 @@
 namespace wing_tls;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import crypto.bignum.ed25519;
 import core;
 import rfc;
@@ -442,7 +443,7 @@ fn parse_rpk_spki(spki_der: const u8[:], out_scheme: u16&, out_pub: u8[..512]&) 
     let spki_end = spki_der.len;
     var spki_alg = core::cursor_from(spki_der[..0]);
     guard get_asn1_element(spki, rfc::ASN1_TAG_SEQUENCE, spki_alg) else { return false; }
-    let spki_alg_end = core::sub_sat_i64(spki_end, spki.cursor_len());
+    let spki_alg_end = goose_core::sub_sat_i64(spki_end, spki.cursor_len());
     var spki_oid = core::cursor_from(spki_der[..0]);
     guard get_asn1_element(spki_alg, rfc::ASN1_TAG_OID, spki_oid) && spki_oid.buf.len > 0 else { return false; }
     var alg_span = Span16 { .. };
@@ -1147,7 +1148,7 @@ fn emit_srv_nst_message(slot: QuicTlsServerSlot&) {
     var nonce:     u8[8] = [0; 8];
     var age_bytes: u8[4] = [0; 4];
     guard core::csprng_fill(nonce[..]) && core::csprng_fill(age_bytes[..]) else { return; }
-    let age_add = core::read_be_u32(age_bytes[..], 0);
+    let age_add = goose_core::read_be_u32(age_bytes[..], 0);
     var psk: u8[48] = [0; 48];
     defer core::secure_zeroize_48(psk);
     guard tls_internal::ks_derive_resumption_psk(slot.ks, nonce[..], psk[..hlen]) else { return; }
@@ -1228,7 +1229,7 @@ fn process_srv_hs_crypto(slot: QuicTlsServerSlot&, data: const u8[:]) -> QuicTls
         }
         let st = step_srv_client_hs_msg(slot, msg_type, slot.rx_hs_buf[..total_len]);
         guard st != QuicTlsStatus.AlertError else { return QuicTlsStatus.AlertError; }
-        core::compact_wire_buffer(slot.rx_hs_buf, total_len);
+        goose_core::compact_wire_buffer(slot.rx_hs_buf, total_len);
         if st == QuicTlsStatus.Established {
             guard slot.rx_hs_buf.len == 0 else { return quic_srv_fail(slot, Alert.UnexpectedMessage); }
             return QuicTlsStatus.Established;
@@ -1779,8 +1780,8 @@ fn encode_quic_ch_trailing_exts(slot: const QuicTlsClientSlot&, cookie: const u8
     let sni = slot.client_cfg.server_name[..];
     if slot.client_cfg.sni_mode == TlsSniMode.SendIfValid && tls_internal::validate_sni_host_bytes(sni) {
         ext.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
-        let list_len = core::add_sat_i64(sni.len, 3) as u16;
-        ext.append_u16_be(core::add_sat_u64(list_len, 2) as u16);
+        let list_len = goose_core::add_sat_i64(sni.len, 3) as u16;
+        ext.append_u16_be(goose_core::add_sat_u64(list_len, 2) as u16);
         ext.append_u16_be(list_len);
         guard ext.try_push(0) else { return false; }
         ext.append_u16_be(sni.len as u16);
@@ -2507,7 +2508,7 @@ fn process_cli_hs_crypto(slot: QuicTlsClientSlot&, data: const u8[:]) -> QuicTls
             step_cli_cv_or_fin(slot, msg_type, slot.rx_hs_buf[..total_len])
         };
         guard st != QuicTlsStatus.AlertError else { return QuicTlsStatus.AlertError; }
-        core::compact_wire_buffer(slot.rx_hs_buf, total_len);
+        goose_core::compact_wire_buffer(slot.rx_hs_buf, total_len);
         if st == QuicTlsStatus.Established {
             guard slot.rx_hs_buf.len == 0 else {
                 return quic_cli_fail(slot, Alert.UnexpectedMessage);
@@ -2781,7 +2782,7 @@ inline fn validate_quic_nst_extension(etype: u16, edata: const u8[:], lifetime: 
     guard !rfc::is_forbidden_nst_extension(etype) else { return false; }
     if etype == rfc::TLS_EXT_EARLY_DATA {
         // RFC 9001 Section 4.6.1: early_data requires max_early_data_size == 0xFFFFFFFF and lifetime > 0.
-        return edata.len == 4 && core::read_be_u32(edata, 0) == 0xFFFFFFFF && lifetime > 0;
+        return edata.len == 4 && goose_core::read_be_u32(edata, 0) == 0xFFFFFFFF && lifetime > 0;
     }
     if etype == rfc::TLS_EXT_TLS_FLAGS {
         var ed_c = core::cursor_from(edata);
@@ -2867,7 +2868,7 @@ fn process_cli_established_app_crypto(
         }
         quic_store_client_nst_ticket(slot, total_len);
         slot.nst_count += 1;
-        core::compact_wire_buffer(slot.rx_app_buf, total_len);
+        goose_core::compact_wire_buffer(slot.rx_app_buf, total_len);
     }
     return QuicTlsStatus.Established;
 }

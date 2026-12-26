@@ -16,6 +16,7 @@
 namespace wing_realtime;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import os;
 import core;
 import rfc.ws;
@@ -108,7 +109,7 @@ fn read_http1_head(
         let n = t.recv_slice(buf[..], timeout_ms);
         guard n > 0 && n <= buf.len else { return false; }
         raw.append(buf[..n]);
-        let end_idx = core::fast_find_crlfcrlf(raw[..]);
+        let end_idx = goose_core::fast_find_crlfcrlf(raw[..]);
         if end_idx >= 0 && end_idx <= raw.len - 4 {
             guard out_head.try_set(raw[..end_idx]) else { return false; }
             let trail_off = end_idx + 4;
@@ -153,7 +154,7 @@ fn parse_http1_status_code(head: const u8[:], allow_http10: bool = false) -> i32
 fn find_http1_header_counted(head: const u8[:], name: const u8[:]) -> const u8[:], i64 {
     let head_len = head.len;
     var pos: i64 = 0;
-    let first_nl = core::find_crlf(head);
+    let first_nl = goose_core::find_crlf(head);
     if first_nl >= 0 && first_nl <= head_len - 2 {
         pos = first_nl + 2;
     }
@@ -162,7 +163,7 @@ fn find_http1_header_counted(head: const u8[:], name: const u8[:]) -> const u8[:
     var count: i64 = 0;
     while pos < head_len {
         guard pos >= 0 && pos < head.len else { break; }
-        let rel = core::find_crlf(head[pos..]);
+        let rel = goose_core::find_crlf(head[pos..]);
         let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
         guard pos <= end && end <= head.len else { break; }
         let line = head[pos..end];
@@ -178,9 +179,9 @@ fn find_http1_header_counted(head: const u8[:], name: const u8[:]) -> const u8[:
 }
 
 fn header_value_contains_token(val: const u8[:], token: const u8[:]) -> bool {
-    var tok = core::make_byte_tokenizer(val, ',');
+    var tok = goose_core::make_byte_tokenizer(val, ',');
     loop {
-        let part, has_part = core::token_next(tok);
+        let part, has_part = goose_core::token_next(tok);
         if !has_part { return false; }
         if part.trim_lws().eq_ascii_fold(token) { return true; }
     }
@@ -194,14 +195,14 @@ fn header_value_contains_token(val: const u8[:], token: const u8[:]) -> bool {
 fn http1_head_has_token(head: const u8[:], name: const u8[:], token: const u8[:]) -> bool {
     let head_len = head.len;
     var pos: i64 = 0;
-    let first_nl = core::find_crlf(head);
+    let first_nl = goose_core::find_crlf(head);
     if first_nl >= 0 && first_nl <= head_len - 2 {
         pos = first_nl + 2;
     }
 
     while pos < head_len {
         guard pos >= 0 && pos < head.len else { break; }
-        let rel = core::find_crlf(head[pos..]);
+        let rel = goose_core::find_crlf(head[pos..]);
         let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
         guard pos <= end && end <= head.len else { break; }
         let k, v, ok_col = head[pos..end].split_once_byte(':');
@@ -319,13 +320,13 @@ fn validate_ws_upgrade_headers(req_head: const u8[:], allowed_origin: const u8[:
 fn http1_head_has_subprotocol(head: const u8[:], subprotocol: const u8[:]) -> bool {
     let head_len = head.len;
     var pos: i64 = 0;
-    let first_nl = core::find_crlf(head);
+    let first_nl = goose_core::find_crlf(head);
     if first_nl >= 0 && first_nl <= head_len - 2 {
         pos = first_nl + 2;
     }
     while pos < head_len {
         guard pos >= 0 && pos < head.len else { break; }
-        let rel = core::find_crlf(head[pos..]);
+        let rel = goose_core::find_crlf(head[pos..]);
         let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
         guard pos <= end && end <= head.len else { break; }
         let k, v, ok_col = head[pos..end].split_once_byte(':');
@@ -346,13 +347,13 @@ fn http1_head_negotiate_pmd(
 ) -> PerMessageDeflateConfig, bool {
     let head_len = head.len;
     var pos: i64 = 0;
-    let first_nl = core::find_crlf(head);
+    let first_nl = goose_core::find_crlf(head);
     if first_nl >= 0 && first_nl <= head_len - 2 {
         pos = first_nl + 2;
     }
     while pos < head_len {
         guard pos >= 0 && pos < head.len else { break; }
-        let rel = core::find_crlf(head[pos..]);
+        let rel = goose_core::find_crlf(head[pos..]);
         let end = if rel >= 0 && rel <= head_len - pos { pos + rel } else { head_len };
         guard pos <= end && end <= head.len else { break; }
         let k, v, ok_col = head[pos..end].split_once_byte(':');
@@ -533,7 +534,7 @@ fn ws_send_fragmented(conn: WsConn&, opcode: u8, payload: const u8[:], fin: bool
         next_utf8_state = 0;
     }
     if next_is_text {
-        guard core::validate_utf8_dfa_chunk(payload, next_utf8_state, fin) else { return false; }
+        guard goose_core::validate_utf8_dfa_chunk(payload, next_utf8_state, fin) else { return false; }
     }
     guard ws_encode_and_send_frame(conn, opcode, payload, fin) else { return false; }
 
@@ -646,7 +647,7 @@ fn inflate_ws_pmd_payload(
     } else {
         WS_LIVE_UNLIMITED_PMD_CAP
     };
-    let ratio_cap = max(WS_LIVE_MIN_PMD_CAP, core::mul_sat_i64(view.payload.len, WS_LIVE_MAX_PMD_RATIO));
+    let ratio_cap = max(WS_LIVE_MIN_PMD_CAP, goose_core::mul_sat_i64(view.payload.len, WS_LIVE_MAX_PMD_RATIO));
     let max_pay = min(raw_max, ratio_cap);
     guard ws.permessage_deflate && view.payload.len > 0 && max_pay > 0 else {
         close(ws, rfc::WS_STATUS_PROTOCOL_ERROR, "unexpected compressed frame", reply);
@@ -752,11 +753,11 @@ fn try_consume_buffered_ws_frame(
 // crap:ignore
 fn calc_remaining_deadline_ms(start_ns: i64, timeout_ms: u32) -> u32, bool {
     if timeout_ms == 0 { return 0, true; }
-    let budget_ns = core::mul_sat_u64(timeout_ms, 1000000);
-    let elapsed_ns = max(0, core::sub_sat_i64(time_ns(), start_ns)) as u64;
+    let budget_ns = goose_core::mul_sat_u64(timeout_ms, 1000000);
+    let elapsed_ns = max(0, goose_core::sub_sat_i64(time_ns(), start_ns)) as u64;
     guard elapsed_ns < budget_ns else { return 0, false; }
-    let rem_ns = core::sub_sat_u64(budget_ns, elapsed_ns);
-    let rem_ms = min(max(1, core::add_sat_u64(rem_ns, 999999) / 1000000), timeout_ms);
+    let rem_ns = goose_core::sub_sat_u64(budget_ns, elapsed_ns);
+    let rem_ms = min(max(1, goose_core::add_sat_u64(rem_ns, 999999) / 1000000), timeout_ms);
     return rem_ms as u32, true;
 }
 
@@ -767,7 +768,7 @@ fn read_ws_wire_chunk(conn: WsConn&, chunk: u8[4096]&, rem_ms: u32) -> i32 {
             conn.open = false;
             return -1;
         }
-        if core::add_sat_i64(conn.rx_buf.len, n) > WS_LIVE_MAX_RX_WIRE_BYTES {
+        if goose_core::add_sat_i64(conn.rx_buf.len, n) > WS_LIVE_MAX_RX_WIRE_BYTES {
             ws_close(conn, rfc::WS_STATUS_MESSAGE_TOO_BIG, "rx limit");
             return -1;
         }

@@ -27,12 +27,7 @@
 namespace wing_spar;
 
 import std;
-import core.bytes.case;
-import core.bytes.trim;
-import core.bytes.search;
-import core.bytes.split;
-import core.bytes.parse;
-import core.math.bits;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
 
@@ -368,7 +363,7 @@ checkfree inline fn known_id_slot(id: KnownId) -> u8 {
 inline fn quill_bloom_bits(name: const u8[:]) -> u64 {
     var h = FNV_OFFSET_BASIS;
     for b in name {
-        h = (h ^ core::to_lower_ascii_byte(b)) * FNV_PRIME;
+        h = (h ^ goose_core::ascii_to_lower(b)) * FNV_PRIME;
     }
     let b1 = (1 as u64) << (h & 63);
     let b2 = (1 as u64) << ((h >> 6) & 63);
@@ -387,11 +382,11 @@ checkfree inline fn quill_case_mask(is_h2: bool) -> u64 {
 }
 
 checkfree inline fn q_eq_u32(s: const u8[:], off: i64, exp: u32, mask: u32, cm64: u64) -> bool {
-    return ((core::read_le_u32(s, off) ^ exp) & (mask | (cm64 as! u32))) == 0;
+    return ((goose_core::read_le_u32(s, off) ^ exp) & (mask | (cm64 as! u32))) == 0;
 }
 
 checkfree inline fn q_eq_u64(s: const u8[:], off: i64, exp: u64, mask: u64) -> bool {
-    return ((core::read_le_u64(s, off) ^ exp) & mask) == 0;
+    return ((goose_core::read_le_u64(s, off) ^ exp) & mask) == 0;
 }
 
 // Dispatches well-known HTTP headers via a 64-slot MPH on (len, b0, b1, b_last) and branchless
@@ -404,7 +399,7 @@ checkfree inline fn q_eq_u64(s: const u8[:], off: i64, exp: u64, mask: u64) -> b
 checkfree inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 {
     let n = name.len;
     guard n >= 2 && n <= 19 else { return KNOWN_ID_UNKNOWN, 0; }
-    let w01 = (core::read_le_u16(name, 0) | 0x2020) as u32;
+    let w01 = (goose_core::read_le_u16(name, 0) | 0x2020) as u32;
     let bl = (name[n - 1] | 0x20) as u32;
     let key: u32 = ((n as! u32) << 24) | (bl << 16) | w01;
     let h = (((key * QUILL_MPH_MUL) >> 26) as i64) & 63;
@@ -415,8 +410,8 @@ checkfree inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 
     guard si >= 0 && si < 38 else { return KNOWN_ID_UNKNOWN, 0; }
     let spec = QUILL_KNOWN_SPEC[si];
     let matched = if n >= 8 {
-        let d0 = (core::read_le_u64(name, 0) ^ spec.w0) & (spec.m0 | cm64);
-        let d1 = (core::read_le_u64(name, n - 8) ^ spec.w1) & (spec.m1 | cm64);
+        let d0 = (goose_core::read_le_u64(name, 0) ^ spec.w0) & (spec.m0 | cm64);
+        let d1 = (goose_core::read_le_u64(name, n - 8) ^ spec.w1) & (spec.m1 | cm64);
         if (d0 | d1) != 0 {
             false
         } else if n <= 16 {
@@ -428,13 +423,13 @@ checkfree inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 
         }
     } else if n >= 4 {
         let cm32 = cm64 as! u32;
-        let d0 = (core::read_le_u32(name, 0) ^ (spec.w0 as! u32)) & ((spec.m0 as! u32) | cm32);
-        let d1 = (core::read_le_u32(name, n - 4) ^ (spec.w1 as! u32)) & ((spec.m1 as! u32) | cm32);
+        let d0 = (goose_core::read_le_u32(name, 0) ^ (spec.w0 as! u32)) & ((spec.m0 as! u32) | cm32);
+        let d1 = (goose_core::read_le_u32(name, n - 4) ^ (spec.w1 as! u32)) & ((spec.m1 as! u32) | cm32);
         (d0 | d1) == 0
     } else {
         let cm16 = cm64 as! u16;
         let cm8 = cm64 as! u8;
-        let d0 = (core::read_le_u16(name, 0) ^ (spec.w0 as! u16)) & ((spec.m0 as! u16) | cm16);
+        let d0 = (goose_core::read_le_u16(name, 0) ^ (spec.w0 as! u16)) & ((spec.m0 as! u16) | cm16);
         let d1 = (name[n - 1] ^ (spec.w1 as! u8)) & ((spec.m1 as! u8) | cm8);
         (d0 | d1) == 0
     };
@@ -551,35 +546,35 @@ fn quill_scratch_append(scratch: u8[..16384]&, s: const u8[:]) -> u16, u16, bool
 fn is_disallowed_trailer(name: const u8[:]) -> bool {
     guard name.len > 0 && name[0] != ':' else { return true; }
     return match name.len {
-        2 => core::eq_ascii_fold(name, "te"),
-        3 => core::eq_ascii_fold(name, "age"),
-        4 => core::eq_ascii_fold(name, "host") || core::eq_ascii_fold(name, "vary") ||
-            core::eq_ascii_fold(name, "date"),
-        5 => core::eq_ascii_fold(name, "range"),
-        6 => core::eq_ascii_fold(name, "expect") || core::eq_ascii_fold(name, "pragma") ||
-            core::eq_ascii_fold(name, "cookie"),
-        7 => core::eq_ascii_fold(name, "trailer") || core::eq_ascii_fold(name, "upgrade") ||
-            core::eq_ascii_fold(name, "warning") || core::eq_ascii_fold(name, "expires"),
-        8 => core::eq_ascii_fold(name, "location") || core::eq_ascii_fold(name, "if-match") ||
-            core::eq_ascii_fold(name, "if-range"),
-        10 => core::eq_ascii_fold(name, "connection") || core::eq_ascii_fold(name, "keep-alive") ||
-            core::eq_ascii_fold(name, "set-cookie"),
-        11 => core::eq_ascii_fold(name, "retry-after"),
-        12 => core::eq_ascii_fold(name, "max-forwards") ||
-            core::eq_ascii_fold(name, "content-type"),
-        13 => core::eq_ascii_fold(name, "authorization") ||
-            core::eq_ascii_fold(name, "cache-control") ||
-            core::eq_ascii_fold(name, "content-range") ||
-            core::eq_ascii_fold(name, "if-none-match"),
-        14 => core::eq_ascii_fold(name, "content-length"),
-        16 => core::eq_ascii_fold(name, "proxy-connection") ||
-            core::eq_ascii_fold(name, "www-authenticate") ||
-            core::eq_ascii_fold(name, "content-encoding"),
-        17 => core::eq_ascii_fold(name, "transfer-encoding") ||
-            core::eq_ascii_fold(name, "if-modified-since"),
-        18 => core::eq_ascii_fold(name, "proxy-authenticate"),
-        19 => core::eq_ascii_fold(name, "proxy-authorization") ||
-            core::eq_ascii_fold(name, "if-unmodified-since"),
+        2 => goose_core::eq_ascii_fold(name, "te"),
+        3 => goose_core::eq_ascii_fold(name, "age"),
+        4 => goose_core::eq_ascii_fold(name, "host") || goose_core::eq_ascii_fold(name, "vary") ||
+            goose_core::eq_ascii_fold(name, "date"),
+        5 => goose_core::eq_ascii_fold(name, "range"),
+        6 => goose_core::eq_ascii_fold(name, "expect") || goose_core::eq_ascii_fold(name, "pragma") ||
+            goose_core::eq_ascii_fold(name, "cookie"),
+        7 => goose_core::eq_ascii_fold(name, "trailer") || goose_core::eq_ascii_fold(name, "upgrade") ||
+            goose_core::eq_ascii_fold(name, "warning") || goose_core::eq_ascii_fold(name, "expires"),
+        8 => goose_core::eq_ascii_fold(name, "location") || goose_core::eq_ascii_fold(name, "if-match") ||
+            goose_core::eq_ascii_fold(name, "if-range"),
+        10 => goose_core::eq_ascii_fold(name, "connection") || goose_core::eq_ascii_fold(name, "keep-alive") ||
+            goose_core::eq_ascii_fold(name, "set-cookie"),
+        11 => goose_core::eq_ascii_fold(name, "retry-after"),
+        12 => goose_core::eq_ascii_fold(name, "max-forwards") ||
+            goose_core::eq_ascii_fold(name, "content-type"),
+        13 => goose_core::eq_ascii_fold(name, "authorization") ||
+            goose_core::eq_ascii_fold(name, "cache-control") ||
+            goose_core::eq_ascii_fold(name, "content-range") ||
+            goose_core::eq_ascii_fold(name, "if-none-match"),
+        14 => goose_core::eq_ascii_fold(name, "content-length"),
+        16 => goose_core::eq_ascii_fold(name, "proxy-connection") ||
+            goose_core::eq_ascii_fold(name, "www-authenticate") ||
+            goose_core::eq_ascii_fold(name, "content-encoding"),
+        17 => goose_core::eq_ascii_fold(name, "transfer-encoding") ||
+            goose_core::eq_ascii_fold(name, "if-modified-since"),
+        18 => goose_core::eq_ascii_fold(name, "proxy-authenticate"),
+        19 => goose_core::eq_ascii_fold(name, "proxy-authorization") ||
+            goose_core::eq_ascii_fold(name, "if-unmodified-since"),
         _ => false,
     };
 }
@@ -599,12 +594,12 @@ checkfree inline fn is_valid_quill_name(name: const u8[:], is_h2: bool) -> bool 
 // RFC 9110 Section 5.5: Field Values - rejects NUL, CR, LF, CTLs (except HTAB), and DEL.
 checkfree inline fn is_valid_quill_val(val: const u8[:], is_h2: bool) -> bool {
     let n = val.len;
-    if is_h2 && n > 0 && (core::is_lws(val[0]) || core::is_lws(val[n - 1])) {
+    if is_h2 && n > 0 && (goose_core::is_lws(val[0]) || goose_core::is_lws(val[n - 1])) {
         return false;
     }
     var i: i64 = 0;
     while i <= n - 8 {
-        let w = core::read_le_u64(val, i);
+        let w = goose_core::read_le_u64(val, i);
         let lt20 = (w - 0x2020202020202020) & ~w & 0x8080808080808080;
         let d7f = w ^ 0x7F7F7F7F7F7F7F7F;
         let eq7f = (d7f - 0x0101010101010101) & ~d7f & 0x8080808080808080;
@@ -661,13 +656,13 @@ checkfree fn is_valid_h2_path(val: const u8[:]) -> bool {
 
 fn classify_conn_flags_slow(val: const u8[:]) -> u16 {
     var flags: u16 = 0;
-    var tok = core::make_byte_tokenizer(val, ',');
+    var tok = goose_core::make_byte_tokenizer(val, ',');
     while true {
-        let part, ok = core::token_next(tok);
+        let part, ok = goose_core::token_next(tok);
         guard ok else { break; }
-        let t = core::trim_lws(part);
-        if t.len == 0 || core::eq_ascii_fold(t, "keep-alive") { continue; }
-        if core::eq_ascii_fold(t, "close") {
+        let t = goose_core::trim_lws(part);
+        if t.len == 0 || goose_core::eq_ascii_fold(t, "keep-alive") { continue; }
+        if goose_core::eq_ascii_fold(t, "close") {
             flags |= QUILL_MSG_CONN_CLOSE;
         } else {
             flags |= QUILL_MSG_CONN_CUSTOM;
@@ -720,7 +715,7 @@ inline fn validate_quill_pseudo(
     guard verr == ProtoError.None else { return q.status_code, verr; }
     if slot != QUILL_SLOT_STATUS { return q.status_code, ProtoError.None; }
     guard val.len == 3 else { return q.status_code, ProtoError.InvalidHeader; }
-    let code, ok = core::parse_u64_dec(val);
+    let code, ok = goose_core::parse_u64_dec(val);
     guard ok && code >= 100 && code <= 999 else { return q.status_code, ProtoError.InvalidHeader; }
     return code as! i32, ProtoError.None;
 }
@@ -769,7 +764,7 @@ inline fn validate_quill_regular(
             guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
                 return cl, flags, mflags, ProtoError.InvalidHeader;
             }
-            guard core::eq_ascii_fold(core::trim_lws(val), "chunked") else {
+            guard goose_core::eq_ascii_fold(goose_core::trim_lws(val), "chunked") else {
                 return cl, flags, mflags, ProtoError.InvalidHeader;
             }
             mflags |= QUILL_MSG_TE_CHUNKED;
@@ -779,7 +774,7 @@ inline fn validate_quill_regular(
             guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
                 return cl, flags, mflags, ProtoError.SmuggleClTe;
             }
-            let parsed, ok = core::parse_u64_dec(val);
+            let parsed, ok = goose_core::parse_u64_dec(val);
             guard ok && parsed <= MAX_CL_I64 else {
                 return cl, flags, mflags, ProtoError.InvalidHeader;
             }
@@ -848,7 +843,7 @@ inline fn quill_push_validated(
         guard auth_idx >= 0 && auth_idx < q.entries.len else { return ProtoError.ProtocolError; }
         let qv = quill_view(q, buf, buf);
         let auth_val = quill_val(qv, q.entries[auth_idx]);
-        guard core::eq_ascii_fold(auth_val, val) else { return ProtoError.ProtocolError; }
+        guard goose_core::eq_ascii_fold(auth_val, val) else { return ProtoError.ProtocolError; }
     }
     if (entry.flags & QUILL_FLAG_NEVER_INDEX) != 0 { next_mflags |= QUILL_MSG_HAS_SENSITIVE; }
     entry.name_id = slot;
@@ -935,7 +930,7 @@ fn validate_h1_cold_header(
             guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
                 return cl, flags, mflags, ProtoError.InvalidHeader;
             }
-            guard core::eq_ascii_fold(core::trim_lws(val), "chunked") else {
+            guard goose_core::eq_ascii_fold(goose_core::trim_lws(val), "chunked") else {
                 return cl, flags, mflags, ProtoError.InvalidHeader;
             }
             mflags |= QUILL_MSG_TE_CHUNKED;
@@ -944,7 +939,7 @@ fn validate_h1_cold_header(
             guard (mflags & QUILL_MSG_TE_CHUNKED) == 0 else {
                 return cl, flags, mflags, ProtoError.SmuggleClTe;
             }
-            let parsed, ok = core::parse_u64_dec(val);
+            let parsed, ok = goose_core::parse_u64_dec(val);
             guard ok && parsed <= MAX_CL_I64 else {
                 return cl, flags, mflags, ProtoError.InvalidHeader;
             }
