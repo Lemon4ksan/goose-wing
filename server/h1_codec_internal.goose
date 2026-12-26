@@ -301,7 +301,9 @@ fn validate_span_te_header(
 }
 
 checkfree inline fn clear_request_headers_state<Req>(req: Req&) {
-    req.headers.clear();
+    if req.headers.entries.len > 0 || req.headers.raw_buf.len > 0 || !req.headers.valid {
+        req.headers.clear();
+    }
     req.presence_mask = 0;
 }
 
@@ -357,7 +359,7 @@ inline fn store_parsed_header_item<Req>(
     hval:    const u8[:],
 ) -> bool {
     guard hname.len <= 256 && hval.len <= 4096 else { return false; }
-    return http::append_header(out_req.headers, hname, hval);
+    return http::append_validated_header(out_req.headers, hname, hval);
 }
 
 struct H1HeaderPair {
@@ -741,7 +743,7 @@ fn parse_http1_wire_response_header_line<Res>(
     guard cur >= 0 && cur < rest_headers.len else { return false; }
     let pair = scan_h1_header_pair(rest_headers[cur..]);
     guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return false; }
-    guard http::append_header(out_res.headers, pair.name, pair.val) else { return false; }
+    guard http::append_validated_header(out_res.headers, pair.name, pair.val) else { return false; }
     cursor += pair.step;
     return true;
 }
@@ -755,7 +757,9 @@ fn parse_http1_response_headers_block<Res>(
     base_offset:  i64 = 0,
 ) -> bool {
     var cursor: i64 = 0;
-    out_res.headers.clear();
+    if out_res.headers.entries.len > 0 || out_res.headers.raw_buf.len > 0 || !out_res.headers.valid {
+        out_res.headers.clear();
+    }
     for _ in rest_headers.len {
         guard cursor >= 0 && cursor < rest_headers.len else { break; }
         if rest_headers[cursor] == '\r' && cursor + 1 < rest_headers.len && rest_headers[cursor + 1] == '\n' {
@@ -846,7 +850,9 @@ checkfree fn parse_http1_wire_status_line<Res>(status_line: const u8[:], out_res
 checkfree inline fn clear_parsed_wire_response<Res>(out_res: Res&) {
     out_res.status_code = 0;
     out_res.protocol.clear();
-    out_res.headers.clear();
+    if out_res.headers.entries.len > 0 || out_res.headers.raw_buf.len > 0 || !out_res.headers.valid {
+        out_res.headers.clear();
+    }
     out_res.trailers.clear();
     out_res.body.clear();
     out_res.presence_mask = 0;

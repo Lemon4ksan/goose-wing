@@ -106,8 +106,11 @@ fn release_header_map(pool: HeaderMapPool&, idx: i32) {
     pool.in_use_mask &= ~bit;
     let g_idx = pool.pool_slots[i] as i64;
     guard g_idx >= 0 && g_idx < g_pooled_header_maps.len else { return; }
-    g_pooled_header_maps[g_idx].in_use = false;
-    g_pooled_header_maps[g_idx].headers.clear();
+    let slot .= g_pooled_header_maps[g_idx];
+    slot.in_use = false;
+    if slot.headers.entries.len > 0 || slot.headers.raw_buf.len > 0 || !slot.headers.valid {
+        slot.headers.clear();
+    }
 }
 
 // ---- extensions pool -------------------------------------------------------
