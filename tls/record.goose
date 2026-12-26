@@ -453,6 +453,22 @@ checkfree inline fn ct_compare_tag16(a: const u8[16]&, b: const u8[16]&) -> bool
     return diff == 0;
 }
 
+// Non-inline 32B stack-bounce copy so GCC `-O2` SROA lowers slice copies to SSE2 16B `movdqu`.
+checkfree fn record_copy_span(dst: u8[:], src: const u8[:]) {
+    let n = src.len;
+    guard n > 0 && n <= dst.len else { return; }
+    var blk: u8[32] = [0; 32];
+    var pos: i64    = 0;
+    while pos >= 0 && pos <= n - 32 {
+        blk[..].copy_from(src[pos..pos + 32]);
+        dst[pos..pos + 32].copy_from(blk[..]);
+        pos += 32;
+    }
+    if pos >= 0 && pos < n {
+        dst[pos..n].copy_from(src[pos..n]);
+    }
+}
+
 fn record_prepare_seal(
     iv:             const u8[12]&,
     seq_num:        u64,
@@ -492,7 +508,11 @@ fn record_prepare_seal(
     out_ciphertext[2] = (rfc::TLS_LEGACY_VERSION_1_2 & 0xFF) as u8;
     out_ciphertext[3] = (ct_len_u16 >> 8) as u8;
     out_ciphertext[4] = (ct_len_u16 & 0xFF) as u8;
-    out_ciphertext[5..plain_end].copy_from(plaintext);
+    if plen >= 32 {
+        record_copy_span(out_ciphertext[5..plain_end], plaintext);
+    } else if plen > 0 {
+        out_ciphertext[5..plain_end].copy_from(plaintext);
+    }
     out_ciphertext[plain_end] = inner_type;
     return nonce, inner_end, total_len, Alert.CloseNotify, true;
 }

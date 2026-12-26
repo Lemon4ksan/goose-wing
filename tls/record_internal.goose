@@ -24,16 +24,44 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
-// Seals a TLS 1.3 record using pre-expanded `aes_ctx`, writing header, ciphertext, and 16-byte tag in-place.
-fn record_seal_aes_gcm_prepared_into(
-    aes_ctx:        const core::AesGcmKey&,
-    iv:             const u8[12]&,
-    seq_num:        u64,
-    inner_type:     u8,
-    plaintext:      const u8[:],
-    out_ciphertext: u8[:],
+// Non-inline 32B stack-bounce copy so GCC `-O2` SROA lowers public record copies to SSE2 `movdqu`.
+checkfree fn tls_record_copy_span(dst: u8[:], src: const u8[:]) {
+    let n = src.len;
+    guard n > 0 && n <= dst.len else { return; }
+    var blk: u8[32] = [0; 32];
+    var pos: i64    = 0;
+    while pos >= 0 && pos <= n - 32 {
+        blk[..].copy_from(src[pos..pos + 32]);
+        dst[pos..pos + 32].copy_from(blk[..]);
+        pos += 32;
+    }
+    if pos >= 0 && pos < n {
+        dst[pos..n].copy_from(src[pos..n]);
+    }
+}
+
+// Writes the 5-byte TLSCiphertext outer header directly into `dst[..5]` (RFC 8446 Section 5.2).
+checkfree inline fn write_tls13_record_header(dst: u8[:], enc_u16: u16) {
+    guard dst.len >= 5 else { return; }
+    dst[0] = rfc::TLS_CONTENT_APPLICATION_DATA;
+    dst[1] = (rfc::TLS_LEGACY_VERSION_1_2 >> 8) as u8;
+    dst[2] = (rfc::TLS_LEGACY_VERSION_1_2 & 0xFF) as u8;
+    dst[3] = (enc_u16 >> 8) as u8;
+    dst[4] = (enc_u16 & 0xFF) as u8;
+}
+
+// Seals a TLS 1.3 record truly in-place using pre-expanded `aes_ctx` with zero plaintext copy.
+// Caller stages `plen` plaintext bytes at `record_buf[5..5 + plen]` and supplies `>= 22 + plen` bytes.
+// Writes the 5B header at `[0..5]`, inner type at `[5 + plen]`, encrypts `[5..6 + plen]` in-place,
+// and writes the 16B GCM tag at `[6 + plen..22 + plen]`. Wipes the record on AEAD failure.
+fn record_seal_aes_gcm_prepared_inplace(
+    aes_ctx:    const core::AesGcmKey&,
+    iv:         const u8[12]&,
+    seq_num:    u64,
+    inner_type: u8,
+    record_buf: u8[:],
+    plen:       i64,
 ) -> i64, tls::Alert, bool {
-    let plen = plaintext.len;
     guard aes_ctx.valid &&
         (aes_ctx.key_len == 16 || aes_ctx.key_len == 32) &&
         plen >= 0 &&
@@ -45,45 +73,60 @@ fn record_seal_aes_gcm_prepared_into(
     let enc_u16 = (enc_len & 0xFFFF) as u16;
     let total_len = rfc::TLS_RECORD_HEADER_LEN + enc_len;
     let plain_end = rfc::TLS_RECORD_HEADER_LEN + plen;
-    guard enc_len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN && out_ciphertext.len >= total_len else {
+    guard enc_len <= rfc::TLS_MAX_RECORD_CIPHERTEXT_LEN && record_buf.len >= total_len else {
         return 0, tls::Alert.RecordOverflow, false;
     }
     guard inner_type >= rfc::TLS_CONTENT_ALERT && inner_type <= rfc::TLS_CONTENT_APPLICATION_DATA else {
         return 0, tls::Alert.UnexpectedMessage, false;
     }
-    // RFC 8446 Section 5.4: Record Padding - Implementations MUST NOT send zero-length non-application records.
     guard plen > 0 || inner_type == rfc::TLS_CONTENT_APPLICATION_DATA else {
         return 0, tls::Alert.UnexpectedMessage, false;
     }
     let nonce, ok_nonce = tls::compute_record_nonce(iv, seq_num);
     guard ok_nonce else { return 0, tls::Alert.UnexpectedMessage, false; }
 
-    var hdr_buf: u8[..5] = [];
-    guard tls::encode_ciphertext_header(
-        hdr_buf,
-        rfc::TLS_CONTENT_APPLICATION_DATA,
-        enc_u16,
-    ) else {
-        return 0, tls::Alert.InternalError, false;
-    }
+    write_tls13_record_header(record_buf, enc_u16);
+    record_buf[plain_end] = inner_type;
 
-    core::ct_copy_bytes(out_ciphertext[..rfc::TLS_RECORD_HEADER_LEN], hdr_buf[..]);
-    core::ct_copy_bytes(out_ciphertext[rfc::TLS_RECORD_HEADER_LEN..plain_end], plaintext);
-    out_ciphertext[plain_end] = inner_type;
-
-    var ct_payload = out_ciphertext[rfc::TLS_RECORD_HEADER_LEN..total_len];
+    var ct_payload = record_buf[rfc::TLS_RECORD_HEADER_LEN..total_len];
     let tag, written, ok_seal = core::aes_gcm_seal_prepared_inplace(
         aes_ctx,
         nonce,
         ct_payload[..inner_len],
-        out_ciphertext[..rfc::TLS_RECORD_HEADER_LEN],
+        record_buf[..rfc::TLS_RECORD_HEADER_LEN],
     );
     guard ok_seal && written == inner_len else {
-        core::secure_zeroize_slice(out_ciphertext[..total_len]);
+        core::secure_zeroize_slice(record_buf[..total_len]);
         return 0, tls::Alert.InternalError, false;
     }
-    core::ct_copy_bytes(ct_payload[inner_len..], tag[..]);
+    ct_payload[inner_len..].copy_from(tag[..]);
     return total_len, tls::Alert.CloseNotify, true;
+}
+
+// Seals a TLS 1.3 record using pre-expanded `aes_ctx`, writing header, ciphertext, and 16-byte tag in-place.
+fn record_seal_aes_gcm_prepared_into(
+    aes_ctx:        const core::AesGcmKey&,
+    iv:             const u8[12]&,
+    seq_num:        u64,
+    inner_type:     u8,
+    plaintext:      const u8[:],
+    out_ciphertext: u8[:],
+) -> i64, tls::Alert, bool {
+    let plen = plaintext.len;
+    guard plen >= 0 && plen <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
+        return 0, tls::Alert.RecordOverflow, false;
+    }
+    let total_len = rfc::TLS_RECORD_HEADER_LEN + plen + 1 + rfc::TLS_AEAD_TAG_LEN;
+    let plain_end = rfc::TLS_RECORD_HEADER_LEN + plen;
+    guard out_ciphertext.len >= total_len else {
+        return 0, tls::Alert.RecordOverflow, false;
+    }
+    if plen >= 32 {
+        tls_record_copy_span(out_ciphertext[rfc::TLS_RECORD_HEADER_LEN..plain_end], plaintext);
+    } else if plen > 0 {
+        out_ciphertext[rfc::TLS_RECORD_HEADER_LEN..plain_end].copy_from(plaintext);
+    }
+    return record_seal_aes_gcm_prepared_inplace(aes_ctx, iv, seq_num, inner_type, out_ciphertext, plen);
 }
 
 // Decrypts a TLS 1.3 record using pre-expanded `aes_ctx` and unpacks TLSInnerPlaintext (RFC 8446 §5.2).
@@ -114,7 +157,7 @@ fn record_decrypt_aes_gcm_prepared_into(
     var tag: u8[16] = [0; 16];
     let tag_slice = record_payload[ct_len..];
     guard tag_slice.len == 16 else { return 0, 0, tls::Alert.DecodeError, false; }
-    core::ct_copy_bytes(tag[..], tag_slice);
+    tag[..].copy_from(tag_slice);
 
     let dec_len, ok_open = core::aes_gcm_open_prepared_into(
         aes_ctx,
@@ -233,7 +276,7 @@ fn record_decrypt_prepared_inplace(
     var tag: u8[16] = [0; 16];
     let tag_slice = record_payload[ct_len..];
     guard tag_slice.len == 16 else { return 0, 0, tls::Alert.DecodeError, false; }
-    core::ct_copy_bytes(tag[..], tag_slice);
+    tag[..].copy_from(tag_slice);
 
     let dec_len, open_alert, ok_open = record_open_prepared_aead_inplace(
         cipher_suite, key, aes_ctx, nonce, record_header, tag, record_payload[..ct_len],
