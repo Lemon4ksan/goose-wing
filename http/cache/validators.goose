@@ -194,6 +194,7 @@ fn record_vary_snapshot(cached_vary_raw: const u8[:], req_headers: const HeaderM
 // Enforces strict simultaneous absence: absent in original requires absent in incoming (RFC 9111 §4.1).
 fn matches_vary(snap: const VarySnapshot&, incoming_req_headers: const HeaderMap&) -> bool {
     guard !snap.has_star && snap.valid else { return false; }
+    guard snap.items.len > 0 else { return true; }
 
     var incoming_buf: u8[..512] = [];
     for &item in snap.items {
