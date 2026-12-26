@@ -120,7 +120,7 @@ checkfree fn wing_cookie_internal::is_simple_cookie_host(host: const u8[:]) -> b
 }
 
 inline fn wing_cookie_internal::is_simple_public_suffix(dom: const u8[:]) -> bool {
-    let suffix, matched, _, _ = rfc_internal::dafsa_find_public_suffix(dom);
+    let suffix, matched, _, _ = core::dafsa_find_public_suffix(dom);
     return if matched { suffix.len == dom.len } else { !dom.contains_byte('.') };
 }
 
@@ -392,7 +392,7 @@ fn extract_etld_plus_one<B>(db: const PslDatabase&, host: const u8[:], out: B&) 
 }
 
 fn wing_cookie_internal::extract_etld_plus_one_clean<B>(clean_host: const u8[:], out: B&) {
-    let dafsa_suf, dafsa_matched, _, _ = rfc_internal::dafsa_find_public_suffix(clean_host);
+    let dafsa_suf, dafsa_matched, _, _ = core::dafsa_find_public_suffix(clean_host);
     if !clean_host.contains_byte('.') {
         if !(dafsa_matched && dafsa_suf.len == clean_host.len) {
             let _ = out.try_set(clean_host);
