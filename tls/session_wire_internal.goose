@@ -216,20 +216,28 @@ fn compute_psk_binder(
     return true;
 }
 
-fn encode_ch_core_extensions(ext_buf: u8[..4096]&, enable_pq: bool) {
+fn encode_ch_core_extensions(
+    ext_buf:        u8[..4096]&,
+    enable_pq:      bool,
+    allowed_groups: const u16[:] = [],
+) {
     ext_buf.append_u16_be(rfc::TLS_EXT_SUPPORTED_VERSIONS);
     ext_buf.append_u16_be(3);
     ext_buf.push(2);
     ext_buf.append_u16_be(rfc::TLS_VERSION_1_3);
 
-    let groups: u16[4] = [
-        rfc::GROUP_X25519_MLKEM768,
-        rfc::GROUP_X25519,
-        rfc::GROUP_SECP256R1,
-        rfc::GROUP_SECP384R1,
-    ];
-    let group_start = if enable_pq { 0 } else { 1 };
-    encode_supported_groups_extension(ext_buf, groups[group_start..]);
+    if allowed_groups.len > 0 {
+        encode_supported_groups_extension(ext_buf, allowed_groups);
+    } else {
+        let groups: u16[4] = [
+            rfc::GROUP_X25519_MLKEM768,
+            rfc::GROUP_X25519,
+            rfc::GROUP_SECP256R1,
+            rfc::GROUP_SECP384R1,
+        ];
+        let group_start = if enable_pq { 0 } else { 1 };
+        encode_supported_groups_extension(ext_buf, groups[group_start..]);
+    }
 
     ext_buf.append_u16_be(rfc::TLS_EXT_SIGNATURE_ALGORITHMS);
     ext_buf.append_u16_be(14);
@@ -257,12 +265,13 @@ fn encode_ch_core_extensions(ext_buf: u8[..4096]&, enable_pq: bool) {
 }
 
 fn encode_ch_key_share_entries(
-    ext_buf:    u8[..4096]&,
-    client_pub: const u8[32]&,
-    enable_pq:  bool,
-    pq_pub:     const u8[:],
-    p256_pub:   const u8[:],
-    share_sel:  ChShareSelection = ChShareSelection.Standard,
+    ext_buf:        u8[..4096]&,
+    client_pub:     const u8[32]&,
+    enable_pq:      bool,
+    pq_pub:         const u8[:],
+    p256_pub:       const u8[:],
+    share_sel:      ChShareSelection = ChShareSelection.Standard,
+    allowed_groups: const u16[:]     = [],
 ) {
     var shares: u8[..1280] = [];
     if p256_pub.len == 65 {
@@ -274,7 +283,8 @@ fn encode_ch_key_share_entries(
         shares.append_u16_be(97);
         shares.append(p256_pub);
     } else {
-        let emit_pq = enable_pq && pq_pub.len == rfc::MLKEM768_PUBLIC_LEN;
+        let emit_pq = enable_pq && pq_pub.len == rfc::MLKEM768_PUBLIC_LEN &&
+            (allowed_groups.len == 0 || allowed_groups.contains(rfc::GROUP_X25519_MLKEM768));
         if emit_pq {
             var pq_share = PostQuantumKeyShare {
                 group:         rfc::GROUP_X25519_MLKEM768,
@@ -284,7 +294,8 @@ fn encode_ch_key_share_entries(
             core::ct_copy_bytes(pq_share.mlkem768_public[..], pq_pub);
             format_hybrid_key_share(pq_share, shares);
         }
-        if !(share_sel == ChShareSelection.PqOnly && emit_pq) {
+        let allow_x25519 = allowed_groups.len == 0 || allowed_groups.contains(rfc::GROUP_X25519);
+        if allow_x25519 && !(share_sel == ChShareSelection.PqOnly && emit_pq) {
             shares.append_u16_be(rfc::GROUP_X25519);
             shares.append_u16_be(32);
             shares.append(client_pub[..]);
@@ -307,6 +318,7 @@ struct ClientHelloBuildOpts {
     share_sel:        ChShareSelection = ChShareSelection.Standard,
     legacy_sid:       const u8[:]      = "",
     offer_early_data: bool             = false,
+    allowed_groups:   u16[..8]         = [],
 }
 
 // Serializes a TLS 1.3 ClientHello payload with standard extensions (RFC 8446 §4.1.2).
@@ -336,7 +348,7 @@ fn build_client_hello_payload<B>(
     out.push(0);
 
     var ext_buf: u8[..4096] = [];
-    encode_ch_core_extensions(ext_buf, opts.enable_pq);
+    encode_ch_core_extensions(ext_buf, opts.enable_pq, opts.allowed_groups[..]);
     if opts.request_sct {
         // RFC 6962 Section 3.3.1: Empty signed_certificate_timestamp extension solicits stapled SCTs.
         ext_buf.append_u16_be(rfc::TLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP);
@@ -346,6 +358,7 @@ fn build_client_hello_payload<B>(
     if opts.hrr_cookie.len > 0 { let _ = serialize_cookie_extension(ext_buf, opts.hrr_cookie); }
     encode_ch_key_share_entries(
         ext_buf, client_pub, opts.enable_pq, opts.pq_pub, opts.p256_pub, opts.share_sel,
+        opts.allowed_groups[..],
     );
 
     if validate_sni_host_bytes(server_name) {

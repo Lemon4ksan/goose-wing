@@ -18,6 +18,8 @@ namespace wing_tls_internal;
 
 import std;
 import core;
+import crypto from "SorinS/goose-crypto@v1.0.0";
+import crypto.bignum.ec;
 import .internal;
 import .record;
 import .record_internal;
@@ -496,25 +498,44 @@ enum ServerPqPolicy {
     PreferX25519Mlkem768,
 }
 
+let C_P384_SHARE: bignum::Curve = bignum::p384();
+
+const DEFAULT_TLS13_GROUPS_PQ: const u16[4] = [
+    rfc::GROUP_X25519_MLKEM768,
+    rfc::GROUP_X25519,
+    rfc::GROUP_SECP256R1,
+    rfc::GROUP_SECP384R1,
+];
+
+inline fn resolve_server_allowed_groups(
+    allowed_groups: const u16[:],
+    pq_policy:      ServerPqPolicy,
+) -> const u16[:] {
+    if allowed_groups.len > 0 { return allowed_groups; }
+    let start = if pq_policy == ServerPqPolicy.PreferX25519Mlkem768 { 0 } else { 1 };
+    return DEFAULT_TLS13_GROUPS_PQ[start..];
+}
+
+inline fn is_supported_tls13_named_group(grp: u16, pq_policy: ServerPqPolicy) -> bool {
+    if grp == rfc::GROUP_X25519 || grp == rfc::GROUP_SECP256R1 || grp == rfc::GROUP_SECP384R1 {
+        return true;
+    }
+    return grp == rfc::GROUP_X25519_MLKEM768 && pq_policy == ServerPqPolicy.PreferX25519Mlkem768;
+}
+
 fn select_hrr_group_from_ext(
-    grp_ext:   const u8[:],
-    pq_policy: ServerPqPolicy = ServerPqPolicy.Disabled,
+    grp_ext:        const u8[:],
+    pq_policy:      ServerPqPolicy = ServerPqPolicy.Disabled,
+    allowed_groups: const u16[:]   = DEFAULT_TLS13_GROUPS_PQ[..0],
 ) -> u16, bool {
     var gc = core::cursor_from(grp_ext);
     let grp_bytes, ok_gb = gc.read_u16_prefixed();
     guard ok_gb && gc.buf.len == 0 else { return 0, false; }
-    if pq_policy == ServerPqPolicy.PreferX25519Mlkem768 &&
-        group_bytes_contains(grp_bytes, rfc::GROUP_X25519_MLKEM768) {
-        return rfc::GROUP_X25519_MLKEM768, true;
-    }
-    if group_bytes_contains(grp_bytes, rfc::GROUP_X25519) {
-        return rfc::GROUP_X25519, true;
-    }
-    if group_bytes_contains(grp_bytes, rfc::GROUP_SECP256R1) {
-        return rfc::GROUP_SECP256R1, true;
-    }
-    if group_bytes_contains(grp_bytes, rfc::GROUP_SECP384R1) {
-        return rfc::GROUP_SECP384R1, true;
+    let pref = resolve_server_allowed_groups(allowed_groups, pq_policy);
+    for g in pref {
+        if is_supported_tls13_named_group(g, pq_policy) && group_bytes_contains(grp_bytes, g) {
+            return g, true;
+        }
     }
     return 0, false;
 }
@@ -535,7 +556,8 @@ fn is_valid_client_share_entry(
         return ok_pt;
     }
     if grp == rfc::GROUP_SECP384R1 {
-        let _, ok_pt = core::decode_p384_public_key(kex);
+        guard kex.len == 97 && kex[0] == 0x04 else { return false; }
+        let _, ok_pt = bignum::ec_decode(C_P384_SHARE, kex);
         return ok_pt;
     }
     if grp == rfc::GROUP_X25519_MLKEM768 && pq_policy == ServerPqPolicy.PreferX25519Mlkem768 {
@@ -545,18 +567,20 @@ fn is_valid_client_share_entry(
     return true;
 }
 
-// Extracts client key_share (preferring X25519MLKEM768 if allowed, then X25519, secp256r1, secp384r1)
-// or picks an HRR group from `supported_groups` when `allow_hrr` is true (RFC 8446 Section 4.1.4).
+// Extracts client key_share in server preference order (`allowed_groups` if non-empty, else
+// X25519MLKEM768 if allowed, X25519, secp256r1, secp384r1) or picks an HRR group from
+// `supported_groups` when `allow_hrr` is true (RFC 8446 Section 4.1.4).
 //
 // Example:
 //   grp_ext = [0x00, 0x02, 0x00, 0x17], shares = [0x00, 0x17, 0x00, 0x41, 0x04, ...], allow_hrr = false
 //   returns: selected_group = 0x0017, needs_hrr = false, ok = true
 fn extract_server_group_and_share(
-    grp_ext:   const u8[:],
-    shares:    const u8[:],
-    allow_hrr: bool,
-    out_share: u8[..1280]&,
-    pq_policy: ServerPqPolicy = ServerPqPolicy.Disabled,
+    grp_ext:        const u8[:],
+    shares:         const u8[:],
+    allow_hrr:      bool,
+    out_share:      u8[..1280]&,
+    pq_policy:      ServerPqPolicy = ServerPqPolicy.Disabled,
+    allowed_groups: const u16[:]   = DEFAULT_TLS13_GROUPS_PQ[..0],
 ) -> u16, bool, bool {
     out_share.clear();
     var pq_kex = shares[..0];
@@ -588,20 +612,23 @@ fn extract_server_group_and_share(
             has_p384 = true;
         }
     }
-    if has_pq {
-        return rfc::GROUP_X25519_MLKEM768, false, out_share.try_set(pq_kex);
-    }
-    if has_x {
-        return rfc::GROUP_X25519, false, out_share.try_set(x_kex);
-    }
-    if has_p256 {
-        return rfc::GROUP_SECP256R1, false, out_share.try_set(p_kex);
-    }
-    if has_p384 {
-        return rfc::GROUP_SECP384R1, false, out_share.try_set(p384_kex);
+    let pref = resolve_server_allowed_groups(allowed_groups, pq_policy);
+    for g in pref {
+        if g == rfc::GROUP_X25519_MLKEM768 && has_pq {
+            return rfc::GROUP_X25519_MLKEM768, false, out_share.try_set(pq_kex);
+        }
+        if g == rfc::GROUP_X25519 && has_x {
+            return rfc::GROUP_X25519, false, out_share.try_set(x_kex);
+        }
+        if g == rfc::GROUP_SECP256R1 && has_p256 {
+            return rfc::GROUP_SECP256R1, false, out_share.try_set(p_kex);
+        }
+        if g == rfc::GROUP_SECP384R1 && has_p384 {
+            return rfc::GROUP_SECP384R1, false, out_share.try_set(p384_kex);
+        }
     }
     guard allow_hrr else { return 0, false, false; }
-    let hrr_grp, ok_hrr = select_hrr_group_from_ext(grp_ext, pq_policy);
+    let hrr_grp, ok_hrr = select_hrr_group_from_ext(grp_ext, pq_policy, allowed_groups);
     guard ok_hrr else { return 0, false, false; }
     return hrr_grp, true, true;
 }
@@ -747,22 +774,23 @@ inline fn group_bytes_contains(grp_bytes: const u8[:], target: u16) -> bool {
 // RFC 8446 Section 4.2.8: Key Share - Every non-GREASE KeyShareEntry group must appear in supported_groups in the same order.
 // RFC 8701 Section 3.2: Server Behavior - Servers MUST ignore GREASE values when offered in a ClientHello.
 fn validate_ch_groups_and_shares(
-    grp_ext:   const u8[:],
-    shares:    const u8[:],
-    pq_policy: ServerPqPolicy = ServerPqPolicy.Disabled,
-) -> bool {
+    grp_ext:        const u8[:],
+    shares:         const u8[:],
+    pq_policy:      ServerPqPolicy = ServerPqPolicy.Disabled,
+    allowed_groups: const u16[:]   = DEFAULT_TLS13_GROUPS_PQ[..0],
+) -> tls::Alert, bool {
     var c = core::cursor_from(grp_ext);
     let grp_bytes, ok = c.read_u16_prefixed();
-    guard ok && c.buf.len == 0 && grp_bytes.len >= 2 && (grp_bytes.len & 1) == 0 else { return false; }
-    let _, has_supported = select_hrr_group_from_ext(grp_ext, pq_policy);
-    guard has_supported else { return false; }
+    guard ok && c.buf.len == 0 && grp_bytes.len >= 2 && (grp_bytes.len & 1) == 0 else {
+        return tls::Alert.DecodeError, false;
+    }
 
     var sc = core::cursor_from(shares);
     var gc = core::cursor_from(grp_bytes);
     while sc.buf.len > 0 {
         let ks_grp, ok_g = sc.read_u16();
         let _, ok_k = sc.read_u16_prefixed();
-        guard ok_g && ok_k else { return false; }
+        guard ok_g && ok_k else { return tls::Alert.DecodeError, false; }
         if is_tls_grease_u16(ks_grp) {
             continue;
         }
@@ -771,9 +799,11 @@ fn validate_ch_groups_and_shares(
             let g, ok_grp = gc.read_u16();
             matched = ok_grp && g == ks_grp;
         }
-        guard matched else { return false; }
+        guard matched else { return tls::Alert.IllegalParameter, false; }
     }
-    return true;
+    let _, has_supported = select_hrr_group_from_ext(grp_ext, pq_policy, allowed_groups);
+    guard has_supported else { return tls::Alert.HandshakeFailure, false; }
+    return tls::Alert.CloseNotify, true;
 }
 
 // Reads and validates ClientHello legacy version, random, session_id, cipher_suites, and compression_methods.
@@ -794,16 +824,18 @@ fn decode_ch_legacy_preamble(bc: core::ByteCursor&, out_sid: u8[..32]&) -> const
     return cs_bytes, true;
 }
 
-// Decodes ClientHello handshake framing, legacy preamble, selected cipher suite, and extension table.
+// Decodes ClientHello framing, legacy preamble, and extensions without rejecting missing TLS 1.3
+// suites yet, so callers can inspect `supported_versions` first and emit RFC 8446 §4.2.1
+// `protocol_version` (70) for TLS 1.2-only clients before `handshake_failure` (40).
 //
 // Example:
 //   payload = [0x01, 0x00, 0x00, 0x46, 0x03, 0x03, ...0x13, 0x01...]
-//   returns: sel_cs = 0x1301, ok = true
-fn decode_ch_server_preamble(
+//   returns: cs_bytes, ok = true
+fn decode_ch_server_envelope(
     payload:     const u8[:],
     out_sid:     u8[..32]&,
     out_entries: tls::ExtensionEntry[..64]&,
-) -> u16, bool {
+) -> const u8[:], bool {
     out_sid.clear();
     out_entries.clear();
     var committed = false;
@@ -815,55 +847,108 @@ fn decode_ch_server_preamble(
     let hs_type, ok_t = c.read_u8();
     let body, ok_b = c.read_u24_prefixed();
     guard ok_t && hs_type == rfc::TLS_HS_CLIENT_HELLO && ok_b && c.buf.len == 0 else {
-        return 0, false;
+        return "", false;
     }
     var bc = core::cursor_from(body);
     let cs_bytes, ok_leg = decode_ch_legacy_preamble(bc, out_sid);
-    guard ok_leg else { return 0, false; }
-    let sel_cs, ok_sel = select_server_preferred_cipher_suite(cs_bytes);
-    guard ok_sel && tls::parse_extensions_block(bc.buf, out_entries) && !has_forbidden_extension(out_entries) else {
-        return 0, false;
+    guard ok_leg && tls::parse_extensions_block(bc.buf, out_entries) &&
+        !has_forbidden_extension(out_entries) else {
+        return "", false;
     }
     committed = true;
+    return cs_bytes, true;
+}
+
+// Decodes ClientHello handshake framing, legacy preamble, selected cipher suite, and extension table.
+//
+// Example:
+//   payload = [0x01, 0x00, 0x00, 0x46, 0x03, 0x03, ...0x13, 0x01...]
+//   returns: sel_cs = 0x1301, ok = true
+fn decode_ch_server_preamble(
+    payload:     const u8[:],
+    out_sid:     u8[..32]&,
+    out_entries: tls::ExtensionEntry[..64]&,
+) -> u16, bool {
+    let cs_bytes, ok_env = decode_ch_server_envelope(payload, out_sid, out_entries);
+    guard ok_env else { return 0, false; }
+    let sel_cs, ok_sel = select_server_preferred_cipher_suite(cs_bytes);
+    guard ok_sel else {
+        out_sid.clear();
+        out_entries.clear();
+        return 0, false;
+    }
     return sel_cs, true;
 }
 
-// Validates mandatory TLS 1.3 ClientHello extensions and extracts key_share or HRR target group.
+// Validates mandatory TLS 1.3 ClientHello extensions and extracts key_share or HRR target group,
+// populating RFC 8446 §4.2.1/§6.2 failure alerts (`ProtocolVersion`, `MissingExtension`, `HandshakeFailure`).
 //
 // Example:
 //   entries = [supported_versions, signature_algorithms, supported_groups, key_share]
 //   returns: sig_ext, ok = true, out_group = 0x001D, out_needs_hrr = false
-fn extract_ch_mandatory_exts(
-    entries:       const tls::ExtensionEntry[..64]&,
-    allow_hrr:     bool,
-    out_group:     u16&,
-    out_needs_hrr: bool&,
-    out_share:     u8[..1280]&,
-    pq_policy:     ServerPqPolicy = ServerPqPolicy.Disabled,
+fn extract_ch_mandatory_exts_alert(
+    entries:        const tls::ExtensionEntry[..64]&,
+    allow_hrr:      bool,
+    out_group:      u16&,
+    out_needs_hrr:  bool&,
+    out_share:      u8[..1280]&,
+    out_alert:      tls::Alert&,
+    pq_policy:      ServerPqPolicy = ServerPqPolicy.Disabled,
+    allowed_groups: const u16[:]   = DEFAULT_TLS13_GROUPS_PQ[..0],
 ) -> const u8[:], bool {
     out_group = 0;
     out_needs_hrr = false;
     out_share.clear();
+    out_alert = tls::Alert.CloseNotify;
     let sv_ext, has_sv = tls::find_extension(entries, rfc::TLS_EXT_SUPPORTED_VERSIONS);
-    guard has_sv else { return "", false; }
+    guard has_sv else {
+        // RFC 8446 Section 4.2.1: Supported Versions - TLS 1.2-only ClientHello omits supported_versions.
+        out_alert = tls::Alert.ProtocolVersion;
+        return "", false;
+    }
     let supports_13, ok_sv = parse_client_supported_versions(sv_ext);
-    guard ok_sv && supports_13 else { return "", false; }
+    guard ok_sv else {
+        out_alert = tls::Alert.DecodeError;
+        return "", false;
+    }
+    guard supports_13 else {
+        out_alert = tls::Alert.ProtocolVersion;
+        return "", false;
+    }
 
     let sig_ext, has_sig = tls::find_extension(entries, rfc::TLS_EXT_SIGNATURE_ALGORITHMS);
-    guard has_sig && validate_ch_sig_algorithms(sig_ext, 0) else { return "", false; }
+    guard has_sig else {
+        out_alert = tls::Alert.MissingExtension;
+        return "", false;
+    }
+    guard validate_ch_sig_algorithms(sig_ext, 0) else {
+        out_alert = tls::Alert.HandshakeFailure;
+        return "", false;
+    }
 
     let grp_ext, has_grp = tls::find_extension(entries, rfc::TLS_EXT_SUPPORTED_GROUPS);
     let ks_data, has_ks = tls::find_extension(entries, rfc::TLS_EXT_KEY_SHARE);
-    guard has_grp && has_ks else { return "", false; }
+    guard has_grp && has_ks else {
+        out_alert = tls::Alert.MissingExtension;
+        return "", false;
+    }
     var shares: u8[..4096] = [];
-    guard parse_key_share_client_extension(ks_data, shares, allow_hrr) &&
-        validate_ch_groups_and_shares(grp_ext, shares[..], pq_policy) else {
+    guard parse_key_share_client_extension(ks_data, shares, allow_hrr) else {
+        out_alert = tls::Alert.IllegalParameter;
+        return "", false;
+    }
+    let grp_al, ok_grp = validate_ch_groups_and_shares(grp_ext, shares[..], pq_policy, allowed_groups);
+    guard ok_grp else {
+        out_alert = grp_al;
         return "", false;
     }
     let sel_grp, needs_hrr, ok_ks = extract_server_group_and_share(
-        grp_ext, shares[..], allow_hrr, out_share, pq_policy,
+        grp_ext, shares[..], allow_hrr, out_share, pq_policy, allowed_groups,
     );
-    guard ok_ks else { return "", false; }
+    guard ok_ks else {
+        out_alert = tls::Alert.IllegalParameter;
+        return "", false;
+    }
     out_group = sel_grp;
     out_needs_hrr = needs_hrr;
     return sig_ext, true;

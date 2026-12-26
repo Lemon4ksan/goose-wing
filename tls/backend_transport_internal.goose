@@ -431,7 +431,7 @@ fn pure_open_blocking_server_endpoint(
         return tls::TlsEndpoint { .. }, false;
     }
     if ch_msg.len > 0 {
-        guard hs.pending_ch_msg.try_set(ch_msg) else { return tls::TlsEndpoint { .. }, false; }
+        guard pure_set_pending_ch_locked(hs, ch_msg) else { return tls::TlsEndpoint { .. }, false; }
     }
     ext.extra_certs_der = copy(cfg.extra_certs_der);
     slot.priv_seed = cfg.priv_seed;

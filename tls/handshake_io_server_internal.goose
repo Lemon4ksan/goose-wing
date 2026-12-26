@@ -309,6 +309,7 @@ struct ServerChParseOpts {
     hrr_prefix_tr:       tls::Transcript        = tls::Transcript { .. },
     ca_policy_hash:      u64                    = 0,
     pq_policy:           ServerPqPolicy         = ServerPqPolicy.Disabled,
+    allowed_groups:      u16[..8]               = [],
 }
 
 // Parses a TLS 1.3 ClientHello for server negotiation supporting X25519, secp256r1, and HRR
@@ -331,13 +332,26 @@ fn parse_server_client_hello(
     };
 
     var entries: tls::ExtensionEntry[..64] = [];
-    let sel_cs, ok_pre = decode_ch_server_preamble(payload, out.session_id, entries);
-    guard ok_pre else { return false; }
+    let cs_bytes, ok_env = decode_ch_server_envelope(payload, out.session_id, entries);
+    guard ok_env else { return false; }
+
+    // RFC 8446 Section 4.2.1: Supported Versions - Check supported_versions before cipher suites
+    // so TLS 1.2-only peers receive `protocol_version` (70) instead of `illegal_parameter` (47).
     let allow_hrr = opts.hrr_mode == ServerHrrMode.Allow;
-    let sig_ext, ok_mand = extract_ch_mandatory_exts(
-        entries, allow_hrr, out.selected_group, out.needs_hrr, out.client_share, opts.pq_policy,
+    var mand_alert = tls::Alert.CloseNotify;
+    let sig_ext, ok_mand = extract_ch_mandatory_exts_alert(
+        entries, allow_hrr, out.selected_group, out.needs_hrr, out.client_share, mand_alert,
+        opts.pq_policy, opts.allowed_groups[..],
     );
-    guard ok_mand else { return false; }
+    guard ok_mand else {
+        fail_alert = mand_alert;
+        return false;
+    }
+    let sel_cs, ok_sel = select_server_preferred_cipher_suite(cs_bytes);
+    guard ok_sel else {
+        fail_alert = tls::Alert.HandshakeFailure;
+        return false;
+    }
 
     let sni_ext, has_sni = tls::find_extension(entries, rfc::TLS_EXT_SERVER_NAME);
     if has_sni {
