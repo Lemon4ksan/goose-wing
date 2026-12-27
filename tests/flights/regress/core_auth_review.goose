@@ -1120,6 +1120,235 @@ fn test_v08_uring_timer_and_accel_fixes(t: lit::T&) {
     };
 }
 
+fn test_v08_dns_addr_cache_and_async_udp(t: lit::T&) {
+    // v0.8 Item 23: AddrCache O(1) >=1024 cap, NXDOMAIN quota, and 1024 bulk inserts.
+    var cache = dns::AddrCache { .. };
+    t.assert_true(dns::addr_cache_capacity(cache) >= 1024, "AddrCache capacity >= 1024");
+
+    var hot = dns::AddrCacheEntry {
+        qtype:           rfc::DNS_QTYPE_A,
+        rcode:           rfc::DNS_RCODE_NOERROR,
+        is_negative:     false,
+        inserted_at_sec: 1000,
+        ttl_sec:         600,
+        ..
+    };
+    t.assert_true(hot.domain.try_set("hot.example.com"));
+    t.assert_true(hot.ipv4.try_push(0x01020304));
+    t.assert_true(dns::addr_cache_insert(cache, hot));
+
+    for i in 256 {
+        var neg = dns::AddrCacheEntry {
+            qtype:           rfc::DNS_QTYPE_A,
+            rcode:           rfc::DNS_RCODE_NXDOMAIN,
+            is_negative:     true,
+            inserted_at_sec: 1001,
+            ttl_sec:         60,
+            ..
+        };
+        let _ = neg.domain.try_append("nx");
+        let _ = neg.domain.try_push((48 + (i / 100)) as u8);
+        let _ = neg.domain.try_push((48 + ((i / 10) % 10)) as u8);
+        let _ = neg.domain.try_push((48 + (i % 10)) as u8);
+        let _ = neg.domain.try_append(".invalid");
+        t.assert_true(dns::addr_cache_insert(cache, neg));
+    }
+
+    t.assert_true(cache.neg_count <= cache.max_negative_entries, "negative count bounded by quota");
+    let hit, st = dns::addr_cache_lookup(cache, "HOT.EXAMPLE.COM", rfc::DNS_QTYPE_A, 1002);
+    t.assert_true(
+        st == dns::CacheStatus.Fresh && hit.ipv4.len == 1 && hit.ipv4[0] == 0x01020304,
+        "hot positive entry survived 256 NXDOMAIN inserts (case-insensitive lookup)",
+    );
+
+    let _, st_exp = dns::addr_cache_lookup(cache, "hot.example.com", rfc::DNS_QTYPE_A, 1600);
+    t.assert_eq(st_exp, dns::CacheStatus.Expired, "entry expires at inserted_at + ttl");
+    let _, st_skew = dns::addr_cache_lookup(cache, "hot.example.com", rfc::DNS_QTYPE_A, 999);
+    t.assert_eq(st_skew, dns::CacheStatus.Expired, "backward clock skew returns Expired");
+
+    for i in 1024 {
+        var pos = dns::AddrCacheEntry {
+            qtype:           rfc::DNS_QTYPE_A,
+            rcode:           rfc::DNS_RCODE_NOERROR,
+            is_negative:     false,
+            inserted_at_sec: 2000,
+            ttl_sec:         600,
+            ..
+        };
+        let _ = pos.domain.try_append("h");
+        let _ = pos.domain.try_push((48 + (i / 1000)) as u8);
+        let _ = pos.domain.try_push((48 + ((i / 100) % 10)) as u8);
+        let _ = pos.domain.try_push((48 + ((i / 10) % 10)) as u8);
+        let _ = pos.domain.try_push((48 + (i % 10)) as u8);
+        let _ = pos.domain.try_append(".ok");
+        let _ = pos.ipv4.try_push((0x0A000000 + i) as u32);
+        t.assert_true(dns::addr_cache_insert(cache, pos));
+    }
+    let h_last, st_last = dns::addr_cache_lookup(cache, "h1023.ok", rfc::DNS_QTYPE_A, 2005);
+    t.assert_true(
+        st_last == dns::CacheStatus.Fresh && h_last.ipv4.len == 1 && h_last.ipv4[0] == (0x0A000000 + 1023),
+        "1024 bulk positive inserts retained",
+    );
+
+    // Cross-qtype conflict invalidation: A NXDOMAIN invalidated by positive AAAA and vice versa.
+    var c2 = dns::AddrCache { .. };
+    var nx_a = dns::AddrCacheEntry {
+        qtype:           rfc::DNS_QTYPE_A,
+        rcode:           rfc::DNS_RCODE_NXDOMAIN,
+        is_negative:     true,
+        inserted_at_sec: 100,
+        ttl_sec:         300,
+        ..
+    };
+    t.assert_true(nx_a.domain.try_set("flip.example"));
+    t.assert_true(dns::addr_cache_insert(c2, nx_a));
+    let _, st_aaaa_nx = dns::addr_cache_lookup_mut(c2, "flip.example", rfc::DNS_QTYPE_AAAA, 110);
+    t.assert_eq(st_aaaa_nx, dns::CacheStatus.Fresh, "AAAA lookup hits A NXDOMAIN and promotes LRU");
+    var pos_aaaa = dns::AddrCacheEntry {
+        qtype:           rfc::DNS_QTYPE_AAAA,
+        rcode:           rfc::DNS_RCODE_NOERROR,
+        is_negative:     false,
+        inserted_at_sec: 120,
+        ttl_sec:         300,
+        ..
+    };
+    t.assert_true(pos_aaaa.domain.try_set("flip.example"));
+    let ip6: u8[16] = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    t.assert_true(pos_aaaa.ipv6.try_push(ip6));
+    t.assert_true(dns::addr_cache_insert(c2, pos_aaaa));
+    let _, st_a_after = dns::addr_cache_lookup(c2, "flip.example", rfc::DNS_QTYPE_A, 125);
+    t.assert_eq(st_a_after, dns::CacheStatus.Expired, "positive AAAA invalidated stale A NXDOMAIN");
+    t.assert_true(dns::addr_cache_insert(c2, nx_a));
+    let nx_after, st_aaaa_after = dns::addr_cache_lookup(c2, "flip.example", rfc::DNS_QTYPE_AAAA, 130);
+    t.assert_true(
+        st_aaaa_after == dns::CacheStatus.Fresh && nx_after.is_negative &&
+        nx_after.rcode == rfc::DNS_RCODE_NXDOMAIN,
+        "new A NXDOMAIN invalidated positive AAAA and returned NXDOMAIN",
+    );
+
+    // v0.8 Item 23: non-blocking AsyncUdpResolver tx_id/qname validation, retries, and timeout.
+    var res = dns::async_udp_resolver_init(0x12345678, 1000, 300, 1);
+    var qwire: u8[..512] = [];
+    let slot, ok_q = dns::async_udp_resolver_start_query(res, "api.example.com", rfc::DNS_QTYPE_A, 1000000000, 77, qwire);
+    t.assert_true(ok_q && slot == 0 && qwire.len > 12);
+    t.assert_eq(dns::async_udp_resolver_inflight_count(res), 1);
+    let tx_id = goose_core::read_be_u16(qwire[..], 0);
+
+    // Retry fires after retry_interval_ms with rotated tx_id.
+    var retry_wire: u8[..512] = [];
+    var rslot:      i32       = -1;
+    var timed_out:  i32[8]    = [0; 8];
+    var to_cnt:     i64       = 0;
+    let did_retry = dns::async_udp_resolver_poll_timeouts(
+        res, 1350000000, rslot, retry_wire, timed_out[..], to_cnt,
+    );
+    t.assert_true(did_retry && rslot == 0 && retry_wire.len > 12 && to_cnt == 0);
+    let tx_id2 = goose_core::read_be_u16(retry_wire[..], 0);
+    t.assert_true(tx_id2 != tx_id, "retry rotates tx_id");
+
+    // Build valid A response for tx_id2 (12B hdr + qname "api.example.com" + QTYPE/QCLASS + A RR 93.184.216.34).
+    var resp_pkt: u8[..256] = [];
+    let resp_hdr: u8[12] = [
+        ((tx_id2 >> 8) & 0xFF) as u8, (tx_id2 & 0xFF) as u8,
+        0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    ];
+    t.assert_true(resp_pkt.try_append(resp_hdr[..]));
+    t.assert_true(dns::encode_name("api.example.com", resp_pkt));
+    let qtail: u8[4] = [0x00, 0x01, 0x00, 0x01];
+    t.assert_true(resp_pkt.try_append(qtail[..]));
+    let ans: u8[16] = [
+        0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2C, 0x00, 0x04,
+        93, 184, 216, 34,
+    ];
+    t.assert_true(resp_pkt.try_append(ans[..]));
+
+    // Spoofed tx_id rejected.
+    var bad_pkt = resp_pkt;
+    bad_pkt[0] ^= 0xFF;
+    var out_slot: i32 = -1;
+    var out_entry = dns::AddrCacheEntry { .. };
+    t.assert_false(dns::async_udp_resolver_on_datagram(res, bad_pkt[..], 5000, 1400000000, out_slot, out_entry));
+
+    // Matching response resolves and populates AddrCacheEntry.
+    t.assert_true(dns::async_udp_resolver_on_datagram(res, resp_pkt[..], 5000, 1400000000, out_slot, out_entry));
+    t.assert_eq(out_slot, 0);
+    t.assert_true(!out_entry.is_negative && out_entry.ipv4.len == 1 && out_entry.ipv4[0] == 0x5DB8D822);
+    dns::async_udp_resolver_release(res, out_slot);
+    t.assert_eq(dns::async_udp_resolver_inflight_count(res), 0);
+
+    // Start two queries and expire past deadline_ns with 1-slot timeout buffer; second stays Pending
+    // and rejects late responses arriving after deadline_ns before next poll reports its timeout.
+    qwire.clear();
+    let slot2, ok2 = dns::async_udp_resolver_start_query(res, "slow1.example.com", rfc::DNS_QTYPE_A, 2000000000, 88, qwire);
+    qwire.clear();
+    let slot3, ok3 = dns::async_udp_resolver_start_query(res, "slow2.example.com", rfc::DNS_QTYPE_A, 2000000000, 89, qwire);
+    t.assert_true(ok2 && ok3 && slot2 == 0 && slot3 == 1);
+    let slow2_tx = goose_core::read_be_u16(qwire[..], 0);
+    retry_wire.clear();
+    var one_slot: i32[1] = [-1];
+    let _ = dns::async_udp_resolver_poll_timeouts(res, 3500000000, rslot, retry_wire, one_slot[..], to_cnt);
+    t.assert_true(to_cnt == 1 && one_slot[0] == 0, "first expired query reported");
+
+    var late_pkt: u8[..256] = [];
+    let late_hdr: u8[12] = [
+        ((slow2_tx >> 8) & 0xFF) as u8, (slow2_tx & 0xFF) as u8,
+        0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    ];
+    t.assert_true(late_pkt.try_append(late_hdr[..]) && dns::encode_name("slow2.example.com", late_pkt));
+    t.assert_true(late_pkt.try_append(qtail[..]) && late_pkt.try_append(ans[..]));
+    t.assert_false(
+        dns::async_udp_resolver_on_datagram(res, late_pkt[..], 5000, 3500000000, out_slot, out_entry),
+        "late response after deadline_ns rejected even while pending timeout report",
+    );
+    t.assert_eq(out_slot, -1);
+
+    let _ = dns::async_udp_resolver_poll_timeouts(res, 3500000000, rslot, retry_wire, one_slot[..], to_cnt);
+    t.assert_true(to_cnt == 1 && one_slot[0] == 1, "second expired query retained for next poll");
+    dns::async_udp_resolver_release(res, slot2);
+    dns::async_udp_resolver_release(res, slot3);
+
+    // Referral (NOERROR, 0 answers, NS authority, 0 SOA) must be rejected (not cached as NODATA),
+    // and TTL=0 positive answers must preserve ttl_sec == 0 (not clamp to 60).
+    qwire.clear();
+    let slot_ref, ok_ref = dns::async_udp_resolver_start_query(res, "sub.example.com", rfc::DNS_QTYPE_A, 4000000000, 90, qwire);
+    t.assert_true(ok_ref && slot_ref == 0);
+    let ref_tx = goose_core::read_be_u16(qwire[..], 0);
+    var ref_pkt: u8[..256] = [];
+    let ref_hdr: u8[12] = [
+        ((ref_tx >> 8) & 0xFF) as u8, (ref_tx & 0xFF) as u8,
+        0x81, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    ];
+    t.assert_true(ref_pkt.try_append(ref_hdr[..]) && dns::encode_name("sub.example.com", ref_pkt));
+    t.assert_true(ref_pkt.try_append(qtail[..]));
+    // Authority NS record: pointer 0xC00C, TYPE=NS(2), CLASS=IN(1), TTL=300, RDLENGTH=2, RDATA=0xC00C.
+    let ns_rr: u8[14] = [0xC0, 0x0C, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2C, 0x00, 0x02, 0xC0, 0x0C];
+    t.assert_true(ref_pkt.try_append(ns_rr[..]));
+    t.assert_false(
+        dns::async_udp_resolver_on_datagram(res, ref_pkt[..], 5001, 4050000000, out_slot, out_entry),
+        "referral response rejected instead of cached as NODATA",
+    );
+    t.assert_eq(out_slot, -1, "rejected referral leaves no resolved slot");
+    t.assert_eq(dns::async_udp_resolver_inflight_count(res), 1, "rejected referral keeps query pending");
+    dns::async_udp_resolver_release(res, slot_ref);
+
+    qwire.clear();
+    let slot_z, ok_z = dns::async_udp_resolver_start_query(res, "zero.example.com", rfc::DNS_QTYPE_A, 4100000000, 91, qwire);
+    t.assert_true(ok_z && slot_z == 0);
+    let z_tx = goose_core::read_be_u16(qwire[..], 0);
+    var z_pkt: u8[..256] = [];
+    let z_hdr: u8[12] = [
+        ((z_tx >> 8) & 0xFF) as u8, (z_tx & 0xFF) as u8,
+        0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    ];
+    t.assert_true(z_pkt.try_append(z_hdr[..]) && dns::encode_name("zero.example.com", z_pkt));
+    t.assert_true(z_pkt.try_append(qtail[..]));
+    let z_ans: u8[16] = [0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 1, 2, 3, 4];
+    t.assert_true(z_pkt.try_append(z_ans[..]));
+    t.assert_true(dns::async_udp_resolver_on_datagram(res, z_pkt[..], 5002, 4150000000, out_slot, out_entry));
+    t.assert_true(!out_entry.is_negative && out_entry.ttl_sec == 0 && out_entry.ipv4.len == 1, "TTL=0 preserved");
+    dns::async_udp_resolver_release(res, out_slot);
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-core-auth Regression Suite");
     lit::run_case(runner, "1. Auth CR Fixes", test_auth_cr_fixes);
@@ -1130,6 +1359,7 @@ fn run() -> i32 {
     lit::run_case(runner, "6. Lean Retry, RSA & EC Scrub", test_lean_retry_rsa_and_ec_scrub);
     lit::run_case(runner, "7. OpenSSL wbio Cap & Set Groups", test_ossl_wbio_cap_and_set_groups);
     lit::run_case(runner, "8. v0.8 Uring, Timer & Accel Fixes", test_v08_uring_timer_and_accel_fixes);
+    lit::run_case(runner, "9. v0.8 DNS AddrCache & AsyncUdpResolver (Item 23)", test_v08_dns_addr_cache_and_async_udp);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

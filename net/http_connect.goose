@@ -15,6 +15,7 @@ namespace wing_net;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .tcp;
 import .internal;
@@ -249,6 +250,58 @@ fn parse_authority_host_port(
     let port, ok_p = net_internal::parse_strict_port_u16(p_part);
     guard ok_p && host_out.try_set(h_part) else { return host_out, 0, false; }
     return host_out, port, true;
+}
+
+// Parses `host:port`, `[ipv6]:port`, or bare `host`/`[ipv6]` into a zero-copy host slice
+// without copying into a fixed buffer (RFC 9110 Section 7.1, RFC 3986 Section 3.2).
+//
+// Example:
+//   target = "[2001:db8::1]:8443", default_port = 443, req = PortRequirement.Required
+//   returns: "2001:db8::1", 8443, true
+fn parse_authority_host_port_slice(
+    target:       const u8[:],
+    default_port: u16,
+    req:          PortRequirement,
+) -> const u8[:], u16, bool {
+    let trimmed = target.trim_lws();
+    guard trimmed.len > 0 && !net_internal::has_ctrl_or_space_bytes(trimmed) else {
+        return "", 0, false;
+    }
+    if trimmed[0] == '[' {
+        let close_i = trimmed.index_of_byte(']');
+        guard close_i > 1 && close_i < trimmed.len else { return "", 0, false; }
+        let inner = trimmed[1..close_i];
+        let _, ok_v6 = url::parse_ipv6_addr(inner);
+        guard ok_v6 else { return "", 0, false; }
+        let after_bracket = close_i + 1;
+        if after_bracket == trimmed.len {
+            guard req == PortRequirement.Optional && default_port > 0 else { return "", 0, false; }
+            return inner, default_port, true;
+        }
+        let port_start = close_i + 2;
+        guard after_bracket < trimmed.len && port_start < trimmed.len && trimmed[after_bracket] == ':' else {
+            return "", 0, false;
+        }
+        let port, ok_p = net_internal::parse_strict_port_u16(trimmed[port_start..]);
+        guard ok_p else { return "", 0, false; }
+        return inner, port, true;
+    }
+
+    let col = trimmed.index_of_byte(':');
+    if col < 0 {
+        guard req == PortRequirement.Optional && default_port > 0 else { return "", 0, false; }
+        guard net_internal::is_valid_unbracketed_host(trimmed) else { return "", 0, false; }
+        return trimmed, default_port, true;
+    }
+    guard col > 0 && col < trimmed.len else { return "", 0, false; }
+    let h_part = trimmed[..col];
+    let p_part = trimmed[col + 1..];
+    guard net_internal::is_valid_unbracketed_host(h_part) && !p_part.contains_byte(':') else {
+        return "", 0, false;
+    }
+    let port, ok_p = net_internal::parse_strict_port_u16(p_part);
+    guard ok_p else { return "", 0, false; }
+    return h_part, port, true;
 }
 
 // Decodes an HTTP `Proxy-Authorization: Basic <base64(login:password)>` credential header.

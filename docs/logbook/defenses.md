@@ -479,7 +479,7 @@ manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:979](../../grpc/client.goose#L979):
+- [grpc/client.goose:1033](../../grpc/client.goose#L1033):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -494,20 +494,20 @@ manually.
 
 ## connect-err-poison
 
-- [net/http_connect.goose:142](../../net/http_connect.goose#L142) (`should_close_connection_on_connect_error`):
+- [net/http_connect.goose:143](../../net/http_connect.goose#L143) (`should_close_connection_on_connect_error`):
   Marks failed or 407 CONNECT sockets for closure so untrusted proxy state
   cannot return to pool.
 
 ## connect-header-snapshot
 
-- [net/http_connect.goose:68](../../net/http_connect.goose#L68) (`sanitize_tunnel_headers_for_origin`):
+- [net/http_connect.goose:69](../../net/http_connect.goose#L69) (`sanitize_tunnel_headers_for_origin`):
   Checks Connection nominations against an immutable copy and zeroizes
   scratch/raw_buf on compaction; in-place writes corrupt Connection values and
   leak Proxy-Authorization.
 
 ## connect-prefix-smuggle
 
-- [net/http_connect.goose:99](../../net/http_connect.goose#L99) (`verify_connect_tunnel_response`):
+- [net/http_connect.goose:100](../../net/http_connect.goose#L100) (`verify_connect_tunnel_response`):
   Fails closed with TunnelBufferedTooManyBytes on trailing bytes after CONNECT
   200 CRLFCRLF and rejects non-200 replies.
 
@@ -667,7 +667,7 @@ manually.
 
 ## diag-crlf-escape
 
-- [http/headers.goose:130](../../http/headers.goose#L130) (`escape_diagnostic_control_chars`):
+- [http/headers.goose:224](../../http/headers.goose#L224) (`escape_diagnostic_control_chars`):
   Escapes CR, LF, NUL, and control bytes in untrusted tokens so diagnostic logs
   cannot forge entries.
 
@@ -716,6 +716,13 @@ manually.
   Rejects backward clock skew and saturates ttl + stale_ttl_sec in u64; removing
   either returns Fresh for future timestamps or wraps large TTLs past expiry.
 
+## dns-nxdomain-quota
+
+- [dns/cache.goose:250](../../dns/cache.goose#L250) (`AddrCache`):
+  Caps negative entries at `max_negative_entries` and prevents negative inserts
+  from evicting fresh unrelated positive entries so NXDOMAIN floods cannot flush
+  hot positive entries.
+
 ## dns-ttl-msb-clamp
 
 - [dns/internal.goose:1089](../../dns/internal.goose#L1089) (`process_answer_rr`):
@@ -738,8 +745,8 @@ manually.
 ## dos-calm-abort
 
 - [wire/hpack.goose:463](../../wire/hpack.goose#L463):
-  Stop on ENHANCE_YOUR_CALM like http2::decode_hpack_to_map_loop so oversized
-  blocks cannot force post-limit Huffman decoding or dynamic table inserts.
+  Stop on ENHANCE_YOUR_CALM to block post-limit decoding; RFC 9113 Section 4.3
+  requires COMPRESSION_ERROR when aborting before end of src.
 
 ## dpop-alg-jwk-binding
 
@@ -876,7 +883,7 @@ manually.
 
 ## err-token-sanitize
 
-- [http/headers.goose:299](../../http/headers.goose#L299) (`sanitize_untrusted_for_error`):
+- [http/headers.goose:393](../../http/headers.goose#L393) (`sanitize_untrusted_for_error`):
   Replaces CTL, CR, LF, DEL, and non-printable bytes with '?' in untrusted error
   text.
 
@@ -989,6 +996,12 @@ manually.
   even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
   with RST_STREAM(REFUSED_STREAM) without closing the connection.
 
+## grpc-ka-nonblocking-poll
+
+- [grpc/client.goose:1275](../../grpc/client.goose#L1275):
+  Never return 0 to recv_slice because blocking TCP sockets treat timeout_ms ==
+  0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
+
 ## grpc-lpm-min-len
 
 - [grpc/server_internal.goose:657](../../grpc/server_internal.goose#L657) (`decode_and_validate_single_lpm`):
@@ -1045,7 +1058,7 @@ manually.
 
 ## grpc-path-cap
 
-- [grpc/client.goose:105](../../grpc/client.goose#L105) (`build_request_headers`):
+- [grpc/client.goose:114](../../grpc/client.goose#L114) (`build_request_headers`):
   Sizes path_buf to u8[..288] (max 258 bytes for two 128-byte segments plus
   slashes) so oversized names cannot abort.
 
@@ -1178,7 +1191,7 @@ manually.
 
 ## h1-request-line-syntax
 
-- [http/headers.goose:898](../../http/headers.goose#L898) (`is_valid_request_line`):
+- [http/headers.goose:992](../../http/headers.goose#L992) (`is_valid_request_line`):
   Validates request-line = method SP request-target SP HTTP-version and requires
   CRLF so malformed request lines cannot reach body framing (RFC 9112 §3, §3.1,
   §2.3).
@@ -1251,7 +1264,7 @@ manually.
 - [http2/connection.goose:618](../../http2/connection.goose#L618) (`validate_data_stream_state`):
   Rejects non-empty DATA frames on 205 and any DATA on 204/304/1xx responses
   (RFC 9113 §8.1.1, RFC 9110 §15.3.6); empty 205 completion DATA stays valid.
-- [proxy/h2_upstream.goose:1875](../../proxy/h2_upstream.goose#L1875) (`validate_up_data_stream_state`):
+- [proxy/h2_upstream.goose:1886](../../proxy/h2_upstream.goose#L1886) (`validate_up_data_stream_state`):
   Rejects upstream DATA frames on 204/205/304/1xx responses before queuing body
   events so the proxy cannot forward content for bodyless statuses.
 
@@ -1592,7 +1605,7 @@ manually.
 
 ## header-arena-slice-guard
 
-- [http/headers.goose:1108](../../http/headers.goose#L1108) (`resolve_entry_name_buf`):
+- [http/headers.goose:1202](../../http/headers.goose#L1202) (`resolve_entry_name_buf`):
   Dispatches HEADER_SRC_ARENA against spill_raw bounds instead of map.raw_buf so
   compaction and has_header never OOB-slice spilled entries.
 
@@ -1622,14 +1635,14 @@ manually.
 
 ## header-keepalive-zeroize
 
-- [http/headers.goose:554](../../http/headers.goose#L554):
+- [http/headers.goose:648](../../http/headers.goose#L648):
   Zeroizes raw_buf before clearing whenever sensitive credentials
   (Authorization, Cookie, Set-Cookie, challenges) or unparsed failed wire bytes
   were present.
 
 ## header-presence-empty-val
 
-- [http/headers.goose:1272](../../http/headers.goose#L1272) (`has_header_slices`):
+- [http/headers.goose:1366](../../http/headers.goose#L1366) (`has_header_slices`):
   Checks inline slots and entry names instead of value length so empty first
   Host headers cannot bypass duplicate Host rejection.
 
@@ -2167,7 +2180,7 @@ manually.
 
 ## pp2-unspec-transport
 
-- [net/proxy_protocol.goose:303](../../net/proxy_protocol.goose#L303) (`encode_proxy_v2_fam_trans`):
+- [net/proxy_protocol.goose:451](../../net/proxy_protocol.goose#L451) (`encode_proxy_v2_fam_trans`):
   Forces PP2_TRANS_UNSPEC (0x00) whenever family is Unspec; emitting 0x01 fails
   strict parse_proxy_v2_family_transport validation and breaks LOCAL/Unspec
   round-trips.
@@ -2723,7 +2736,7 @@ manually.
 
 ## sensitive-header-strip
 
-- [http/headers.goose:2112](../../http/headers.goose#L2112) (`remove_sensitive_headers`):
+- [http/headers.goose:2206](../../http/headers.goose#L2206) (`remove_sensitive_headers`):
   Removes entries marked sensitive or matching the credential heuristic from
   stack entries, rewriting kept bytes through a zeroized scratch buffer. ARENA
   entries whose names live in spill_raw are checked by name_hash; skipping that
@@ -2731,7 +2744,7 @@ manually.
 
 ## sensitive-header-strip-arena
 
-- [http/headers.goose:2143](../../http/headers.goose#L2143) (`remove_sensitive_headers_spill`):
+- [http/headers.goose:2237](../../http/headers.goose#L2237) (`remove_sensitive_headers_spill`):
   Same strip across map.entries and arena.spill_entries, then compacts spill_raw
   and re-adds surviving spill names to bloom. Omitting bloom re-add hides kept
   spilled headers; failing to filter either table leaves credentials reachable.

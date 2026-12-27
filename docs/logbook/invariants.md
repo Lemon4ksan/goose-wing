@@ -211,6 +211,12 @@ manually.
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
 
+## grpc-idle-keepalive
+
+- [grpc/client.goose:1378](../../grpc/client.goose#L1378):
+  Return IdleTimeout even when deadline_mono_ns == 0 so long-lived streams
+  without a deadline stay open across idle read slices.
+
 ## grpc-lpm-transactional
 
 - [grpc/framing.goose:39](../../grpc/framing.goose#L39) (`try_encode_lpm`):
@@ -232,7 +238,7 @@ manually.
 
 ## grpc-status-parse
 
-- [grpc/client.goose:304](../../grpc/client.goose#L304) (`parse_status_code`):
+- [grpc/client.goose:313](../../grpc/client.goose#L313) (`parse_status_code`):
   Returns 2 (Unknown) on empty or non-numeric grpc-status strings so malformed
   error statuses cannot masquerade as 0 (Ok).
 
@@ -388,7 +394,7 @@ manually.
 
 ## header-304-merge-rollback
 
-- [http/headers.goose:2484](../../http/headers.goose#L2484) (`try_merge_with_headers_304`):
+- [http/headers.goose:2578](../../http/headers.goose#L2578) (`try_merge_with_headers_304`):
   Snapshots cached_headers and restores it if any replacement append fails
   capacity, so callers see the complete merged cache or the original. The first
   pass removes cached headers only for names supplied by mergeable 304 entries;
@@ -397,7 +403,7 @@ manually.
 
 ## header-bloom-membership
 
-- [http/headers.goose:152](../../http/headers.goose#L152) (`HeaderBloomFilter`):
+- [http/headers.goose:246](../../http/headers.goose#L246) (`HeaderBloomFilter`):
   Every live header name in both map.entries and arena.spill_entries must be
   added at parse/append time and re-added after compaction; a missing add makes
   might_have_header false-negative and hides a stored header. A true result is
@@ -407,7 +413,7 @@ manually.
 
 ## header-map-index-sync
 
-- [http/headers.goose:513](../../http/headers.goose#L513) (`HeaderMap`):
+- [http/headers.goose:607](../../http/headers.goose#L607) (`HeaderMap`):
   `inline_slots` maps each well-known slot to the first index in `entries` (0xFF
   = absent) and `next_idx` links duplicates. `header_contains_comma` mirrors
   CONTAINS_COMMA per entry and must stay parallel on push, overwrite, and
@@ -418,7 +424,7 @@ manually.
 
 ## header-raw-shift-offsets
 
-- [http/headers.goose:1600](../../http/headers.goose#L1600) (`shift_raw_buf_left`):
+- [http/headers.goose:1694](../../http/headers.goose#L1694) (`shift_raw_buf_left`):
   Shifts values_begin/values_end independently of name_begin so obs-folded
   values relocated past from_offset stay in bounds after compaction.
 
@@ -515,7 +521,7 @@ manually.
   decode_hpack_table_size_update permits at most 16 size updates at block start.
   Non-compression/non-calm errors latch in first_err so dt updates keep
   decoding, and pending shrunk table acks are checked before returning.
-- [wire/hpack.goose:427](../../wire/hpack.goose#L427) (`decode_hpack_to_map`):
+- [wire/hpack.goose:434](../../wire/hpack.goose#L434) (`decode_hpack_to_map`):
   Rejects pending or oversized dynamic table size updates after loop exit so
   empty or update-only blocks cannot bypass RFC 7541 Section 4.2.
 
@@ -571,7 +577,7 @@ manually.
 
 ## overflow-arena-reset
 
-- [http/headers.goose:233](../../http/headers.goose#L233) (`reset_overflow_arena`):
+- [http/headers.goose:327](../../http/headers.goose#L327) (`reset_overflow_arena`):
   the live spill_raw and spill_url slices are secure-zeroized before clear;
   spill_entries is dropped because its name/value bytes live in spill_raw.
   parse_url_with_overflow also zeroizes the live spill_url slice before its

@@ -18,6 +18,7 @@ namespace wing_net;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .internal;
 import .proxy_protocol_internal;
@@ -60,6 +61,20 @@ struct ProxySslInfo {
     client_cn:     u8[..128] = [],
     sig_alg:       u8[..32]  = [],
     key_alg:       u8[..32]  = [],
+}
+
+enum ProxyProtoStatus {
+    Ok,
+    NeedMore,
+    Invalid,
+}
+
+struct ProxyHeaderIp {
+    is_local: bool        = false,
+    src_ip:   url::IpAddr = url::IpAddr { .. },
+    dst_ip:   url::IpAddr = url::IpAddr { .. },
+    src_port: u16         = 0,
+    dst_port: u16         = 0,
 }
 
 struct ProxyHeader {
@@ -298,6 +313,139 @@ fn parse_proxy_v2(wire: const u8[:]) -> ProxyHeader, i64, bool {
     }
 
     return hdr, total_required, true;
+}
+
+checkfree fn validate_pp2_ssl_tlv_framing(val: const u8[:]) -> bool {
+    guard val.len >= 5 else { return false; }
+    var off: i64 = 5;
+    while off >= 0 && off <= val.len - 3 {
+        let sub_len = goose_core::read_be_u16(val, off + 1) as i64;
+        let sub_start = off + 3;
+        guard sub_len >= 0 && sub_start <= val.len && sub_len <= val.len - sub_start else {
+            return false;
+        }
+        off = sub_start + sub_len;
+    }
+    return off == val.len;
+}
+
+fn validate_pp2_tlvs_light(wire: const u8[:], tlv_start: i64, tlv_limit: i64) -> bool {
+    guard tlv_start >= 0 && tlv_limit >= tlv_start && tlv_limit <= wire.len else { return false; }
+    var seen_ssl = false;
+    var off = tlv_start;
+    while off >= 0 && off <= tlv_limit - 3 {
+        let tlv_type = wire[off];
+        let tlv_len = goose_core::read_be_u16(wire, off + 1) as i64;
+        let val_start = off + 3;
+        guard tlv_len >= 0 && val_start <= tlv_limit && tlv_len <= tlv_limit - val_start else {
+            return false;
+        }
+        let val_end = val_start + tlv_len;
+        if tlv_type == net_internal::PP2_TYPE_CRC32C {
+            guard tlv_len == 4 else { return false; }
+            let expected = goose_core::read_be_u32(wire, val_start);
+            let actual = net_internal::compute_proxy_v2_crc32c(wire, tlv_limit, val_start);
+            guard actual == expected else { return false; }
+        } else if tlv_type == net_internal::PP2_TYPE_SSL {
+            guard !seen_ssl && validate_pp2_ssl_tlv_framing(wire[val_start..val_end]) else {
+                return false;
+            }
+            seen_ssl = true;
+        }
+        off = val_end;
+    }
+    return off == tlv_limit;
+}
+
+checkfree inline fn populate_pp2_ip_addrs(
+    wire: const u8[:],
+    fam:  ProxyAddressFamily,
+    out:  ProxyHeaderIp&,
+) {
+    if fam == ProxyAddressFamily.Inet4 {
+        guard wire.len >= 28 else { return; }
+        out.src_ip = url::IpAddr {
+            family: url::IpFamily.V4,
+            bytes:  [wire[16], wire[17], wire[18], wire[19], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        out.dst_ip = url::IpAddr {
+            family: url::IpFamily.V4,
+            bytes:  [wire[20], wire[21], wire[22], wire[23], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        out.src_port = goose_core::read_be_u16(wire, 24);
+        out.dst_port = goose_core::read_be_u16(wire, 26);
+    } else if fam == ProxyAddressFamily.Inet6 {
+        guard wire.len >= 52 else { return; }
+        var src6 = url::IpAddr { family: url::IpFamily.V6, .. };
+        var dst6 = url::IpAddr { family: url::IpFamily.V6, .. };
+        for i in 16 {
+            src6.bytes[i] = wire[16 + i];
+            dst6.bytes[i] = wire[32 + i];
+        }
+        out.src_ip = src6;
+        out.dst_ip = dst6;
+        out.src_port = goose_core::read_be_u16(wire, 48);
+        out.dst_port = goose_core::read_be_u16(wire, 50);
+    }
+}
+
+// Streaming PROXY Protocol v2 parser extracting binary IP endpoints without copying TLVs or
+// ASCII addresses (HAProxy §2.2). Distinguishes truncated input (`NeedMore`) from malformed
+// input (`Invalid`); always leaves `out` reset and `consumed = 0` on non-`Ok` status.
+//
+// Example:
+//   wire = "\x0d\x0a\x0d\x0a\x00\x0d\x0a\x51\x55\x49\x54\x0a\x21\x11\x00\x0c..."
+//   returns: ProxyProtoStatus.Ok, consumed = 28, out.src_ip = 198.51.100.7
+fn parse_proxy_v2_ip(
+    wire:     const u8[:],
+    out:      ProxyHeaderIp&,
+    consumed: i64&,
+) -> ProxyProtoStatus {
+    out = ProxyHeaderIp { .. };
+    consumed = 0;
+    let pre_n = min(wire.len, 12);
+    for i in pre_n {
+        if wire[i] != net_internal::PROXY_V2_PREAMBLE[i] {
+            return ProxyProtoStatus.Invalid;
+        }
+    }
+    if wire.len >= 13 {
+        let _, ok_c = net_internal::parse_proxy_v2_command(wire[12]);
+        guard ok_c else { return ProxyProtoStatus.Invalid; }
+    }
+    if wire.len >= 14 {
+        let _, _, ok_ft = net_internal::parse_proxy_v2_family_transport(wire[13]);
+        guard ok_ft else { return ProxyProtoStatus.Invalid; }
+    }
+    guard wire.len >= 16 else { return ProxyProtoStatus.NeedMore; }
+
+    let cmd, _ = net_internal::parse_proxy_v2_command(wire[12]);
+    let fam, _, _ = net_internal::parse_proxy_v2_family_transport(wire[13]);
+    let payload_len = goose_core::read_be_u16(wire, 14) as i64;
+    let total = goose_core::add_sat_i64(16, payload_len);
+    if cmd == ProxyCommand.Local {
+        guard wire.len >= total else { return ProxyProtoStatus.NeedMore; }
+        out.is_local = true;
+        consumed = total;
+        return ProxyProtoStatus.Ok;
+    }
+    let addr_len: i64 = match fam {
+        Inet4 => 12,
+        Inet6 => 36,
+        Unix => 216,
+        _ => 0,
+    };
+    guard payload_len >= addr_len else { return ProxyProtoStatus.Invalid; }
+    guard wire.len >= total else { return ProxyProtoStatus.NeedMore; }
+
+    let tlv_start = goose_core::add_sat_i64(16, addr_len);
+    if validate_pp2_tlvs_light(wire, tlv_start, total) {
+        out.is_local = false;
+        populate_pp2_ip_addrs(wire, fam, out);
+        consumed = total;
+        return ProxyProtoStatus.Ok;
+    }
+    return ProxyProtoStatus.Invalid;
 }
 
 // Defense(pp2-unspec-transport): Forces PP2_TRANS_UNSPEC (0x00) whenever family is Unspec;
