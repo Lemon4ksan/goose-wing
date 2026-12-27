@@ -60,8 +60,7 @@ struct Host {
 
 inline fn make_host_rx_scratch() -> u8[>..] {
     var buf: u8[>..] = [];
-    let zero: u8 = 0;
-    push_n(buf, zero, net_internal::NET_HOST_RX_CAP);
+    net_internal::ensure_rx_scratch(buf);
     return buf;
 }
 

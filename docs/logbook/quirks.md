@@ -122,6 +122,15 @@ manually.
   a probing PATH_CHALLENGE; dplpmtud_state transitions share the same 1-RTT
   builder.
 
+## uring-defer-taskrun-batch-cap
+
+- [net/poller.goose:576](../../net/poller.goose#L576) (`uring_poll_open`):
+  Linux io_uring DEFER_TASKRUN caps io_run_local_work() to ~20-40 items when
+  min_complete <= 1, stranding remaining IORING_POLL_ADD_MULTI completions until
+  extra io_uring_enter calls. SINGLE_ISSUER | COOP_TASKRUN | TASKRUN_FLAG |
+  SUBMIT_ALL suppresses IPIs while draining the full ready batch in a single
+  io_uring_enter.
+
 ## wsapoll-sharding
 
 - [net/io_host_internal.goose:494](../../net/io_host_internal.goose#L494) (`host_epoll_shard_cap`):

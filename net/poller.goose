@@ -573,6 +573,11 @@ inline fn uring_poller_queue_remove(up: UringPoller&, old_tag: u64) {
     let _ = up.pending_sqes.try_push(rm_sqe);
 }
 
+// Quirk(uring-defer-taskrun-batch-cap): Linux io_uring DEFER_TASKRUN caps
+// io_run_local_work() to ~20-40 items when min_complete <= 1, stranding
+// remaining IORING_POLL_ADD_MULTI completions until extra io_uring_enter calls.
+// SINGLE_ISSUER | COOP_TASKRUN | TASKRUN_FLAG | SUBMIT_ALL suppresses IPIs while
+// draining the full ready batch in a single io_uring_enter.
 fn uring_poll_open(up: UringPoller&, entries: u32 = 1024) -> bool {
     up.ring_fd = -1;
     up.multishot_poll = true;
@@ -581,7 +586,7 @@ fn uring_poll_open(up: UringPoller&, entries: u32 = 1024) -> bool {
     guard uring_is_available() else { return false; }
     let fast_flags = net_internal::URING_SETUP_SINGLE_ISSUER
         | net_internal::URING_SETUP_COOP_TASKRUN
-        | net_internal::URING_SETUP_DEFER_TASKRUN
+        | net_internal::URING_SETUP_TASKRUN_FLAG
         | net_internal::URING_SETUP_SUBMIT_ALL;
     var rfd = net_internal::native_uring_create(entries, fast_flags);
     if rfd < 0 {

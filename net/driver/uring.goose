@@ -103,6 +103,7 @@ const URING_OP_SEND_ZC:      u8 = 47; // Zero-copy send (Linux IORING_OP_SEND_ZC
 // io_uring setup flags
 const URING_SETUP_SUBMIT_ALL:    u32 = 1 << 7;
 const URING_SETUP_COOP_TASKRUN:  u32 = 1 << 8;
+const URING_SETUP_TASKRUN_FLAG:  u32 = 1 << 9;
 const URING_SETUP_SINGLE_ISSUER: u32 = 1 << 12;
 const URING_SETUP_DEFER_TASKRUN: u32 = 1 << 13;
 
