@@ -1,11 +1,11 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 446 243253 170890 1970044 22391 -1 0
+TOTAL 446 243585 171128 1972550 22407 -1 0
 DIR . 10 525 530 2761 78 0
 DIR auth 24 8339 6575 68737 1118 0
 DIR cli 6 3082 2374 24886 129 0
 DIR client 30 20409 13285 159728 1102 0
 DIR cookie 8 4543 3194 36259 517 0
-DIR core 57 20974 14295 195443 1886 0
+DIR core 57 21110 14395 196532 1894 0
 DIR dns 6 1925 1511 14756 347 0
 DIR fingerprint 8 2442 1565 18085 353 0
 DIR grpc 11 8690 6265 68172 714 0
@@ -13,7 +13,7 @@ DIR h1 7 4817 3717 41485 519 0
 DIR http 57 24081 18698 194244 3365 0
 DIR http2 9 7727 5288 59416 655 0
 DIR http3 10 9264 6351 71361 673 0
-DIR net 42 20729 15144 168639 2010 0
+DIR net 42 20925 15282 170056 2018 0
 DIR proxy 7 10130 6524 76335 471 0
 DIR quic 21 20010 13040 155065 1401 0
 DIR realtime 10 6267 4494 48892 756 0
@@ -187,7 +187,7 @@ FILE http3/qpack_internal.goose 661 487 5400 54 74 -1 0
 FILE http3/server_session.goose 3509 2506 26391 143 71 -1 0
 FILE http3/stream_internal.goose 1055 694 8268 50 66 -1 0
 FILE http3/types.goose 203 26 1224 18 13 -1 0
-FILE net/accel.goose 968 758 7765 35 78 -1 0
+FILE net/accel.goose 1005 786 8047 35 78 -1 0
 FILE net/driver.goose 12 12 76 18 100 -1 0
 FILE net/dst.goose 741 412 5864 62 56 -1 0
 FILE net/dst_internal.goose 671 476 5728 13 71 -1 0
@@ -196,13 +196,13 @@ FILE net/goose_io.goose 1755 1320 15827 51 75 -1 0
 FILE net/happy_eyeballs.goose 585 360 3997 67 62 -1 0
 FILE net/http_connect.goose 218 170 1587 45 78 -1 0
 FILE net/internal.goose 536 343 4562 27 64 -1 0
-FILE net/io_host.goose 596 416 5351 37 70 -1 0
+FILE net/io_host.goose 603 421 5385 37 70 -1 0
 FILE net/io_host_internal.goose 787 596 7013 60 76 -1 0
-FILE net/io_host_loop_internal.goose 1067 678 8802 70 64 -1 0
+FILE net/io_host_loop_internal.goose 1075 688 8867 70 64 -1 0
 FILE net/isolation.goose 124 78 881 38 63 -1 0
 FILE net/masque.goose 801 636 6825 129 79 -1 0
-FILE net/poller.goose 533 394 4669 42 74 -1 0
-FILE net/poller_internal.goose 862 633 6964 20 73 -1 0
+FILE net/poller.goose 596 430 5095 44 72 -1 0
+FILE net/poller_internal.goose 889 654 7169 20 74 -1 0
 FILE net/pool.goose 894 522 5939 94 58 -1 0
 FILE net/pool_internal.goose 570 415 4382 19 73 -1 0
 FILE net/proxy.goose 149 123 1317 18 83 -1 0
@@ -442,7 +442,7 @@ FILE core/time/duration.goose 131 130 1098 18 99 -1 0
 FILE core/time/format.goose 345 318 3533 50 92 -1 0
 FILE core/time/gcra.goose 139 67 927 32 48 -1 0
 FILE core/time/sim.goose 79 57 488 18 72 -1 0
-FILE core/time/tick_timer.goose 51 43 425 7 84 -1 0
+FILE core/time/tick_timer.goose 187 143 1514 15 76 -1 0
 FILE core/time/time.goose 204 147 1923 23 72 -1 0
 FILE core/time/token_bucket.goose 45 36 372 10 80 -1 0
 FILE http/cache/cache_control.goose 241 171 1759 64 71 -1 0
@@ -467,7 +467,7 @@ FILE net/driver/rio.goose 205 112 1426 36 55 -1 0
 FILE net/driver/rio_hs_internal.goose 474 410 3608 27 86 -1 0
 FILE net/driver/smartnic.goose 178 79 1185 19 44 -1 0
 FILE net/driver/types.goose 89 40 482 24 45 -1 0
-FILE net/driver/uring.goose 425 311 3277 64 73 -1 0
+FILE net/driver/uring.goose 479 349 3682 70 73 -1 0
 SCOPE L0_Plaintext_GET bench 59696 41545 14762 2 881232352
 SCOPE L0_Plaintext_GET_Memoized bench 56269 39756 10917 2 614288673
 SCOPE L0_Plaintext_GET::http1.framing stage 28274 21543 1234 0 34890116

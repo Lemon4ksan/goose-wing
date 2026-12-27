@@ -57,6 +57,7 @@ structure UringSqe where
   op_flags : UInt32 := 0
   user_data : UInt64 := 0
   buf_index : UInt16 := 0
+  splice_fd_in : Int32 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure ReactorAccelRuntime where
@@ -99,6 +100,10 @@ structure ReactorAccelRuntime where
   tx_large_free_len : Int32 := 0
   rio_tx_close_queue : Array Int64 := #[]
   uring_sqe_batch : Array UringSqe := #[]
+  ext_gen_keys : Array UInt32 := (Array.replicate 1024 (0))
+  ext_gen_vals : Array UInt16 := (Array.replicate 1024 (0))
+  ext_gen_epoch : UInt16 := 1
+  ext_gen_counter : UInt16 := 1
   slab : Array UInt8 := (#[] : Array UInt8)
   deriving DecidableEq, Repr, Inhabited
 

@@ -93,7 +93,7 @@ manually.
 
 ## multi-shard-poll
 
-- [net/io_host_loop_internal.goose:536](../../net/io_host_loop_internal.goose#L536) (`poll_multi_epoll_shards`):
+- [net/io_host_loop_internal.goose:554](../../net/io_host_loop_internal.goose#L554) (`poll_multi_epoll_shards`):
   Drains every non-empty shard with timeout 0 first, then sleeps at most 5 ms on
   the first non-empty shard only if all shards returned 0. Prevents a blocking
   wait on shard 0 from starving sockets on higher shards.

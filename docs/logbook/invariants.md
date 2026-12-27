@@ -381,7 +381,7 @@ manually.
 
 ## half-close-preservation
 
-- [net/io_host_loop_internal.goose:447](../../net/io_host_loop_internal.goose#L447) (`handle_readiness_slot_event`):
+- [net/io_host_loop_internal.goose:467](../../net/io_host_loop_internal.goose#L467) (`handle_readiness_slot_event`):
   Preserves slots on POLL_HANGUP while POLL_WRITE is active or unread bytes
   remain (!rx_paused && !eof_received); closes only on POLL_ERROR when
   paused/EOF or POLL_HANGUP without POLL_WRITE after EOF.
@@ -785,7 +785,7 @@ manually.
 
 ## uring-accept-rearm
 
-- [net/io_host_loop_internal.goose:1031](../../net/io_host_loop_internal.goose#L1031) (`is_transient_uring_accept_err`):
+- [net/io_host_loop_internal.goose:1043](../../net/io_host_loop_internal.goose#L1043) (`is_transient_uring_accept_err`):
   Treats Linux -4 (EINTR), -11 (EAGAIN), -71 (EPROTO), and -103 (ECONNABORTED)
   as transient so dispatch_uring_accept_cqe re-arms multishot accept when F_MORE
   == 0 instead of dropping the listener.
@@ -813,7 +813,7 @@ manually.
 
 ## uring-multishot-rearm
 
-- [net/io_host_loop_internal.goose:949](../../net/io_host_loop_internal.goose#L949) (`dispatch_uring_recv_cqe`):
+- [net/io_host_loop_internal.goose:963](../../net/io_host_loop_internal.goose#L963) (`dispatch_uring_recv_cqe`):
   Clears rx_armed/rx_canceling and re-arms via sync_slot_interest only when
   URING_CQE_F_MORE == 0 on valid, unpaused, non-EOF slots, preventing duplicate
   SQEs and silent read stalls.
@@ -833,10 +833,10 @@ manually.
 
 ## virtual-link-snapshot
 
-- [net/io_host_loop_internal.goose:228](../../net/io_host_loop_internal.goose#L228) (`dispatch_virtual_links`):
-  Snapshots the virt_head intrusive list into batch before dispatch so callbacks
-  adding or removing virtual links during event delivery do not corrupt
-  traversal.
+- [net/io_host_loop_internal.goose:257](../../net/io_host_loop_internal.goose#L257) (`dispatch_virtual_links`):
+  Snapshots the virt_head intrusive list into host.virt_batch before dispatch so
+  callbacks adding or removing virtual links during event delivery do not
+  corrupt traversal and polls allocate zero memory.
 
 ## wake-token-gen
 

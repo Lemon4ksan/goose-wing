@@ -42,6 +42,15 @@ extern fn native_uring_register_files(
     fds:     const i32&,
     count:   u32,
 ) -> i32 = "wing_uring_register_files";
+extern fn native_uring_register_files_sparse(
+    ring_fd:  i64,
+    nr_slots: u32,
+) -> i32 = "wing_uring_register_files_sparse";
+extern fn native_uring_register_files_update(
+    ring_fd: i64,
+    offset:  u32,
+    fds:     const i32[:],
+) -> i32 = "wing_uring_register_files_update";
 extern fn native_uring_unregister_files(ring_fd: i64) -> i32 = "wing_uring_unregister_files";
 extern fn native_uring_has_fast_poll(ring_fd: i64) -> i32 = "wing_uring_has_fast_poll";
 extern fn native_uring_stage_sqes(ring_fd: i64, sqes: const UringSqe[:]) -> i32 = "wing_uring_stage_sqes";
@@ -61,7 +70,9 @@ extern fn native_uring_alloc_pbuf_ring(
 ) -> i32 = "wing_uring_alloc_pbuf_ring";
 extern fn native_uring_free_pbuf_ring(handle: u64) = "wing_uring_free_pbuf_ring";
 extern fn native_uring_read_pbuf(handle: u64, bid: u16, len: i32, dst: u8[:]) -> i32 = "wing_uring_read_pbuf";
+extern fn native_uring_pbuf_addr(handle: u64, bid: u16) -> u64 = "wing_uring_pbuf_addr";
 extern fn native_uring_recycle_pbuf(handle: u64, bid: u16) = "wing_uring_recycle_pbuf";
+extern fn native_uring_recycle_pbuf_batch(handle: u64, bids: const u16[:]) = "wing_uring_recycle_pbuf_batch";
 extern fn native_uring_slice_addr(buf: const u8[:]) -> u64 = "wing_uring_slice_addr";
 
 // Registered I/O vector for IORING_REGISTER_BUFFERS
@@ -86,7 +97,14 @@ const URING_OP_ASYNC_CANCEL: u8 = 14;
 const URING_OP_CONNECT:      u8 = 16;
 const URING_OP_SEND:         u8 = 26;
 const URING_OP_RECV:         u8 = 27;
+const URING_OP_SPLICE:       u8 = 34; // Async pipe/socket splice (Linux IORING_OP_SPLICE)
 const URING_OP_SEND_ZC:      u8 = 47; // Zero-copy send (Linux IORING_OP_SEND_ZC)
+
+// io_uring setup flags
+const URING_SETUP_SUBMIT_ALL:    u32 = 1 << 7;
+const URING_SETUP_COOP_TASKRUN:  u32 = 1 << 8;
+const URING_SETUP_SINGLE_ISSUER: u32 = 1 << 12;
+const URING_SETUP_DEFER_TASKRUN: u32 = 1 << 13;
 
 // io_uring register opcodes & kernel feature flags (uSockets io_uring engine)
 const URING_REGISTER_BUFFERS:   u32 = 0;
@@ -95,6 +113,7 @@ const URING_REGISTER_FILES:     u32 = 2;
 const URING_UNREGISTER_FILES:   u32 = 3;
 const URING_ACCEPT_MULTISHOT:   u16 = 1 << 0;
 const URING_RECV_MULTISHOT:     u16 = 1 << 1; // IORING_RECV_MULTISHOT
+const URING_POLL_ADD_MULTI:     u32 = 1 << 0; // IORING_POLL_ADD_MULTI (sqe.len)
 const URING_FEAT_FAST_POLL:     u32 = 1 << 5;
 
 // io_uring SQE flags
@@ -120,16 +139,17 @@ const URING_NULL_HANDLE:      u64 = 0;
 
 // io_uring submission queue entry (SQE)
 struct UringSqe {
-    opcode:    u8  = URING_OP_NOP,
-    flags:     u8  = 0,
-    ioprio:    u16 = 0,
-    fd:        i32 = -1,
-    off:       u64 = 0,
-    addr:      u64 = 0,
-    len:       u32 = 0,
-    op_flags:  u32 = 0,
-    user_data: u64 = 0,
-    buf_index: u16 = 0,
+    opcode:       u8  = URING_OP_NOP,
+    flags:        u8  = 0,
+    ioprio:       u16 = 0,
+    fd:           i32 = -1,
+    off:          u64 = 0,
+    addr:         u64 = 0,
+    len:          u32 = 0,
+    op_flags:     u32 = 0,
+    user_data:    u64 = 0,
+    buf_index:    u16 = 0,
+    splice_fd_in: i32 = 0,
 }
 
 // io_uring completion queue entry (CQE)
@@ -280,6 +300,28 @@ fn uring_prep_send_slice(sqe: UringSqe&, fd: i32, buf: const u8[:], user_data: u
     uring_prep_send(sqe, fd, native_uring_slice_addr(buf), clamped, user_data, false);
 }
 
+// Prepares an asynchronous `IORING_OP_SPLICE` SQE (`opcode == 34`) moving `nbytes` from `fd_in` to `fd_out`.
+fn uring_prep_splice(
+    sqe:    UringSqe&,
+    fd_in:  i32,
+    fd_out: i32,
+    nbytes: u32,
+    flags:  u32,
+    udata:  u64,
+) {
+    sqe.opcode = URING_OP_SPLICE;
+    sqe.flags = 0;
+    sqe.ioprio = 0;
+    sqe.fd = fd_out;
+    sqe.off = 0xFFFFFFFFFFFFFFFF;
+    sqe.addr = 0xFFFFFFFFFFFFFFFF;
+    sqe.len = nbytes;
+    sqe.op_flags = flags;
+    sqe.user_data = udata;
+    sqe.buf_index = 0;
+    sqe.splice_fd_in = fd_in;
+}
+
 // Submits a slice of SQEs into `ring_fd` via mmap SQ ring and `io_uring_enter`.
 fn uring_submit_sqes(ring_fd: i64, sqes: const UringSqe[:]) -> i32 {
     guard ring_fd >= 0 && sqes.len > 0 else { return -1; }
@@ -315,11 +357,23 @@ fn uring_read_pbuf(handle: u64, bid: u16, len: i32, dst: u8[:]) -> i32 {
     return native_uring_read_pbuf(handle, bid, len, dst);
 }
 
+// Returns the direct virtual address of provided buffer `bid` inside `handle`'s mmap slab.
+fn uring_pbuf_addr(handle: u64, bid: u16) -> u64 {
+    guard handle != 0 else { return 0; }
+    return native_uring_pbuf_addr(handle, bid);
+}
+
 // Returns provided buffer `bid` to the kernel ring tail.
 fn uring_recycle_pbuf(handle: u64, bid: u16) {
     if handle != 0 {
         native_uring_recycle_pbuf(handle, bid);
     }
+}
+
+// Returns a batch of provided buffer IDs to the kernel ring tail with a single release fence.
+fn uring_recycle_pbuf_batch(handle: u64, bids: const u16[:]) {
+    guard handle != 0 && bids.len > 0 else { return; }
+    native_uring_recycle_pbuf_batch(handle, bids);
 }
 
 // Registers fixed preallocated buffers with io_uring (IORING_REGISTER_BUFFERS).
@@ -339,6 +393,18 @@ fn uring_unregister_buffers(ring_fd: i64) -> i32 {
 fn uring_register_files(ring_fd: i64, fds: const i32[:]) -> i32 {
     guard ring_fd >= 0 && fds.len > 0 && fds.len <= 32768 else { return -22; }
     return native_uring_register_files(ring_fd, fds[0], fds.len as u32);
+}
+
+// Registers a sparse direct descriptor table of `nr_slots` empty slots (`IORING_REGISTER_FILES2`).
+fn uring_register_files_sparse(ring_fd: i64, nr_slots: u32) -> i32 {
+    guard ring_fd >= 0 && nr_slots > 0 && nr_slots <= 32768 else { return -22; }
+    return native_uring_register_files_sparse(ring_fd, nr_slots);
+}
+
+// Updates registered direct descriptors starting at `offset` (`IORING_REGISTER_FILES_UPDATE`).
+fn uring_register_files_update(ring_fd: i64, offset: u32, fds: const i32[:]) -> i32 {
+    guard ring_fd >= 0 && fds.len > 0 && fds.len <= 32768 else { return -22; }
+    return native_uring_register_files_update(ring_fd, offset, fds);
 }
 
 // Unregisters fixed direct descriptors previously registered with `uring_register_files`.

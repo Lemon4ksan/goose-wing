@@ -963,6 +963,163 @@ fn test_ossl_wbio_cap_and_set_groups(t: lit::T&) {
     };
 }
 
+struct V08HostEchoDriver {
+    data_events: i32 = 0,
+    last_len:    i64 = 0,
+}
+
+fn wing_core::on_link_event(
+    drv:   flight_core_auth_review::V08HostEchoDriver&,
+    _host: net::Host&,
+    ev:    const core::LinkEvent&,
+) {
+    if ev.kind == core::LinkEventKind.Data {
+        drv.data_events += 1;
+        drv.last_len = ev.data.len;
+    }
+}
+
+fn test_v08_uring_timer_and_accel_fixes(t: lit::T&) {
+    t.run("v0.8 Item 10: ReactorAccelRuntime ext_slot_gen is isolated per instance") { sub =>
+        var a1 = net::ReactorAccelRuntime { .. };
+        var a2 = net::ReactorAccelRuntime { .. };
+        let u2_before = net::reactor_readiness_udata(a2, 2048);
+        let u1_before = net::reactor_readiness_udata(a1, 2048);
+        sub.assert_true(u2_before != 0 && u1_before == u2_before, "initial ext udata matches");
+
+        net::bump_ext_slot_gen(a1, 2048);
+        let u2_after = net::reactor_readiness_udata(a2, 2048);
+        let u1_after = net::reactor_readiness_udata(a1, 2048);
+        sub.assert_eq(u2_after, u2_before, "bump on a1 does not leak into a2");
+        sub.assert_true(u1_after != u1_before, "bump on a1 advances a1 generation");
+
+        let _, ok_a2 = net::filter_readiness_udata_gen(a2, u2_before);
+        let _, ok_a1_stale = net::filter_readiness_udata_gen(a1, u1_before);
+        let _, ok_a1_fresh = net::filter_readiness_udata_gen(a1, u1_after);
+        sub.assert_true(ok_a2, "a2 accepts its unbumped udata");
+        sub.assert_false(ok_a1_stale, "a1 rejects stale udata after bump");
+        sub.assert_true(ok_a1_fresh, "a1 accepts fresh udata after bump");
+
+        let u_oob = net::reactor_readiness_udata(a1, net::REACTOR_ACCEL_SLOTS + net::REACTOR_EXT_GEN_SLOTS);
+        sub.assert_eq(u_oob, 0 as u64, "out-of-range ext slot returns 0");
+    };
+
+    t.run("v0.8 Item 24: IntrusiveTimerWheel O(1) 3600s wheel, re-arm, overflow, and Host hoisted scratch") { sub =>
+        var w = core::IntrusiveTimerWheel { .. };
+        sub.assert_false(core::intrusive_timer_arm(w, -1, 10), "reject negative slot");
+        sub.assert_false(core::intrusive_timer_arm(w, 1, 0), "reject zero delay");
+        sub.assert_false(core::intrusive_timer_arm(w, 1, 4096), "reject delay >= 4096");
+
+        sub.assert_true(core::intrusive_timer_arm(w, 42, 3600), "arm slot 42 for 3600s");
+        var exp: i32[16] = [0; 16];
+        sub.assert_eq(core::intrusive_timer_advance(w, 3599, exp[..]), 0, "no early fire at 3599s");
+        sub.assert_eq(core::intrusive_timer_advance(w, 1, exp[..]), 1, "fires exactly at 3600s");
+        sub.assert_eq(exp[0], 42, "expired slot is 42");
+
+        sub.assert_true(core::intrusive_timer_arm(w, 7, 10), "arm 7 at +10s");
+        sub.assert_true(core::intrusive_timer_arm(w, 8, 5), "arm 8 at +5s");
+        sub.assert_eq(core::intrusive_timer_advance(w, 5, exp[..]), 1, "5s fires 1 slot");
+        sub.assert_eq(exp[0], 8, "slot 8 fires first");
+        sub.assert_eq(core::intrusive_timer_advance(w, 5, exp[..]), 1, "next 5s fires 1 slot");
+        sub.assert_eq(exp[0], 7, "slot 7 fires second");
+
+        // Re-arm and disarm invariants.
+        sub.assert_true(core::intrusive_timer_arm(w, 10, 5), "initial arm 10");
+        sub.assert_true(core::intrusive_timer_arm(w, 10, 20), "re-arm 10 to 20s");
+        sub.assert_true(core::intrusive_timer_arm(w, 11, 5), "arm 11");
+        sub.assert_true(core::intrusive_timer_disarm(w, 11), "disarm 11");
+        sub.assert_false(core::intrusive_timer_disarm(w, 11), "double disarm returns false");
+        sub.assert_eq(core::intrusive_timer_advance(w, 5, exp[..]), 0, "re-armed 10 and disarmed 11 do not fire at 5s");
+        sub.assert_eq(core::intrusive_timer_advance(w, 15, exp[..]), 1, "re-armed 10 fires at 20s");
+        sub.assert_eq(exp[0], 10, "slot 10 expired");
+
+        // Overflow preservation when out_expired is smaller than bucket chain.
+        for s in 5 {
+            sub.assert_true(core::intrusive_timer_arm(w, (100 + s) as i32, 3), "arm batch slot");
+        }
+        var small_exp: i32[2] = [0; 2];
+        let c1 = core::intrusive_timer_advance(w, 3, small_exp[..]);
+        let c2 = core::intrusive_timer_advance(w, 0, small_exp[..]);
+        let c3 = core::intrusive_timer_advance(w, 0, small_exp[..]);
+        let c4 = core::intrusive_timer_advance(w, 0, small_exp[..]);
+        sub.assert_eq(c1 + c2 + c3 + c4, 5, "all 5 overflowed timers drained");
+        sub.assert_eq(w.active_count, 0 as u32, "active_count returns to 0");
+
+        // Host hoisted rx_scratch and virt_batch deliver virtual link data cleanly.
+        let std_cfg = net_internal::TransportDriverConfig {
+            active_kind: net_internal::TransportDriverKind.Standard,
+            is_probed:   true,
+            ..
+        };
+        var host = net::new_host(std_cfg);
+        defer net::close_host(host);
+        sub.assert_eq(host.rx_scratch.len, net_internal::NET_HOST_RX_CAP, "Host pre-allocates rx_scratch");
+        let la, lb, ok_vp = net::open_virtual_pair(host, 1, 2, 10, 20);
+        sub.assert_true(ok_vp, "open_virtual_pair succeeds");
+        let sent, serr = net::link_send(host, la, "hoisted");
+        sub.assert_true(sent == 7 && serr == core::IoError.None, "virtual send succeeds");
+        var drv = V08HostEchoDriver { .. };
+        let dispatched = net::link_poll_dispatch(host, drv, 0, 1000);
+        sub.assert_true(dispatched >= 1 && drv.data_events == 1 && drv.last_len == 7, "virtual rx dispatched");
+        let _ = lb;
+    };
+
+    t.run("v0.8 Items 14 & 25: UringPoller masks/batching and io_uring datapath helpers") { sub =>
+        let zero_mask = net_internal::uring_watch_poll_mask(0);
+        let want_zero = net_internal::URING_POLLERR_MASK
+            | net_internal::URING_POLLHUP_MASK
+            | net_internal::URING_POLLRDHUP_MASK;
+        sub.assert_eq(zero_mask, want_zero, "events=0 polls POLLERR|POLLHUP|POLLRDHUP");
+        let read_mask = net_internal::uring_watch_poll_mask(net::EPOLL_READ);
+        sub.assert_true((read_mask & net_internal::URING_POLLIN_MASK) != 0, "EPOLL_READ sets POLLIN");
+
+        var up = net::UringPoller { .. };
+        sub.assert_true(up.multishot_poll && up.pending_sqes.cap == 512, "UringPoller batches up to 512 SQEs");
+        sub.assert_eq(net::URING_POLLER_MAX_BATCH, 512, "UringPoller max batch ceiling >= 512");
+
+        var sqe = net_internal::UringSqe { .. };
+        net_internal::uring_prep_splice(sqe, 3, 4, 1024, 7, 99);
+        sub.assert_eq(sqe.opcode, 34 as u8, "uring_prep_splice sets IORING_OP_SPLICE (34)");
+        sub.assert_eq(sqe.fd, 4, "uring_prep_splice sets fd_out");
+        sub.assert_eq(sqe.splice_fd_in, 3, "uring_prep_splice sets splice_fd_in");
+        sub.assert_eq(sqe.len, 1024 as u32, "uring_prep_splice sets nbytes");
+        sub.assert_eq(sqe.op_flags, 7 as u32, "uring_prep_splice sets splice flags");
+        sub.assert_eq(sqe.user_data, 99 as u64, "uring_prep_splice sets user_data");
+        sub.assert_eq(sqe.off, 0xFFFFFFFFFFFFFFFF as u64, "uring_prep_splice sets off_out = -1");
+        sub.assert_eq(sqe.addr, 0xFFFFFFFFFFFFFFFF as u64, "uring_prep_splice sets off_in = -1");
+
+        // Fail-closed invalid handle/fd checks on all platforms.
+        var bad_fds:  i32[1] = [0];
+        var bad_bids: u16[2] = [0, 1];
+        sub.assert_lt(net_internal::uring_register_files_sparse(-1, 16), 0, "invalid ring_fd rejected");
+        sub.assert_lt(net_internal::uring_register_files_update(-1, 0, bad_fds[..]), 0, "invalid update rejected");
+        sub.assert_eq(net_internal::uring_pbuf_addr(0, 0), 0 as u64, "null pbuf handle returns 0");
+        net_internal::uring_recycle_pbuf_batch(0, bad_bids[..]);
+
+        if net::uring_is_available() {
+            let rfd = net_internal::native_uring_create(16, 0);
+            sub.assert_true(rfd >= 0, "uring_create succeeds on Linux");
+            if rfd >= 0 {
+                defer net_internal::native_uring_close(rfd);
+                let sp = net_internal::uring_register_files_sparse(rfd, 16);
+                sub.assert_eq(sp, 0, "sparse file registration succeeds");
+                if sp == 0 {
+                    let _ = net_internal::uring_unregister_files(rfd);
+                }
+                let ph, pok = net_internal::uring_alloc_pbuf_ring(rfd, 1, 16, 4096);
+                sub.assert_true(pok && ph != 0, "pbuf ring alloc succeeds");
+                if pok && ph != 0 {
+                    let a0 = net_internal::uring_pbuf_addr(ph, 0);
+                    let a1 = net_internal::uring_pbuf_addr(ph, 1);
+                    sub.assert_true(a0 != 0 && a1 == goose_core::add_sat_u64(a0, 4096), "pbuf_addr 4096 stride");
+                    net_internal::uring_recycle_pbuf_batch(ph, bad_bids[..]);
+                    net_internal::uring_free_pbuf_ring(ph);
+                }
+            }
+        }
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-core-auth Regression Suite");
     lit::run_case(runner, "1. Auth CR Fixes", test_auth_cr_fixes);
@@ -972,6 +1129,7 @@ fn run() -> i32 {
     lit::run_case(runner, "5. H2 Flood & TX Cleanup", test_h2_flood_and_tx_cleanup);
     lit::run_case(runner, "6. Lean Retry, RSA & EC Scrub", test_lean_retry_rsa_and_ec_scrub);
     lit::run_case(runner, "7. OpenSSL wbio Cap & Set Groups", test_ossl_wbio_cap_and_set_groups);
+    lit::run_case(runner, "8. v0.8 Uring, Timer & Accel Fixes", test_v08_uring_timer_and_accel_fixes);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

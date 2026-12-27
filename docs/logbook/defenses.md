@@ -208,7 +208,7 @@ manually.
   == 0, accepts in_use or Closing slots, and requires links[slot].gen == gen.
   Removing this check lets stale CQEs hijack recycled slots or drop Closing
   completions needed to leave quarantine.
-- [net/io_host_loop_internal.goose:1105](../../net/io_host_loop_internal.goose#L1105) (`dispatch_uring_cqe`):
+- [net/io_host_loop_internal.goose:1117](../../net/io_host_loop_internal.goose#L1117) (`dispatch_uring_cqe`):
   Matches CQEs via host_match_any_uring_tag (rejecting CANCEL_TAG and gen == 0),
   routes Closing slots to handle_closing_uring_cqe, and recycles any attached
   pbuf bid on unmatched, Closing, or non-RECV completions.
@@ -376,6 +376,12 @@ manually.
   rebuilds presence_mask on hits/304; removing serves cross-user Vary: Cookie
   hits.
 
+## cancel-cqe-short-return
+
+- [net/poller.goose:684](../../net/poller.goose#L684):
+  If every reaped CQE was a stale or canceled POLL_REMOVE completion, keep
+  waiting for the remaining timeout budget.
+
 ## chacha-poly-boundary
 
 - [core/crypto/chacha.goose:62](../../core/crypto/chacha.goose#L62) (`poly1305_mac`):
@@ -454,7 +460,7 @@ manually.
 
 ## closing-cqe-fd-leak
 
-- [net/io_host_loop_internal.goose:815](../../net/io_host_loop_internal.goose#L815) (`handle_closing_uring_cqe`):
+- [net/io_host_loop_internal.goose:829](../../net/io_host_loop_internal.goose#L829) (`handle_closing_uring_cqe`):
   Drains late CQEs for Closing slots across RECV, SEND, ACCEPT, CONNECT, and
   POLL_W, sets tx_notif_pending on F_MORE, closes any stray accepted fd (cqe.res
   > 0 on ACCEPT), and calls finalize_closing_host_slot so the slot is recycled
@@ -575,7 +581,7 @@ manually.
 
 ## corrupt-rio-quarantine-leak
 
-- [net/io_host_loop_internal.goose:740](../../net/io_host_loop_internal.goose#L740):
+- [net/io_host_loop_internal.goose:754](../../net/io_host_loop_internal.goose#L754):
   Clear inflight RIO flags before release/finalize because host.rio_cq is
   corrupt and closed right after this loop, so no future completion can drain
   quarantined Closing slots.
@@ -848,7 +854,7 @@ manually.
 
 ## edge-unreported-ready
 
-- [net/poller_internal.goose:134](../../net/poller_internal.goose#L134) (`apply_trigger_clear_mask`):
+- [net/poller_internal.goose:136](../../net/poller_internal.goose#L136) (`apply_trigger_clear_mask`):
   Clears only the reported triggered mask in Edge mode; clearing all ready bits
   drops unpolled write/error readiness.
 
@@ -2078,7 +2084,7 @@ manually.
 
 ## pbuf-leak-enobufs
 
-- [net/io_host_loop_internal.goose:945](../../net/io_host_loop_internal.goose#L945) (`dispatch_uring_recv_cqe`):
+- [net/io_host_loop_internal.goose:959](../../net/io_host_loop_internal.goose#L959) (`dispatch_uring_recv_cqe`):
   Recycles bid via uring_recycle_pbuf on every exit (out-of-range slot,
   ENOBUFS/ECANCELED, EOF, error, and post-copy). Skipping any branch permanently
   leaks provided buffers until reads fail with ENOBUFS.
@@ -2514,7 +2520,7 @@ manually.
 
 ## reuseport-prebind
 
-- [net/accel.goose:353](../../net/accel.goose#L353) (`listen_accelerated_tcp`):
+- [net/accel.goose:357](../../net/accel.goose#L357) (`listen_accelerated_tcp`):
   `wing_tcp_listen` (shim/tcp.c:837) already sets SO_REUSEPORT = 1 before bind()
   on POSIX for multi-worker listeners; Windows sets SO_EXCLUSIVEADDRUSE = 1 in
   both `wing_tcp_listen` (shim/tcp.c:832) and `wing_rio_listen`
@@ -2566,7 +2572,7 @@ manually.
 
 ## rio-cq-teardown
 
-- [net/io_host_loop_internal.goose:727](../../net/io_host_loop_internal.goose#L727) (`close_corrupt_rio_links`):
+- [net/io_host_loop_internal.goose:741](../../net/io_host_loop_internal.goose#L741) (`close_corrupt_rio_links`):
   Releases all active RIO link slots before calling
   native_rio_close_cq(host.rio_cq) and zeroing rio_cq so corrupt-CQ recovery
   leaves no live link referencing a closed completion queue.
@@ -2589,7 +2595,7 @@ manually.
 
 ## rio-slot-quarantine
 
-- [net/accel.goose:604](../../net/accel.goose#L604):
+- [net/accel.goose:641](../../net/accel.goose#L641):
   Route both IoUring and Rio through quarantine so live kernel RX/TX ops cannot
   write into a reset slot's slab or leak TX bids.
 
@@ -2710,7 +2716,7 @@ manually.
 
 ## send-zc-wedge
 
-- [net/driver/uring.goose:493](../../net/driver/uring.goose#L493):
+- [net/driver/uring.goose:559](../../net/driver/uring.goose#L559):
   Only URING_CQE_F_MORE promises follow-up CQEs. Treating URING_CQE_F_NOTIF as
   intermediate leaks active_pending on every SEND_ZC request and wedges
   uring_submit_batch once room reaches 0.
@@ -3098,7 +3104,7 @@ manually.
 
 ## uring-rss
 
-- [net/accel.goose:256](../../net/accel.goose#L256):
+- [net/accel.goose:260](../../net/accel.goose#L260):
   Defer resizing accel.slab until an async TX actually needs a slot buffer;
   inline non-blocking send(2) avoids allocating 1-3 MiB per worker when sockets
   stay writable.
@@ -3313,7 +3319,7 @@ manually.
 
 ## zerocopy-notif-lifetime
 
-- [net/io_host_loop_internal.goose:893](../../net/io_host_loop_internal.goose#L893) (`dispatch_uring_send_cqe`):
+- [net/io_host_loop_internal.goose:907](../../net/io_host_loop_internal.goose#L907) (`dispatch_uring_send_cqe`):
   Sets tx_notif_pending on URING_CQE_F_MORE until the matching URING_CQE_F_NOTIF
   arrives. Partial-TX re-arm and Writable signaling both wait for !tx_inflight
   && !tx_notif_pending so slab bytes stay intact while pinned by the kernel.
