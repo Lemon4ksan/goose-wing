@@ -727,6 +727,227 @@ fn test_x509_cycle_spki_and_quic_tls_wipe(t: lit::T&) {
     };
 }
 
+fn test_v08_net_os_primitives(t: lit::T&) {
+    t.run("v0.8 Items 1, 8, 11: fdtable_reserve, nofile_limits, affinity, shared-pipe splice") { sub =>
+        sub.assert_true(net::tcp_init(), "tcp_init");
+        var soft: i64 = 0;
+        var hard: i64 = 0;
+        let has_nofile = net::nofile_limits(soft, hard);
+        let res_fds = net::fdtable_reserve(64, 1048576);
+        let plat = net_internal::detect_target_platform();
+        if plat == net_internal::TargetPlatform.Linux {
+            sub.assert_true(has_nofile && soft > 0 && hard >= soft, "Linux nofile_limits returns soft/hard");
+            sub.assert_true(res_fds >= 64, "Linux fdtable_reserve preallocates >= 64");
+        } else if plat == net_internal::TargetPlatform.Windows {
+            sub.assert_false(has_nofile, "Windows nofile_limits returns false");
+            sub.assert_eq(res_fds, 0, "Windows fdtable_reserve no-op returns 0");
+        }
+        sub.assert_eq(net::fdtable_reserve(-1, 1024), -1, "negative prealloc rejected");
+
+        let l_aff = net::tcp_listen_dual("127.0.0.1", 0, 16, 0);
+        sub.assert_gt(l_aff, 0, "listen for incoming_cpu");
+        defer net::tcp_close(l_aff);
+        sub.assert_true(net::tcp_set_incoming_cpu(l_aff, 0), "tcp_set_incoming_cpu(0) succeeds without env");
+        sub.assert_true(net::tcp_set_incoming_cpu(l_aff, -1), "tcp_set_incoming_cpu(-1) clears binding");
+        sub.assert_false(net::tcp_set_incoming_cpu(l_aff, -2), "tcp_set_incoming_cpu(-2) rejected");
+        sub.assert_true(net::set_cpu_affinity(0), "set_cpu_affinity(0) succeeds within allowed mask");
+
+        var pr:        i64    = -1;
+        var pw:        i64    = -1;
+        var moved:     i64    = 0;
+        var spilled:   i64    = 0;
+        var spill_buf: u8[64] = [0; 64];
+        if plat == net_internal::TargetPlatform.Linux {
+            sub.assert_true(net::pipe_create_sized(pr, pw, 262144), "Linux pipe_create_sized succeeds");
+            sub.assert_eq(
+                net::tcp_splice_burst(-1, -1, pr, pw, 64, spill_buf[..], moved, spilled),
+                -1,
+                "tcp_splice_burst rejects invalid fds",
+            );
+            net::pipe_close(pr, pw);
+        } else {
+            sub.assert_false(net::pipe_create_sized(pr, pw, 262144), "non-Linux pipe_create_sized fails cleanly");
+            sub.assert_eq(
+                net::tcp_splice_burst(1, 2, 3, 4, 64, spill_buf[..], moved, spilled),
+                -1,
+                "non-Linux tcp_splice_burst returns -1",
+            );
+        }
+    };
+
+    t.run("v0.8 Items 2, 6, 12, 13: epoll EBADF, send_once, binary accept/connect, V6ONLY") { sub =>
+        sub.assert_true(net::tcp_init(), "tcp_init");
+        sub.assert_eq(net::EPOLL_RDHUP, 0x2000, "EPOLL_RDHUP constant");
+        sub.assert_eq(net::EPOLL_EXCLUSIVE, 0x10000000, "EPOLL_EXCLUSIVE constant");
+        sub.assert_eq(net::LISTEN_FLAG_V6ONLY, 4, "LISTEN_FLAG_V6ONLY constant");
+
+        var ud: u64[16] = [0; 16];
+        var ev: u32[16] = [0; 16];
+        let ep_bad = net::epoll_create();
+        sub.assert_true(ep_bad >= 0, "epoll_create");
+        net::epoll_close(ep_bad);
+        sub.assert_lt(net::epoll_wait_events(ep_bad, ud[..], ev[..], 0), 0, "closed epfd returns < 0");
+
+        let lfd = net::tcp_listen_dual("127.0.0.1", 0, 32, net::LISTEN_FLAG_NODELAY);
+        sub.assert_gt(lfd, 0, "tcp_listen_dual loopback");
+        defer net::tcp_close(lfd);
+
+        var lep = net::BinEndpoint { .. };
+        sub.assert_true(net::tcp_getsockname_bin(lfd, lep), "tcp_getsockname_bin");
+        sub.assert_eq(lep.family as i32, 4, "listener family is IPv4");
+        sub.assert_true(lep.port > 0 && lep.ip[0] == 127 && lep.ip[3] == 1, "listener binary IPv4 127.0.0.1");
+
+        var p0 = net::BinEndpoint { .. };
+        var d0 = net::BinEndpoint { .. };
+        sub.assert_eq(net::tcp_accept_bin(lfd, 0, p0, d0), -1, "empty listener accept_bin returns -1 EAGAIN");
+        sub.assert_eq(net::tcp_accept_nonblocking(lfd), -1, "empty listener accept_nonblocking returns -1 EAGAIN");
+
+        var copts = net::TcpConnectBinOptions {
+            dst_family:    4,
+            dst_port:      lep.port,
+            window_clamp:  65536,
+            notsent_lowat: 16384,
+            ..
+        };
+        copts.dst_ip[0] = 127;
+        copts.dst_ip[3] = 1;
+        var cst:  i32 = -1;
+        var cerr: i32 = -1;
+        let cfd = net::tcp_connect_bin(copts, cst, cerr);
+        sub.assert_gt(cfd, 0, "tcp_connect_bin succeeds");
+        defer net::tcp_close(cfd);
+
+        var sfd: i64 = -1;
+        var peer_ep = net::BinEndpoint { .. };
+        var dst_ep = net::BinEndpoint { .. };
+        for _ in 100 {
+            sfd = net::tcp_accept_bin(lfd, 1, peer_ep, dst_ep);
+            if sfd > 0 { break; }
+            sleep_ms(2);
+        }
+        sub.assert_gt(sfd, 0, "tcp_accept_bin accepted peer");
+        defer net::tcp_close(sfd);
+        sub.assert_eq(peer_ep.family as i32, 4, "accepted peer family IPv4");
+        sub.assert_eq(dst_ep.port as i32, lep.port as i32, "accepted dst port matches listener");
+
+        var pep = net::BinEndpoint { .. };
+        sub.assert_true(net::tcp_getpeername_bin(sfd, pep), "tcp_getpeername_bin");
+        sub.assert_eq(pep.port as i32, peer_ep.port as i32, "getpeername_bin matches accept_bin peer port");
+
+        // Batch binary accept on a second connection
+        var cst2:  i32 = -1;
+        var cerr2: i32 = -1;
+        let cfd2 = net::tcp_connect_bin(copts, cst2, cerr2);
+        sub.assert_gt(cfd2, 0, "second tcp_connect_bin");
+        defer net::tcp_close(cfd2);
+        var bfds:    i64[4]              = [0; 4];
+        var bpeers:  net::BinEndpoint[4] = [net::BinEndpoint { .. }; 4];
+        var bdsts:   net::BinEndpoint[4] = [net::BinEndpoint { .. }; 4];
+        var stop_rc: i32                 = 0;
+        var got_b:   i32                 = 0;
+        for _ in 100 {
+            got_b = net::tcp_accept_batch_bin(lfd, 0, bfds[..], bpeers[..], bdsts[..], stop_rc);
+            if got_b > 0 { break; }
+            sleep_ms(2);
+        }
+        sub.assert_eq(got_b, 1, "tcp_accept_batch_bin accepted 1 connection");
+        sub.assert_eq(stop_rc, -1, "tcp_accept_batch_bin stopped on EAGAIN (-1)");
+        if got_b > 0 && bfds[0] > 0 { net::tcp_close(bfds[0]); }
+
+        // Single-syscall tcp_send_once
+        let sent_once = net::tcp_send_once(cfd, "once");
+        sub.assert_eq(sent_once, 4, "tcp_send_once sends 4 bytes");
+        var rx: u8[16] = [0; 16];
+        var rn: i32    = -2;
+        for _ in 50 {
+            rn = net::tcp_recv_nonblocking_slice(sfd, rx[..]);
+            if rn > 0 { break; }
+            sleep_ms(2);
+        }
+        sub.assert_eq(rn, 4, "server received 4 bytes from tcp_send_once");
+        sub.assert_bytes_eq(rx[..4], "once", "tcp_send_once payload intact");
+    };
+
+    t.run("v0.8 Items 7, 20: UDP host-order/0ms/dual-batch and SOCK_SEQPACKET SCM_RIGHTS") { sub =>
+        sub.assert_true(net::tcp_init(), "tcp_init");
+        sub.assert_eq(net::UDP_FLAG_V6ONLY, 32, "UDP_FLAG_V6ONLY constant");
+
+        let rfd = net::udp_open_dual("127.0.0.1", 0, 0);
+        let sfd = net::udp_open_dual("127.0.0.1", 0, 0);
+        sub.assert_true(rfd > 0 && sfd > 0, "open loopback UDP sockets");
+        defer net::tcp_close(rfd);
+        defer net::tcp_close(sfd);
+        let rport = net::tcp_getsockname_port(rfd);
+
+        var rq = net::UdpBatchQueue { .. };
+        let empty_n, empty_ok = net::batch_recv_messages(rq, rfd);
+        sub.assert_true(empty_ok && empty_n == 0, "non-blocking empty batch_recv_messages returns 0");
+
+        var sq = net::UdpBatchQueue { .. };
+        let dg, ok_dg = net::build_udp_datagram("hostord", 0x7F000001, rport, 0);
+        sub.assert_true(ok_dg, "build_udp_datagram with host-order 0x7F000001");
+        let _, ok_enq = net::enqueue_udp_datagram(sq, sfd, dg);
+        sub.assert_true(ok_enq, "enqueue_udp_datagram");
+        let sent_n, ok_s = net::batch_send_messages(sq, sfd);
+        sub.assert_true(ok_s && sent_n == 1, "batch_send_messages sent 1");
+        var got_n: i32 = 0;
+        for _ in 50 {
+            let n, ok_r = net::batch_recv_messages(rq, rfd);
+            if ok_r && n > 0 {
+                got_n = n;
+                break;
+            }
+            sleep_ms(2);
+        }
+        sub.assert_true(got_n == 1 && rq.msgs.len == 1, "batch_recv_messages received 1");
+        sub.assert_eq(rq.msgs[0].peer_ip4, 0x7F000001, "peer_ip4 roundtrips in host byte order");
+        sub.assert_bytes_eq(rq.msgs[0].payload[..], "hostord", "payload roundtrips");
+
+        // Dual-stack caller-buffered batch send/recv with >=4096 B slot stride
+        var tx_buf: u8[4096] = [0x44; 4096];
+        var tx_meta: net::UdpDualMsgMeta[1] = [net::UdpDualMsgMeta {
+            offset: 0,
+            len:    2048,
+            port:   rport,
+            family: 4,
+            ..
+        }];
+        tx_meta[0].ip[0] = 127;
+        tx_meta[0].ip[3] = 1;
+        let ds_sent = net::udp_batch_send_dual(sfd, tx_buf[..], tx_meta[..]);
+        sub.assert_eq(ds_sent, 1, "udp_batch_send_dual sent 2048 B datagram");
+
+        var rx_buf:  u8[8192]               = [0; 8192];
+        var rx_meta: net::UdpDualMsgMeta[2] = [net::UdpDualMsgMeta { .. }; 2];
+        var ds_got:  i32                    = 0;
+        for _ in 50 {
+            ds_got = net::udp_batch_recv_dual(rfd, rx_buf[..], 4096, rx_meta[..], 0);
+            if ds_got > 0 { break; }
+            sleep_ms(2);
+        }
+        sub.assert_eq(ds_got, 1, "udp_batch_recv_dual received 2048 B datagram");
+        sub.assert_eq(rx_meta[0].len, 2048, "udp_batch_recv_dual preserved >1472 B length");
+        sub.assert_false(rx_meta[0].truncated, "4096 B stride did not truncate 2048 B datagram");
+        sub.assert_eq(rx_meta[0].family as i32, 4, "received family IPv4");
+        sub.assert_eq(rx_buf[0] as i32, 0x44, "received payload byte matches");
+
+        // GRO batch option remains separate from single-datagram udp_set_gro
+        sub.assert_eq(net::udp_set_gro(rfd, true), -95, "udp_set_gro stays disabled without recv cmsg");
+        let _ = net::udp_set_gro_batch(rfd, false);
+
+        // Item 20: AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS guard checks (full live pass on Linux)
+        sub.assert_lt(net::unix_seq_listen("", 16), 0, "unix_seq_listen rejects empty path");
+        sub.assert_lt(net::unix_seq_connect(""), 0, "unix_seq_connect rejects empty path");
+        var uid_out: u32 = 0;
+        sub.assert_lt(net::unix_seq_accept_nb(-1, uid_out), 0, "unix_seq_accept_nb rejects bad fd");
+        var dummy_fds:  i32[1] = [0];
+        var dummy_cnt:  i32    = 0;
+        var dummy_meta: u8[8]  = [0; 8];
+        sub.assert_lt(net::scm_send_fds(-1, "m", dummy_fds[..]), 0, "scm_send_fds rejects bad fd");
+        sub.assert_lt(net::scm_recv_fds(-1, dummy_meta[..], dummy_fds[..], dummy_cnt), 0, "scm_recv_fds rejects bad fd");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("Anti-Cut-Corners Wave 1 & Wave 2 Regression Suite");
     lit::run_case(runner, "1. DPDK/SmartNIC -ENOSYS Probes", test_driver_probes_return_enosys);
@@ -742,5 +963,6 @@ fn run() -> i32 {
     lit::run_case(runner, "11. Proxy Metadata, Compound TE & Comma-CL", test_proxy_metadata_te_and_stream_framing);
     lit::run_case(runner, "12. Proxy H2 Max-Forwards & Event Purge", test_proxy_h2_max_forwards_and_ev_purge);
     lit::run_case(runner, "13. X.509 Cycle/SPKI & QUIC TLS Wipe", test_x509_cycle_spki_and_quic_tls_wipe);
+    lit::run_case(runner, "14. v0.8 Net/OS Primitives (Items 1,2,6,7,8,11,12,13,20)", test_v08_net_os_primitives);
     return if lit::finish(runner) { 0 } else { 1 };
 }

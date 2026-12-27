@@ -22,6 +22,33 @@ import .driver.types;
 
 namespace net_internal = wing_net_internal;
 
+// Module-local dual-stack batched UDP C shims (shim/tcp.c)
+extern fn native_udp_sendmmsg_dual(
+    sock_fd:   i64,
+    payloads:  const u8[:],
+    offsets:   const i32[:],
+    lengths:   const i32[:],
+    ips_flat:  const u8[:],
+    families:  const u8[:],
+    ports:     const u16[:],
+    gso_sizes: const u16[:],
+    count:     i32,
+) -> i32 = "wing_udp_sendmmsg_dual";
+extern fn native_udp_recvmmsg_dual(
+    sock_fd:       i64,
+    payloads:      u8[:],
+    stride:        i32,
+    out_lengths:   i32[:],
+    out_ips_flat:  u8[:],
+    out_families:  u8[:],
+    out_ports:     u16[:],
+    out_gro_sizes: u16[:],
+    out_flags:     u32[:],
+    max_count:     i32,
+    timeout_ms:    u32,
+) -> i32 = "wing_udp_recvmmsg_dual";
+extern fn native_udp_set_gro_batch(sock_fd: i64, enable: i32) -> i32 = "wing_udp_set_gro_batch";
+
 // Maximum IPv4/IPv6 UDP payload size for QUIC Ethernet frames without IP fragmentation (RFC 9000 Section 14).
 const UDP_MAX_PAYLOAD_LEN: i64 = 1472;
 
@@ -88,13 +115,13 @@ inline fn udp_fallback_send_batch(queue: const UdpBatchQueue&, fd: i64) -> i32 {
     return sent;
 }
 
-fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i64) -> i32, bool {
+fn udp_fallback_recv_batch(queue: UdpBatchQueue&, fd: i64, timeout_ms: u32) -> i32, bool {
     guard fd >= 0 else { return 0, false; }
     if fd == 0 { return 0, true; }
     var recvd:   i32      = 0;
     var scratch: u8[1472] = [0; 1472];
     for i in UDP_BATCH_CAPACITY {
-        let tmo: u32 = if i == 0 { 10 } else { 1 };
+        let tmo: u32 = if i == 0 { timeout_ms } else { 0 };
         var ip4:  u32 = 0;
         var port: u16 = 0;
         let r = net_internal::native_udp_recvfrom(fd, scratch[..], tmo, ip4, port);
@@ -160,7 +187,8 @@ fn batch_send_messages(queue: UdpBatchQueue&, fd: i64) -> i32, bool {
 }
 
 // Receives up to 32 datagrams in a single batched recvmmsg transition into `queue`.
-fn batch_recv_messages(queue: UdpBatchQueue&, fd: i64) -> i32, bool {
+// Defaults to `timeout_ms = 0` (non-blocking) so event loops never stall on empty sockets.
+fn batch_recv_messages(queue: UdpBatchQueue&, fd: i64, timeout_ms: u32 = 0) -> i32, bool {
     guard fd >= 0 else {
         return 0, false;
     }
@@ -174,10 +202,10 @@ fn batch_recv_messages(queue: UdpBatchQueue&, fd: i64) -> i32, bool {
         g_udp_batch_ips[..],
         g_udp_batch_ports[..],
         UDP_BATCH_CAPACITY,
-        10,
+        timeout_ms,
     );
     if recvd == net_internal::ERR_ENOSYS {
-        let fb_recvd, fb_ok = udp_fallback_recv_batch(queue, fd);
+        let fb_recvd, fb_ok = udp_fallback_recv_batch(queue, fd, timeout_ms);
         guard fb_ok else { return 0, false; }
         net_internal::record_batch_recv_stats(queue, fb_recvd);
         return fb_recvd, true;
@@ -255,6 +283,117 @@ fn udp_set_gro(fd: i64, enable: bool = true) -> i32 {
     guard fd > 0 else { return -22; }
     guard !enable else { return -95; }
     return net_internal::native_udp_set_gro(fd, 0);
+}
+
+// Enables UDP Generic Receive Offload (Linux UDP_GRO) for callers reading GRO cmsg
+// via `udp_batch_recv_dual` (never use with `udp_recvfrom_meta`).
+fn udp_set_gro_batch(fd: i64, enable: bool = true) -> i32 {
+    guard fd > 0 else { return -22; }
+    return native_udp_set_gro_batch(fd, if enable { 1 } else { 0 });
+}
+
+// Per-message descriptor for caller-buffered dual-stack UDP batch send/recv (`sendmmsg`/`recvmmsg`).
+// Keeps stack footprint tiny by referencing external payload storage (>= 4096 B/slot for GRO/jumbo).
+struct UdpDualMsgMeta {
+    ip:        u8[16] = [0; 16],
+    offset:    i32    = 0,
+    len:       i32    = 0,
+    port:      u16    = 0,
+    gso_size:  u16    = 0,
+    family:    u8     = 4,
+    truncated: bool   = false,
+}
+
+// Sends up to 64 dual-stack UDP datagrams from caller `payloads` with per-message `UDP_SEGMENT` cmsg.
+// Returns number of datagrams sent (>= 0), -2 on WouldBlock, or -1 on error.
+fn udp_batch_send_dual(
+    fd:       i64,
+    payloads: const u8[:],
+    msgs:     const UdpDualMsgMeta[:],
+) -> i32 {
+    guard fd > 0 && msgs.len > 0 else { return if msgs.len == 0 && fd > 0 { 0 } else { -1 }; }
+    let cnt = min(msgs.len, 64);
+    var offsets:   i32[64]  = [0; 64];
+    var lengths:   i32[64]  = [0; 64];
+    var ips_flat:  u8[1024] = [0; 1024];
+    var families:  u8[64]   = [0; 64];
+    var ports:     u16[64]  = [0; 64];
+    var gso_sizes: u16[64]  = [0; 64];
+    for i in cnt {
+        let base = i * 16;
+        guard i >= 0 && i < 64 && i < msgs.len && base + 16 <= 1024 else { return -1; }
+        let m .= msgs[i];
+        guard m.offset >= 0 && m.len >= 0 && (m.offset as i64) + m.len <= payloads.len else {
+            return -1;
+        }
+        offsets[i] = m.offset;
+        lengths[i] = m.len;
+        ips_flat[base..base + 16].copy_from(m.ip[..]);
+        families[i] = m.family;
+        ports[i] = m.port;
+        gso_sizes[i] = m.gso_size;
+    }
+    return native_udp_sendmmsg_dual(
+        fd,
+        payloads,
+        offsets[..cnt],
+        lengths[..cnt],
+        ips_flat[..],
+        families[..cnt],
+        ports[..cnt],
+        gso_sizes[..cnt],
+        cnt as i32,
+    );
+}
+
+// Receives up to 64 dual-stack UDP datagrams into caller `payloads` (`stride` bytes per slot, >= 4096 B
+// recommended for jumbo/GRO). Sets `truncated` on `MSG_TRUNC` and `gso_size` from `UDP_GRO` cmsg.
+fn udp_batch_recv_dual(
+    fd:         i64,
+    payloads:   u8[:],
+    stride:     i32,
+    out_msgs:   UdpDualMsgMeta[:],
+    timeout_ms: u32 = 0,
+) -> i32 {
+    guard fd > 0 && stride > 0 && out_msgs.len > 0 else { return -1; }
+    let max_by_buf = payloads.len / stride;
+    let cnt = min(min(out_msgs.len, max_by_buf), 64);
+    guard cnt > 0 else { return -1; }
+
+    var lengths:   i32[64]  = [0; 64];
+    var ips_flat:  u8[1024] = [0; 1024];
+    var families:  u8[64]   = [0; 64];
+    var ports:     u16[64]  = [0; 64];
+    var gro_sizes: u16[64]  = [0; 64];
+    var flags:     u32[64]  = [0; 64];
+
+    let got = native_udp_recvmmsg_dual(
+        fd,
+        payloads,
+        stride,
+        lengths[..cnt],
+        ips_flat[..],
+        families[..cnt],
+        ports[..cnt],
+        gro_sizes[..cnt],
+        flags[..cnt],
+        cnt as i32,
+        timeout_ms,
+    );
+    guard got > 0 else { return got; }
+    let n = min(got as i64, cnt);
+    for i in n {
+        let base = i * 16;
+        guard i >= 0 && i < 64 && i < out_msgs.len && base + 16 <= 1024 else { break; }
+        out_msgs[i].ip[..].copy_from(ips_flat[base..base + 16]);
+        out_msgs[i].offset = (i as i32) * stride;
+        out_msgs[i].len = lengths[i];
+        out_msgs[i].port = ports[i];
+        out_msgs[i].gso_size = gro_sizes[i];
+        out_msgs[i].family = families[i];
+        out_msgs[i].truncated = (flags[i] & 1) != 0;
+    }
+    return n as i32;
 }
 
 // Receives a UDP datagram together with peer address, ECN codepoint, and PKTINFO local IP.

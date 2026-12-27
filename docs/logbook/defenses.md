@@ -2898,7 +2898,7 @@ manually.
 
 ## tcp-halfclose-teardown
 
-- [net/tcp.goose:793](../../net/tcp.goose#L793) (`async_socket_on_peer_fin`):
+- [net/tcp.goose:946](../../net/tcp.goose#L946) (`async_socket_on_peer_fin`):
   Closes fd only after both peer FIN and write shutdown complete and clears
   backpressure on write error to stop spin (RFC 9293 Section 3.5).
 
