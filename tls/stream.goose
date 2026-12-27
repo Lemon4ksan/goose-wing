@@ -272,8 +272,8 @@ fn tls_stream_step_handshake(s: TlsStream&) -> TlsBackendStatus {
 // Returns `(plaintext_bytes_accepted, status)`. When `status == WantWrite` with `n > 0`,
 // the bytes are already queued in TLS/wire buffers and the caller should arm `EPOLL_WRITE`.
 fn tls_stream_write(s: TlsStream&, plaintext: const u8[:]) -> i64, TlsBackendStatus {
-    guard s.fd > 0 && !s.ep.closed else { return 0, TlsBackendStatus.Closed; }
-    guard tls_endpoint_is_established(s.ep) else { return 0, TlsBackendStatus.HandshakeError; }
+    guard s.fd > 0 && !s.ep.closed && !s.ep.peer_closed else { return 0, TlsBackendStatus.Closed; }
+    guard s.ep.established else { return 0, TlsBackendStatus.HandshakeError; }
 
     let _, fst0 = tls_stream_flush_wire(s);
     guard fst0 == TlsBackendStatus.Ok else { return 0, fst0; }
@@ -289,8 +289,8 @@ fn tls_stream_write(s: TlsStream&, plaintext: const u8[:]) -> i64, TlsBackendSta
 // Returns `WantRead` immediately when no complete TLS record is available, `Closed` on a
 // verified `close_notify` alert, and `UnexpectedEof` on transport EOF without `close_notify`.
 fn tls_stream_read(s: TlsStream&, dst: u8[:]) -> i64, TlsBackendStatus {
-    guard s.fd > 0 && !s.ep.closed else { return 0, TlsBackendStatus.Closed; }
-    guard tls_endpoint_is_established(s.ep) else { return 0, TlsBackendStatus.HandshakeError; }
+    guard s.fd > 0 && !s.ep.closed && !s.ep.peer_closed else { return 0, TlsBackendStatus.Closed; }
+    guard s.ep.established else { return 0, TlsBackendStatus.HandshakeError; }
     guard dst.len > 0 else { return 0, TlsBackendStatus.Ok; }
 
     for _ in 4 {

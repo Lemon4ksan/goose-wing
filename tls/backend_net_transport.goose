@@ -98,7 +98,7 @@ recursive fn endpoint_transport_recv_slice(
     let dst_len = min(dst.len, MAX_BACKEND_TRANSPORT_IO_BYTES);
     guard fd > 0 && dst_len > 0 && dst_len <= dst.len else { return -1; }
     var ep, slot_gen, ok_ep = tls_internal::get_backend_transport_ep(slot_id);
-    guard ok_ep && !ep.closed && tls_endpoint_is_established(ep) else { return -1; }
+    guard ok_ep && !ep.closed && ep.established else { return -1; }
 
     for _ in 32768 {
         let nr, st = tls_internal::endpoint_try_read_buffered(slot_id, slot_gen, ep, fd, dst[..dst_len]);

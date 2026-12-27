@@ -86,6 +86,7 @@ fn tls_endpoint_close(ep: TlsEndpoint&) {
     ep.pure_gen = 0;
     ep.native_id = -1;
     ep.established = false;
+    ep.peer_closed = false;
     ep.closed = true;
 }
 
@@ -96,9 +97,10 @@ fn tls_endpoint_feed_wire(ep: TlsEndpoint&, ciphertext: const u8[:]) -> i64, Tls
     if ep.active_kind != TlsBackendKind.PureGoose {
         var st_i32: i32 = 0;
         let n = tls_internal::native_tls_backend_feed_wire(ep.native_id, ciphertext, st_i32);
-        return n, tls_internal::native_i32_to_status(st_i32);
+        return n, tls_internal::sync_endpoint_peer_close(ep, tls_internal::native_i32_to_status(st_i32));
     }
-    return tls_internal::pure_endpoint_feed_wire(ep, ciphertext);
+    let n, st = tls_internal::pure_endpoint_feed_wire(ep, ciphertext);
+    return n, tls_internal::sync_endpoint_peer_close(ep, st);
 }
 
 // Drains pending outbound wire ciphertext bytes from `ep` into `dst`, returning `(bytes_drained, status)`.
@@ -115,14 +117,12 @@ fn tls_endpoint_drain_wire(ep: TlsEndpoint&, dst: u8[:]) -> i64, TlsBackendStatu
 
 // Advances the sans-IO TLS handshake state machine until established or more I/O is needed.
 fn tls_endpoint_step_handshake(ep: TlsEndpoint&) -> TlsBackendStatus {
-    guard !ep.closed else { return TlsBackendStatus.Closed; }
+    guard !ep.closed && !ep.peer_closed else { return TlsBackendStatus.Closed; }
     if ep.established { return TlsBackendStatus.Ok; }
     if ep.active_kind != TlsBackendKind.PureGoose {
-        let st = tls_internal::native_i32_to_status(tls_internal::native_tls_backend_step_handshake(ep.native_id));
-        if st == TlsBackendStatus.Ok {
-            ep.established = true;
-        }
-        return st;
+        return tls_internal::sync_endpoint_hs_status(
+            ep, tls_internal::native_i32_to_status(tls_internal::native_tls_backend_step_handshake(ep.native_id)),
+        );
     }
     tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
@@ -147,11 +147,9 @@ fn tls_endpoint_step_handshake(ep: TlsEndpoint&) -> TlsBackendStatus {
         }
         tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
     };
-    let st = tls_internal::pure_step_handshake_loop(tls_internal::g_pure_tls_slots[idx].value);
-    if st == TlsBackendStatus.Ok {
-        ep.established = true;
-    }
-    return st;
+    return tls_internal::sync_endpoint_hs_status(
+        ep, tls_internal::pure_step_handshake_loop(tls_internal::g_pure_tls_slots[idx].value),
+    );
 }
 
 // Encrypts application plaintext into `ep`'s outbound wire queue, returning `(bytes_written, status)`.
@@ -162,9 +160,10 @@ fn tls_endpoint_write_app(ep: TlsEndpoint&, plaintext: const u8[:]) -> i64, TlsB
     if ep.active_kind != TlsBackendKind.PureGoose {
         var st_i32: i32 = 0;
         let n = tls_internal::native_tls_backend_write_app(ep.native_id, plaintext, st_i32);
-        return n, tls_internal::native_i32_to_status(st_i32);
+        return n, tls_internal::sync_endpoint_peer_close(ep, tls_internal::native_i32_to_status(st_i32));
     }
-    return tls_internal::pure_endpoint_write_app(ep, plaintext);
+    let n, st = tls_internal::pure_endpoint_write_app(ep, plaintext);
+    return n, tls_internal::sync_endpoint_peer_close(ep, st);
 }
 
 // Decrypts inbound wire ciphertext into `dst`, returning `(bytes_read, status)`.
@@ -175,9 +174,10 @@ fn tls_endpoint_read_app(ep: TlsEndpoint&, dst: u8[:]) -> i64, TlsBackendStatus 
     if ep.active_kind != TlsBackendKind.PureGoose {
         var st_i32: i32 = 0;
         let n = tls_internal::native_tls_backend_read_app(ep.native_id, dst, st_i32);
-        return n, tls_internal::native_i32_to_status(st_i32);
+        return n, tls_internal::sync_endpoint_peer_close(ep, tls_internal::native_i32_to_status(st_i32));
     }
-    return tls_internal::pure_endpoint_read_app(ep, dst);
+    let n, st = tls_internal::pure_endpoint_read_app(ep, dst);
+    return n, tls_internal::sync_endpoint_peer_close(ep, st);
 }
 
 // Returns the normalized client-offered SNI hostname extracted from ClientHello (empty if omitted).
@@ -403,7 +403,9 @@ fn tls_endpoint_is_established(ep: const TlsEndpoint&) -> bool {
     guard idx >= 0 && idx < tls_internal::g_pure_tls_slots.len else { return false; }
     let ns .= tls_internal::g_pure_tls_slots[idx];
     guard tls_internal::is_live_pure_slot(ns, ep.pure_gen) else { return false; }
-    return ep.established && ns.value.stage == tls_internal::PureHsStage.Established;
+    return ep.established &&
+        ns.value.stage == tls_internal::PureHsStage.Established &&
+        !ns.value.peer_closed;
 }
 
 // Returns the number of outbound wire ciphertext bytes currently buffered in `ep`.
@@ -421,9 +423,11 @@ fn tls_endpoint_shutdown(ep: TlsEndpoint&) -> TlsBackendStatus {
     guard !ep.closed else { return TlsBackendStatus.Closed; }
     guard ep.established else { return TlsBackendStatus.Ok; }
     if ep.active_kind != TlsBackendKind.PureGoose {
-        return tls_internal::native_i32_to_status(tls_internal::native_tls_backend_shutdown(ep.native_id));
+        return tls_internal::sync_endpoint_peer_close(
+            ep, tls_internal::native_i32_to_status(tls_internal::native_tls_backend_shutdown(ep.native_id)),
+        );
     }
-    return tls_internal::pure_endpoint_shutdown(ep);
+    return tls_internal::sync_endpoint_peer_close(ep, tls_internal::pure_endpoint_shutdown(ep));
 }
 
 // Queues an RFC 8446 Section 4.6.3 TLS 1.3 KeyUpdate message and ratchets the TX key.
@@ -431,11 +435,12 @@ fn tls_endpoint_key_update(ep: TlsEndpoint&, request_peer_update: bool = false) 
     guard !ep.closed else { return TlsBackendStatus.Closed; }
     guard ep.established else { return TlsBackendStatus.HandshakeError; }
     if ep.active_kind != TlsBackendKind.PureGoose {
-        return tls_internal::native_i32_to_status(
-            tls_internal::native_tls_backend_key_update(ep.native_id, if request_peer_update { 1 } else { 0 }),
+        let req_i32: i32 = if request_peer_update { 1 } else { 0 };
+        return tls_internal::sync_endpoint_peer_close(
+            ep, tls_internal::native_i32_to_status(tls_internal::native_tls_backend_key_update(ep.native_id, req_i32)),
         );
     }
-    return tls_internal::pure_endpoint_key_update(ep, request_peer_update);
+    return tls_internal::sync_endpoint_peer_close(ep, tls_internal::pure_endpoint_key_update(ep, request_peer_update));
 }
 
 // Returns the last TLS alert code received from or emitted to the peer, or Alert.CloseNotify if none.

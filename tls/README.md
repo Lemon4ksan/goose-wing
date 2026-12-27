@@ -482,6 +482,8 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `pack_server_ctx_flags` | `tls/backend_native_internal.goose` | Packs `TlsServerCtxConfig` options into native C-shim flag bits |
 | `resolve_native_open_kind` | `tls/backend_native_internal.goose` | Selects an available native backend kind for `cfg` and role |
 | `should_route_to_pure_backend` | `tls/backend_native_internal.goose` | Decides whether `cfg` requires the PureGoose TLS 1.3 backend |
+| `sync_endpoint_hs_status` | `tls/backend_native_internal.goose` | Syncs `established` and `peer_closed` flags after handshake step |
+| `sync_endpoint_peer_close` | `tls/backend_native_internal.goose` | Syncs `peer_closed` on `Closed` or `UnexpectedEof` status |
 | `open_endpoint_with_role` | `tls/backend_pure_hs_internal.goose` | Opens a PureGoose sans-IO `TlsEndpoint` for client or server role |
 | `pure_check_zero_rtt_replay` | `tls/backend_pure_hs_internal.goose` | Checks a 0-RTT ticket ID against the global strike register |
 | `pure_step_handshake_loop` | `tls/backend_pure_hs_internal.goose` | Advances the PureGoose client or server handshake state machine |

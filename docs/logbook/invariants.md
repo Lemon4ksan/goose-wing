@@ -572,7 +572,7 @@ manually.
 
 ## ossl-set-groups-pre-publish
 
-- [tls/backend.goose:521](../../tls/backend.goose#L521):
+- [tls/backend.goose:526](../../tls/backend.goose#L526):
   Configure groups before any endpoint publishes `sctx`.
 
 ## overflow-arena-reset

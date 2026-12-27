@@ -197,7 +197,7 @@ manually.
 
 ## WsUpgradeOrigin
 
-- [server/reactor_io_internal.goose:1661](../../server/reactor_io_internal.goose#L1661):
+- [server/reactor_io_internal.goose:1678](../../server/reactor_io_internal.goose#L1678):
   Rebase `chunk` with `raw_off` so preliminary upgrade parsing and WS/h2c
   promotion apply suffix-relative `consumed` counts past drained GET requests.
 
@@ -1855,13 +1855,13 @@ manually.
 
 ## ktls-eagain-nonfatal
 
-- [server/reactor_io_internal.goose:3179](../../server/reactor_io_internal.goose#L3179) (`classify_ktls_recv_turn`):
+- [server/reactor_io_internal.goose:3196](../../server/reactor_io_internal.goose#L3196) (`classify_ktls_recv_turn`):
   Treats recvd == -2 as non-fatal in classify_ktls_recv_turn; removing drops
   idle kTLS slots.
 
 ## ktls-eof-alert-close
 
-- [server/reactor_io_internal.goose:3191](../../server/reactor_io_internal.goose#L3191):
+- [server/reactor_io_internal.goose:3208](../../server/reactor_io_internal.goose#L3208):
   Always signals close on EOF/alert so level-triggered epoll cannot spin.
 
 ## ktls-no-worker-sleep
@@ -1890,10 +1890,10 @@ manually.
 
 ## lock-order
 
-- [tls/backend_pure_internal.goose:1723](../../tls/backend_pure_internal.goose#L1723):
+- [tls/backend_pure_internal.goose:1727](../../tls/backend_pure_internal.goose#L1727):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
-- [tls/backend_pure_internal.goose:1956](../../tls/backend_pure_internal.goose#L1956):
+- [tls/backend_pure_internal.goose:1960](../../tls/backend_pure_internal.goose#L1960):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
 
@@ -2288,9 +2288,9 @@ manually.
 
 ## pure-tls-scaling
 
-- [tls/backend_pure_internal.goose:1908](../../tls/backend_pure_internal.goose#L1908):
+- [tls/backend_pure_internal.goose:1912](../../tls/backend_pure_internal.goose#L1912):
   Seal app-data outside global TLS_LOCK_* once `in_step` pins this slot.
-- [tls/backend_pure_internal.goose:2305](../../tls/backend_pure_internal.goose#L2305):
+- [tls/backend_pure_internal.goose:2309](../../tls/backend_pure_internal.goose#L2309):
   Decrypt app-data records outside global TLS_LOCK_* once `in_step` pins this
   slot.
 
@@ -2440,7 +2440,7 @@ manually.
 
 ## reactor-full-leftover-close
 
-- [server/reactor_io_internal.goose:1944](../../server/reactor_io_internal.goose#L1944):
+- [server/reactor_io_internal.goose:1961](../../server/reactor_io_internal.goose#L1961):
   Closes the slot when leftover hits REACTOR_INGRESS_CAP with zero bytes
   consumed.
 
@@ -2458,13 +2458,13 @@ manually.
 
 ## reactor-udata-gen-recheck
 
-- [server/reactor_io_internal.goose:3048](../../server/reactor_io_internal.goose#L3048):
+- [server/reactor_io_internal.goose:3065](../../server/reactor_io_internal.goose#L3065):
   Revalidates the packed 16-bit accel slot generation on dispatch so a slot
   closed and reused earlier in the same batch drops stale events.
 
 ## reassembly-overhead
 
-- [tls/backend_pure_internal.goose:1241](../../tls/backend_pure_internal.goose#L1241) (`pure_decrypt_one_hs_record_buf`):
+- [tls/backend_pure_internal.goose:1245](../../tls/backend_pure_internal.goose#L1245) (`pure_decrypt_one_hs_record_buf`):
   Checks decrypted dec_len against hs_plain capacity after AEAD open; checking
   pre-decrypt ciphertext length rejects valid near-cap multi-record flights (RFC
   8446 Section 5.1).
@@ -2924,7 +2924,7 @@ manually.
 
 ## tls-app-fatal-alert
 
-- [tls/backend_pure_internal.goose:1978](../../tls/backend_pure_internal.goose#L1978) (`pure_seal_app_fatal_alert`):
+- [tls/backend_pure_internal.goose:1982](../../tls/backend_pure_internal.goose#L1982) (`pure_seal_app_fatal_alert`):
   Sets slot.last_alert and seals an RFC 8446 Section 6.2 encrypted fatal alert
   onto io.wire_out before latching fatal closure so peers receive the exact
   alert code.
@@ -2946,24 +2946,24 @@ manually.
 
 ## tls-eof-drain-tx
 
-- [server/reactor_io_internal.goose:1750](../../server/reactor_io_internal.goose#L1750):
+- [server/reactor_io_internal.goose:1767](../../server/reactor_io_internal.goose#L1767):
   Uses reactor_request_slot_close so queued response bytes drain before close.
 
 ## tls-ep-drain-all
 
-- [server/reactor_io_internal.goose:2368](../../server/reactor_io_internal.goose#L2368):
+- [server/reactor_io_internal.goose:2385](../../server/reactor_io_internal.goose#L2385):
   Drains outbound BIO until n <= 0 (bounded to 1024 iterations = 8 MiB) instead
   of stopping at 8 iterations (64 KiB) and stranding ciphertext.
 
 ## tls-ep-overflow-close
 
-- [server/reactor_io_internal.goose:2499](../../server/reactor_io_internal.goose#L2499):
+- [server/reactor_io_internal.goose:2516](../../server/reactor_io_internal.goose#L2516):
   Closes the native TLS endpoint when active slots overflow before clearing
   tls_hs_eps so the OpenSSL/SChannel handle cannot leak.
 
 ## tls-fatal-latch
 
-- [tls/backend_pure_internal.goose:2163](../../tls/backend_pure_internal.goose#L2163) (`mark_pure_slot_fatal`):
+- [tls/backend_pure_internal.goose:2167](../../tls/backend_pure_internal.goose#L2167) (`mark_pure_slot_fatal`):
   Latches slot.stage=Failed alongside slot.peer_closed, cs.peer_closed, and
   cs.fatal_closed so write_app and close_notify refuse sealing after fatal read
   errors (RFC 8446 Section 6.2).
@@ -2976,7 +2976,7 @@ manually.
 
 ## tls-sni-mtls-strict
 
-- [server/reactor_io_internal.goose:2790](../../server/reactor_io_internal.goose#L2790):
+- [server/reactor_io_internal.goose:2807](../../server/reactor_io_internal.goose#L2807):
   Rejects unregistered non-empty SNI as well as absent SNI when mTLS overrides
   exist.
 - [server/server_transport_internal.goose:1576](../../server/server_transport_internal.goose#L1576):
