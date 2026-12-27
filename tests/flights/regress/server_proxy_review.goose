@@ -1446,13 +1446,28 @@ fn test_v08_proto_proxy_regressions(t: lit::T&) {
     var r_bad = http::Request { .. };
     t.assert_false(wire::parse_http1_request_line("POST /bad#frag HTTP/1.1", r_bad), "fragment rejected");
     t.assert_false(wire::parse_http1_request_line("POST /bad HTTP/9.9", r_bad), "bad version rejected");
-    t.assert_true(r_bad.method.len == 0 && r_bad.url.len == 0, "failed parse leaves request untouched");
+    t.assert_true(
+        r_bad.method[..] == "GET" && r_bad.url.len == 0,
+        "failed parse leaves default request untouched",
+    );
+    var tiny_req = TinyMethodReq { .. };
+    t.assert_false(
+        wire::parse_http1_request_line("POST /ok HTTP/1.1", tiny_req),
+        "short method buffer rejects recognized 4-byte verb without mutating url",
+    );
+    t.assert_true(tiny_req.method.len == 0 && tiny_req.url.len == 0, "tiny request untouched on failure");
     t.assert_true(
         server::parse_http1_request_line(
             "GET http://example.com/p HTTP/1.1", r_bad, server::RequestTargetMode.AllowAbsoluteForm,
         ),
         "transitional server::parse_http1_request_line delegates cleanly",
     );
+}
+
+struct TinyMethodReq {
+    method:    u8[..3]  = [],
+    url:       u8[..64] = [],
+    is_http10: bool     = false,
 }
 
 fn run() -> i32 {

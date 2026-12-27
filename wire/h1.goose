@@ -768,7 +768,7 @@ fn parse_http1_request_line<Req>(
         }
     } else {
         sp1 = h1_swar_find_space(req_line, 0);
-        guard sp1 > 0 && sp1 <= out_req.method.cap && sp1 < req_line.len else { return false; }
+        guard sp1 > 0 && sp1 < req_line.len else { return false; }
         let custom_method = req_line[..sp1];
         guard http::is_valid_header_name(custom_method) else { return false; }
         if custom_method == "CONNECT" {
@@ -779,7 +779,9 @@ fn parse_http1_request_line<Req>(
     }
 
     let p_lo = sp1 + 1;
-    guard sp1 > 0 && sp1 <= req_line.len && p_lo >= 0 && p_lo < req_line.len else { return false; }
+    guard sp1 > 0 && sp1 <= out_req.method.cap && sp1 <= req_line.len && p_lo >= 0 && p_lo < req_line.len else {
+        return false;
+    }
     let method_slice = req_line[..sp1];
     let sp2 = h1_swar_find_space(req_line, p_lo);
     guard sp2 > p_lo && sp2 < req_line.len && req_line.len - (sp2 + 1) == 8 else { return false; }

@@ -12,11 +12,12 @@ mode against your Goose source tree:
 ```bash
 python3 scripts/migrate_v07_to_v08.py --dry-run path/to/project
 python3 scripts/migrate_v07_to_v08.py --check path/to/project
-python3 scripts/migrate_v07_to_v08.py --write path/to/project
+python3 scripts/migrate_v07_to_v08.py --write --backup-ext .bak path/to/project
 ```
 
-The script is idempotent (a second `--check` exits `0`) and does four rewrites
-plus diagnostics:
+The script is idempotent (a second `--check` exits `0`), writes files atomically
+(with optional `--backup-ext` snapshots), skips symlinks pointing outside a
+scanned directory, and does four rewrites plus diagnostics:
 
 1. Updates `goose-wing@v0.7.x` import tags to `goose-wing@v0.8.0`.
 2. Rewrites `import core from "...goose-wing..."` to `import wing_core from
@@ -27,12 +28,14 @@ plus diagnostics:
    imports (`wing_base.tls`, `wing_base.http2`, `wing_base.dns`, etc.).
 4. Rewrites `wing_server::parse_http1_request_line` /
    `wing_server::RequestTargetMode` to `wing_wire::*` and single-cell
-   `wing_security::{GcraConfig,GcraCell,new_gcra_config,gcra_check,gcra_reset}`
-   to `wing_core::*` (and aliased `server::*` / `security::*` when local
-   `namespace wire = wing_wire;` / `namespace core = wing_core;` aliases exist).
+   `wing_security::{GcraConfig,GcraCell,GcraDecision,new_gcra_config,gcra_check,gcra_peek,gcra_penalize,gcra_reset}`
+   to `wing_core::*` in code tokens only when every reference in the file can be
+   migrated together (retaining transitional `wing_security` calls if `.wait_ns`
+   is read, since `wing_core::GcraDecision` uses `retry_after_ns`).
 5. Emits `[advisory]` messages when code handles `TlsBackendStatus.Closed`
-   without `TlsBackendStatus.UnexpectedEof` or uses transitional `server::` /
-   `security::` aliases without local `wire` / `core` aliases.
+   without `TlsBackendStatus.UnexpectedEof`, reads legacy `.wait_ns`, or uses
+   transitional `wing_server` / `wing_security` aliases without local `wire` /
+   `core` aliases.
 
 ## Old to new reference table
 
@@ -52,7 +55,7 @@ plus diagnostics:
 | :--- | :--- | :--- |
 | `server::parse_http1_request_line` (`server/h1_codec.goose`) | `wire::parse_http1_request_line` (`wire/h1.goose`) | Transitional `server::parse_http1_request_line` kept in v0.8 |
 | `server::RequestTargetMode` (`server/h1_codec.goose`) | `wire::RequestTargetMode` (`wire/h1.goose`) | Transitional `server::RequestTargetMode` kept in v0.8 |
-| `security::new_gcra_config`, `GcraConfig`, `GcraCell`, `gcra_check`, `gcra_peek`, `gcra_penalize`, `gcra_reset` | `core::new_gcra_config`, `GcraConfig`, `GcraCell`, `gcra_check`, `gcra_peek`, `gcra_penalize`, `gcra_reset` (`core/gcra.goose`, `core/time/gcra.goose`) | Transitional `security::*` kept in v0.8; `GatewayRateLimiter` and `EdgeRateLimiter` remain in `security/gcra.goose` |
+| `security::new_gcra_config`, `GcraConfig`, `GcraCell`, `GcraDecision`, `gcra_check`, `gcra_peek`, `gcra_penalize`, `gcra_reset` | `core::new_gcra_config`, `GcraConfig`, `GcraCell`, `GcraDecision`, `gcra_check`, `gcra_peek`, `gcra_penalize`, `gcra_reset` (`core/gcra.goose`, `core/time/gcra.goose`) | Transitional `security::*` kept in v0.8; `core::GcraDecision` uses `retry_after_ns` (no `wait_ns` field); `GatewayRateLimiter` and `EdgeRateLimiter` remain in `security/gcra.goose` |
 | `TlsBackendStatus.Error` on raw TCP FIN without `close_notify` | `TlsBackendStatus.UnexpectedEof` (RFC 8446 Section 6.1) | Behavioral change: update exhaustive `match` blocks on `TlsBackendStatus` |
 | `wing_tcp_last_error`: `EMFILE`/`ENOBUFS`/`ENOMEM` -> `12`, `ECONNABORTED` -> `104` | Distinct errno codes (`24` `EMFILE`, `105` `ENOBUFS`, `12` `ENOMEM`, `103` `ECONNABORTED`, `104` `ECONNRESET`) | Behavioral change if tests asserted `12` for `EMFILE` |
 | `wing_epoll_wait_impl` returned `0` on `EINTR` / `EBADF` | Returns `-4` on `EINTR` and `-1` on other errors (`EBADF`, etc.) | Behavioral change: check `< 0` rather than treating `0` as timeout-only |

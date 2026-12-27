@@ -12,18 +12,25 @@ Stdlib-only, idempotent migration tool supporting `--dry-run`, `--check`, and
      `import wing_core from "...goose-wing..."`).
   3. Multi-root same-repo consolidation (`wing_tls` + `wing_http2` + `wing_dns`
      -> single `wing_base` anchor + dotted `wing_base.<subsys>` imports).
-  4. Relocated symbols: `parse_http1_request_line` (`wing_server` -> `wing_wire`)
-     and single-cell GCRA (`wing_security` -> `wing_core`) when safe in scope.
+  4. Relocated symbols in code tokens only (comments and string literals are
+     left untouched): `parse_http1_request_line` / `RequestTargetMode`
+     (`wing_server` -> `wing_wire`) and single-cell GCRA (`wing_security` ->
+     `wing_core`) when every reference in the file can be migrated consistently
+     without changing semantics (such as legacy `wait_ns` field reads).
   5. Advisory diagnostics for `TlsBackendStatus.UnexpectedEof` match arms and
-     cross-namespace callsites lacking local `wire`/`core` namespace aliases.
+     transitional APIs that need manual alias or field updates.
 """
 
 from __future__ import annotations
 
 import argparse
 import difflib
+import os
 import re
+import shutil
 import sys
+import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -61,17 +68,20 @@ ROOT_TO_DOTTED: dict[str, str] = {
 WING_IMPORT_RE = re.compile(
     r'^(?P<indent>[ \t]*)import[ \t]+(?P<pkg>[A-Za-z_][A-Za-z0-9_]*)[ \t]+from[ \t]+"(?P<src>[^"]*goose-wing(?:@[^"]*)?)";(?P<trail>[ \t]*(?://.*)?)$'
 )
-WING_VERSION_RE = re.compile(r'(goose-wing@)v0\.7(?:\.\d+)?\b')
-NS_WIRE_RE = re.compile(r"^\s*namespace\s+wire\s*=\s*wing_wire\s*;", re.MULTILINE)
-NS_CORE_RE = re.compile(r"^\s*namespace\s+core\s*=\s*wing_core\s*;", re.MULTILINE)
-SERVER_REQLINE_ALIAS_RE = re.compile(r"\bserver::(parse_http1_request_line|RequestTargetMode)\b")
-SERVER_REQLINE_QUAL_RE = re.compile(r"\bwing_server::(parse_http1_request_line|RequestTargetMode)\b")
-SECURITY_GCRA_ALIAS_RE = re.compile(
-    r"\bsecurity::(GcraConfig|GcraCell|new_gcra_config|gcra_check|gcra_reset)\b"
+WING_VERSION_RE = re.compile(r"(goose-wing@)v0\.7(?:\.\d+)?\b")
+NS_ALIAS_RE = re.compile(
+    r"\bnamespace\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<target>[A-Za-z_][A-Za-z0-9_]*)\s*;"
 )
-SECURITY_GCRA_QUAL_RE = re.compile(
-    r"\bwing_security::(GcraConfig|GcraCell|new_gcra_config|gcra_check|gcra_reset)\b"
+
+REQLINE_SYMS = r"(?:parse_http1_request_line|RequestTargetMode)"
+GCRA_SYMS = (
+    r"(?:GcraConfig|GcraCell|GcraDecision|new_gcra_config|"
+    r"gcra_check|gcra_peek|gcra_penalize|gcra_reset)"
 )
+
+SERVER_REQLINE_QUAL_RE = re.compile(rf"\bwing_server::({REQLINE_SYMS})\b")
+SECURITY_GCRA_QUAL_RE = re.compile(rf"\bwing_security::({GCRA_SYMS})\b")
+WAIT_NS_FIELD_RE = re.compile(r"\.\s*wait_ns\b")
 TLS_STATUS_CLOSED_RE = re.compile(r"\bTlsBackendStatus\.Closed\b")
 TLS_STATUS_UNEXPECTED_RE = re.compile(r"\bUnexpectedEof\b")
 
@@ -87,6 +97,81 @@ class FileMigrationResult:
     @property
     def changed(self) -> bool:
         return self.updated != self.original
+
+
+def _split_code_segments(text: str) -> list[tuple[bool, str]]:
+    """Split Goose source into `(is_code, segment)` spans, skipping comments and literals."""
+    segments: list[tuple[bool, str]] = []
+    n = len(text)
+    i = 0
+    code_start = 0
+
+    def flush_code(end: int) -> None:
+        if end > code_start:
+            segments.append((True, text[code_start:end]))
+
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            flush_code(i)
+            end = text.find("\n", i + 2)
+            if end == -1:
+                end = n
+            segments.append((False, text[i:end]))
+            i = end
+            code_start = i
+            continue
+
+        if ch == "/" and nxt == "*":
+            flush_code(i)
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            segments.append((False, text[i:end]))
+            i = end
+            code_start = i
+            continue
+
+        if ch in ('"', "'"):
+            flush_code(i)
+            quote = ch
+            j = i + 1
+            while j < n:
+                cj = text[j]
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj == quote:
+                    j += 1
+                    break
+                if cj == "\n" and quote == "'":
+                    break
+                j += 1
+            segments.append((False, text[i:j]))
+            i = j
+            code_start = i
+            continue
+
+        i += 1
+
+    flush_code(n)
+    return segments
+
+
+def _extract_code_only(segments: list[tuple[bool, str]]) -> str:
+    return "\n".join(seg for is_code, seg in segments if is_code)
+
+
+def _transform_code_segments(
+    segments: list[tuple[bool, str]], fn: Callable[[str], str]
+) -> list[tuple[bool, str]]:
+    return [(is_code, fn(seg) if is_code else seg) for is_code, seg in segments]
+
+
+def _collect_namespace_aliases(code_text: str) -> dict[str, str]:
+    """Return `{alias: target}` for every `namespace <alias> = <target>;` in code tokens."""
+    return {m.group("alias"): m.group("target") for m in NS_ALIAS_RE.finditer(code_text)}
 
 
 def _bump_wing_version(src: str) -> tuple[str, bool]:
@@ -169,6 +254,17 @@ def _rewrite_imports(lines: list[str], changes: list[str]) -> list[str]:
     return rebuilt
 
 
+def _build_alias_symbol_re(aliases: list[str], sym_pattern: str) -> re.Pattern[str] | None:
+    if not aliases:
+        return None
+    alt = "|".join(re.escape(a) for a in sorted(aliases, key=len, reverse=True))
+    return re.compile(rf"\b(?:{alt})::({sym_pattern})\b")
+
+
+def _pick_target_alias(aliases: list[str], preferred: str) -> str:
+    return preferred if preferred in aliases else aliases[0]
+
+
 def migrate_source(text: str, path: Path) -> FileMigrationResult:
     """Apply idempotent v0.7.0 -> v0.8.0 rewrites to one Goose source string."""
     changes: list[str] = []
@@ -181,57 +277,92 @@ def migrate_source(text: str, path: Path) -> FileMigrationResult:
     lines = _rewrite_imports(raw_lines, changes)
     updated = eol.join(lines) + (eol if trailing_nl else "")
 
-    # Also bump any remaining goose-wing@v0.7* references in comments/imports if uncaptured above.
-    updated_ver, ver_changed = _bump_wing_version(updated)
-    if ver_changed:
-        if not any("-> " in c and "v0.8.0" in c for c in changes):
-            changes.append("bumped goose-wing@v0.7.x -> goose-wing@v0.8.0")
-        updated = updated_ver
+    segments = _split_code_segments(updated)
+    code_text = _extract_code_only(segments)
+    ns_aliases = _collect_namespace_aliases(code_text)
 
-    # Rewrite fully-qualified wing_server::parse_http1_request_line -> wing_wire::...
-    updated, n_q_req = SERVER_REQLINE_QUAL_RE.subn(r"wing_wire::\1", updated)
-    if n_q_req:
-        changes.append(
-            f"rewrote {n_q_req} wing_server::parse_http1_request_line/RequestTargetMode -> wing_wire::"
-        )
+    server_aliases = [a for a, t in ns_aliases.items() if t == "wing_server"]
+    wire_aliases = [a for a, t in ns_aliases.items() if t == "wing_wire"]
+    security_aliases = [a for a, t in ns_aliases.items() if t == "wing_security"]
+    core_aliases = [a for a, t in ns_aliases.items() if t == "wing_core"]
 
-    # Rewrite aliased server::parse_http1_request_line when `namespace wire = wing_wire;` is in scope.
-    if SERVER_REQLINE_ALIAS_RE.search(updated):
-        if NS_WIRE_RE.search(updated):
-            updated, n_a_req = SERVER_REQLINE_ALIAS_RE.subn(r"wire::\1", updated)
-            if n_a_req:
+    # 1. Request-line parser & RequestTargetMode (`wing_server` -> `wing_wire`).
+    # Migrate qualified and aliased occurrences atomically so parser and enum types never split.
+    server_alias_re = _build_alias_symbol_re(server_aliases, REQLINE_SYMS)
+    has_q_req = bool(SERVER_REQLINE_QUAL_RE.search(code_text))
+    has_a_req = bool(server_alias_re and server_alias_re.search(code_text))
+    if has_q_req or has_a_req:
+        if has_a_req and not wire_aliases:
+            advisories.append(
+                "uses aliased wing_server::parse_http1_request_line/RequestTargetMode without a "
+                "`namespace wire = wing_wire;` alias (still supported transitionally via server/h1_codec.goose); "
+                "add `namespace wire = wing_wire;` and re-run to migrate parser and RequestTargetMode together"
+            )
+        else:
+            n_req_q = 0
+            n_req_a = 0
+            wire_target = _pick_target_alias(wire_aliases, "wire") if wire_aliases else ""
+
+            def _sub_req(seg: str) -> str:
+                nonlocal n_req_q, n_req_a
+                seg, nq = SERVER_REQLINE_QUAL_RE.subn(r"wing_wire::\1", seg)
+                n_req_q += nq
+                if server_alias_re and wire_target:
+                    seg, na = server_alias_re.subn(rf"{wire_target}::\1", seg)
+                    n_req_a += na
+                return seg
+
+            segments = _transform_code_segments(segments, _sub_req)
+            if n_req_q or n_req_a:
                 changes.append(
-                    f"rewrote {n_a_req} server::parse_http1_request_line/RequestTargetMode -> wire::"
+                    f"rewrote {n_req_q + n_req_a} parse_http1_request_line/RequestTargetMode reference(s) -> wing_wire"
                 )
-        else:
+
+    # 2. Single-cell GCRA (`wing_security` -> `wing_core`).
+    # Migrate all single-cell GCRA types/functions together, and skip when `.wait_ns` is read
+    # (legacy wing_security::GcraDecision field replaced by retry_after_ns in wing_core::GcraDecision).
+    security_alias_re = _build_alias_symbol_re(security_aliases, GCRA_SYMS)
+    has_q_gcra = bool(SECURITY_GCRA_QUAL_RE.search(code_text))
+    has_a_gcra = bool(security_alias_re and security_alias_re.search(code_text))
+    if has_q_gcra or has_a_gcra:
+        uses_wait_ns = bool(WAIT_NS_FIELD_RE.search(code_text))
+        if uses_wait_ns:
             advisories.append(
-                "uses server::parse_http1_request_line (still supported via server/h1_codec.goose); "
-                "add `namespace wire = wing_wire;` and switch to `wire::parse_http1_request_line` to avoid pulling server.*"
+                "uses single-cell wing_security GCRA with legacy `.wait_ns` field (retained on transitional "
+                "security/gcra.goose); switch `.wait_ns` reads to `retry_after_ns` before migrating to wing_core"
             )
-
-    # Rewrite fully-qualified single-cell GCRA wing_security::* -> wing_core::*.
-    updated, n_q_gcra = SECURITY_GCRA_QUAL_RE.subn(r"wing_core::\1", updated)
-    if n_q_gcra:
-        changes.append(f"rewrote {n_q_gcra} wing_security::* single-cell GCRA -> wing_core::")
-
-    # Rewrite aliased security::* single-cell GCRA when `namespace core = wing_core;` is in scope.
-    if SECURITY_GCRA_ALIAS_RE.search(updated):
-        if NS_CORE_RE.search(updated):
-            updated, n_a_gcra = SECURITY_GCRA_ALIAS_RE.subn(r"core::\1", updated)
-            if n_a_gcra:
-                changes.append(f"rewrote {n_a_gcra} security::* single-cell GCRA -> core::")
-        else:
+        elif has_a_gcra and not core_aliases:
             advisories.append(
-                "uses security::GcraConfig/gcra_check (still supported transitionally); "
-                "add `namespace core = wing_core;` and switch to `core::*` (`core/gcra.goose`) to avoid pulling security.*"
+                "uses aliased wing_security single-cell GCRA without a `namespace core = wing_core;` alias "
+                "(still supported transitionally); add `namespace core = wing_core;` and re-run to migrate all GCRA symbols together"
             )
+        else:
+            n_gcra_q = 0
+            n_gcra_a = 0
+            core_target = _pick_target_alias(core_aliases, "core") if core_aliases else ""
 
-    # Advisory for RFC 8446 §6.1 UnexpectedEof variant added to TlsBackendStatus in v0.8.0.
-    if TLS_STATUS_CLOSED_RE.search(updated) and not TLS_STATUS_UNEXPECTED_RE.search(updated):
+            def _sub_gcra(seg: str) -> str:
+                nonlocal n_gcra_q, n_gcra_a
+                seg, nq = SECURITY_GCRA_QUAL_RE.subn(r"wing_core::\1", seg)
+                n_gcra_q += nq
+                if security_alias_re and core_target:
+                    seg, na = security_alias_re.subn(rf"{core_target}::\1", seg)
+                    n_gcra_a += na
+                return seg
+
+            segments = _transform_code_segments(segments, _sub_gcra)
+            if n_gcra_q or n_gcra_a:
+                changes.append(
+                    f"rewrote {n_gcra_q + n_gcra_a} single-cell GCRA reference(s) -> wing_core"
+                )
+
+    # 3. Advisory for RFC 8446 §6.1 UnexpectedEof variant added to TlsBackendStatus in v0.8.0.
+    if TLS_STATUS_CLOSED_RE.search(code_text) and not TLS_STATUS_UNEXPECTED_RE.search(code_text):
         advisories.append(
             "handles TlsBackendStatus.Closed without UnexpectedEof; in v0.8.0 raw TCP FIN without close_notify returns TlsBackendStatus.UnexpectedEof"
         )
 
+    updated = "".join(seg for _, seg in segments)
     return FileMigrationResult(
         path=path,
         original=text,
@@ -242,6 +373,7 @@ def migrate_source(text: str, path: Path) -> FileMigrationResult:
 
 
 def collect_goose_files(paths: list[Path]) -> list[Path]:
+    """Collect `.goose` files from explicit paths and directories, keeping directory walks in-tree."""
     files: list[Path] = []
     seen: set[Path] = set()
     for p in paths:
@@ -252,14 +384,43 @@ def collect_goose_files(paths: list[Path]) -> list[Path]:
                     seen.add(rp)
                     files.append(p)
         elif p.is_dir():
+            root_resolved = p.resolve()
             for item in sorted(p.rglob("*.goose")):
                 if any(part in SKIP_DIRS for part in item.relative_to(p).parts):
                     continue
                 rp = item.resolve()
+                if not rp.is_relative_to(root_resolved):
+                    print(
+                        f"[warning] skipping out-of-tree symlink: {item.as_posix()} -> {rp.as_posix()}",
+                        file=sys.stderr,
+                    )
+                    continue
                 if rp not in seen:
                     seen.add(rp)
                     files.append(item)
     return files
+
+
+def _atomic_write_text(path: Path, content: str, backup_ext: str = "") -> None:
+    """Write `content` atomically via a same-directory temp file and optional backup snapshot."""
+    if backup_ext:
+        backup_path = path.with_name(path.name + backup_ext)
+        shutil.copy2(path, backup_path)
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        shutil.copymode(path, tmp_path)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def format_diff(result: FileMigrationResult) -> str:
@@ -291,7 +452,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument(
         "--write",
         action="store_true",
-        help="Rewrite migrated files in place.",
+        help="Atomically rewrite migrated files in place.",
+    )
+    parser.add_argument(
+        "--backup-ext",
+        default="",
+        help="Optional backup suffix when using --write (for example `.bak`).",
     )
     parser.add_argument(
         "paths",
@@ -326,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         changed_count += 1
         if args.write:
-            path.write_text(res.updated, encoding="utf-8")
+            _atomic_write_text(path, res.updated, backup_ext=args.backup_ext)
             print(f"[updated] {path.as_posix()}: {'; '.join(res.changes)}")
         elif args.check:
             print(f"[needs-migration] {path.as_posix()}: {'; '.join(res.changes)}")
