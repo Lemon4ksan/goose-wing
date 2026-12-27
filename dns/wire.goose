@@ -17,12 +17,11 @@ namespace wing_dns;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import core.ufcs_base;
 import rfc.dns;
 import .svcb;
 import .internal;
 
-namespace core = wing_core;
 namespace dns_internal = wing_dns_internal;
 namespace rfc = wing_rfc;
 

@@ -180,3 +180,48 @@ checkfree inline fn each_pair<T, F>(xs: const T[:]) {
         F(xs[i], xs[i + 1]);
     }
 }
+
+// ---- big-endian wire append helpers (generic buffer <B>) -------------------
+
+// Appends a 16-bit integer in Big-Endian wire order into any appendable buffer.
+fn append_u16_be<B>(out: B&, v: u16) {
+    let b: u8[2] = [(v >> 8) as u8, (v & 0xFF) as u8];
+    out.append(b[..]);
+}
+
+// Appends a 24-bit integer in Big-Endian wire order into any appendable buffer.
+fn append_u24_be<B>(out: B&, v: u32) {
+    let b: u8[3] = [((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8];
+    out.append(b[..]);
+}
+
+// Appends a 32-bit integer in Big-Endian wire order into any appendable buffer.
+fn append_u32_be<B>(out: B&, v: u32) {
+    let b: u8[4] = [
+        ((v >> 24) & 0xFF) as u8,
+        ((v >> 16) & 0xFF) as u8,
+        ((v >> 8) & 0xFF) as u8,
+        (v & 0xFF) as u8,
+    ];
+    out.append(b[..]);
+}
+
+// Appends a 64-bit integer in Big-Endian wire order into any appendable buffer.
+fn append_u64_be<B>(out: B&, v: u64) {
+    let b: u8[8] = [
+        ((v >> 56) & 0xFF) as u8,
+        ((v >> 48) & 0xFF) as u8,
+        ((v >> 40) & 0xFF) as u8,
+        ((v >> 32) & 0xFF) as u8,
+        ((v >> 24) & 0xFF) as u8,
+        ((v >> 16) & 0xFF) as u8,
+        ((v >> 8) & 0xFF) as u8,
+        (v & 0xFF) as u8,
+    ];
+    out.append(b[..]);
+}
+
+fn ::append_u16_be<B>(out: B&, v: u16) { core::append_u16_be(out, v); }
+fn ::append_u24_be<B>(out: B&, v: u32) { core::append_u24_be(out, v); }
+fn ::append_u32_be<B>(out: B&, v: u32) { core::append_u32_be(out, v); }
+fn ::append_u64_be<B>(out: B&, v: u64) { core::append_u64_be(out, v); }

@@ -40,7 +40,7 @@ namespace wire = wing_wire;
 // ---- 1. Request Serialization ----------------------------------------------
 
 fn format_request_target<B>(
-    req:     const Request&,
+    req:     const http::Request&,
     url_val: const url::Url&,
     out:     B&,
 ) -> bool {
@@ -87,7 +87,7 @@ fn validate_h1_outbound_te(headers: const http::HeaderMap&) -> bool, bool {
 }
 
 fn serialize_h1_request<B>(
-    req:     const Request&,
+    req:     const http::Request&,
     url_val: const url::Url&,
     out:     B&,
 ) -> bool {
@@ -161,7 +161,7 @@ inline fn is_valid_h1_reason_phrase(reason: const u8[:]) -> bool {
 //   returns: ok = true, resp.status_code = 200, resp.protocol = "HTTP/1.1"
 fn parse_h1_status_line(
     line: const u8[:],
-    resp: Response&,
+    resp: http::Response&,
 ) -> bool {
     guard starts_with(line, "HTTP/1.1 ") || starts_with(line, "HTTP/1.0 ") else { return false; }
     guard line.len >= 12 && (line.len == 12 || line[12] == ' ') else { return false; }
@@ -181,7 +181,7 @@ fn parse_h1_status_line(
 // Example:
 //   resp.headers = [("Transfer-Encoding", "chunked"), ("Content-Length", "10")]
 //   returns: Content-Length removed from headers
-fn strip_conflicting_content_length(resp: Response&) {
+fn strip_conflicting_content_length(resp: http::Response&) {
     guard http::has_header(resp.headers, "Transfer-Encoding") && http::has_header(resp.headers, "Content-Length") else {
         return;
     }
@@ -190,7 +190,7 @@ fn strip_conflicting_content_length(resp: Response&) {
     resp.presence_mask = resp.presence_mask & (~http::RES_PRESENCE_CONTENT_LENGTH);
 }
 
-fn strip_conflicting_content_length_spill(resp: Response&, arena: http::OverflowArena&) {
+fn strip_conflicting_content_length_spill(resp: http::Response&, arena: http::OverflowArena&) {
     guard http::has_header_spill(resp.headers, arena, "Transfer-Encoding") &&
         http::has_header_spill(resp.headers, arena, "Content-Length") else {
         return;
@@ -234,7 +234,7 @@ fn split_next_strict_crlf_line(hb: const u8[:], offset: i64&) -> const u8[:], bo
 // desync.
 fn parse_h1_header_block(
     header_bytes: const u8[:],
-    resp:         Response&,
+    resp:         http::Response&,
 ) -> bool {
     resp.headers.clear();
     resp.presence_mask = 0;
@@ -278,7 +278,7 @@ fn parse_h1_header_block(
 //   returns: true, populates resp.headers (and arena if > 8 KB)
 fn parse_h1_header_block_spill(
     header_bytes: const u8[:],
-    resp:         Response&,
+    resp:         http::Response&,
     arena:        http::OverflowArena&,
 ) -> bool {
     resp.headers.clear();
@@ -322,7 +322,7 @@ fn parse_h1_header_block_spill(
 // Example:
 //   header_block = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
 //   returns: ok = true, resp.status_code = 200
-fn parse_response_headers(header_block: const u8[:], resp: Response&) -> bool {
+fn parse_response_headers(header_block: const u8[:], resp: http::Response&) -> bool {
     let trimmed_4, had_4 = header_block.strip_suffix("\r\n\r\n");
     let raw_block = if had_4 {
         trimmed_4
@@ -351,7 +351,7 @@ fn parse_response_headers(header_block: const u8[:], resp: Response&) -> bool {
 //   returns: true, resp.status_code = 200
 fn parse_response_headers_spill(
     header_block: const u8[:],
-    resp:         Response&,
+    resp:         http::Response&,
     arena:        http::OverflowArena&,
 ) -> bool {
     let trimmed_4, had_4 = header_block.strip_suffix("\r\n\r\n");
@@ -398,7 +398,7 @@ fn next_body_step_timeout_ms(deadline_ns: i64, timeout_ms: u32) -> u32, bool {
     return if timeout_ms > 0 { min(timeout_ms, rem_ms) } else { rem_ms }, true;
 }
 
-fn append_response_body_bounded(resp: Response&, chunk: const u8[:], eff_max: u64) -> bool {
+fn append_response_body_bounded(resp: http::Response&, chunk: const u8[:], eff_max: u64) -> bool {
     guard chunk.len > 0 else { return true; }
     let cur_len = resp.body.len as u64;
     guard cur_len <= eff_max && (chunk.len as u64) <= eff_max - cur_len else {
@@ -413,7 +413,7 @@ fn append_response_body_bounded(resp: Response&, chunk: const u8[:], eff_max: u6
 fn pump_h1_fixed_body(
     conn:           net::PooledConnection&,
     bytes_left:     u64&,
-    resp:           Response&,
+    resp:           http::Response&,
     timeout_ms:     u32,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
     deadline_ns:    i64 = 0,
@@ -467,7 +467,7 @@ inline fn record_chunk_trailers(
 fn feed_chunk_slice(
     dec:            http_internal::ChunkFsmDecoder&,
     buf:            const u8[:],
-    resp:           Response&,
+    resp:           http::Response&,
     trailer_buf:    u8[..4096]&,
     out_cursor:     i64&,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
@@ -515,7 +515,7 @@ fn pump_h1_chunked_body(
     conn:           net::PooledConnection&,
     dec:            http_internal::ChunkFsmDecoder&,
     leftover:       const u8[:],
-    resp:           Response&,
+    resp:           http::Response&,
     timeout_ms:     u32,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
     deadline_ns:    i64 = 0,
@@ -589,7 +589,7 @@ fn send_all(trans: net::Transport&, buf: const u8[:]) -> bool {
 
 fn send_h1_request(
     conn:    net::PooledConnection&,
-    req:     const Request&,
+    req:     const http::Request&,
     url_val: const url::Url&,
 ) -> bool {
     let has_te, te_ok = validate_h1_outbound_te(req.headers);
@@ -658,7 +658,7 @@ fn read_response_headers(conn: net::PooledConnection&, timeout_ms: u32) -> i64, 
 
 fn pump_cl_body(
     conn:           net::PooledConnection&,
-    resp:           Response&,
+    resp:           http::Response&,
     leftover:       const u8[:],
     cl_str:         const u8[:],
     timeout_ms:     u32,
@@ -689,7 +689,7 @@ fn pump_cl_body(
 // RFC 9112 Section 6.3: Message Body Length - 204 and 304 responses are always terminated by the
 // first empty line after headers; if a non-HEAD 204/304 carries non-zero Content-Length or
 // Transfer-Encoding, the connection MUST NOT be reused to prevent response smuggling.
-fn has_rogue_empty_status_framing(method: const u8[:], status: i32, headers: const HeaderMap&) -> bool {
+fn has_rogue_empty_status_framing(method: const u8[:], status: i32, headers: const http::HeaderMap&) -> bool {
     guard !method.eq_ascii_fold("HEAD") && (status == 204 || status == 304) else { return false; }
     if http::has_header(headers, "Transfer-Encoding") {
         return true;
@@ -703,7 +703,7 @@ fn has_rogue_empty_status_framing(method: const u8[:], status: i32, headers: con
 fn has_rogue_empty_status_framing_spill(
     method:  const u8[:],
     status:  i32,
-    headers: const HeaderMap&,
+    headers: const http::HeaderMap&,
     arena:   const http::OverflowArena&,
 ) -> bool {
     guard !method.eq_ascii_fold("HEAD") && (status == 204 || status == 304) else { return false; }
@@ -716,7 +716,7 @@ fn has_rogue_empty_status_framing_spill(
     return !ok_cl || cl_val > 0;
 }
 
-fn headers_have_connection_token(headers: const HeaderMap&, token: const u8[:]) -> bool {
+fn headers_have_connection_token(headers: const http::HeaderMap&, token: const u8[:]) -> bool {
     for &hdr in headers.entries {
         if http::entry_name(headers, hdr).eq_ascii_fold("connection") {
             if http::header_has_token(http::entry_value(headers, hdr), token) {
@@ -728,7 +728,7 @@ fn headers_have_connection_token(headers: const HeaderMap&, token: const u8[:]) 
 }
 
 fn headers_have_connection_token_spill(
-    headers: const HeaderMap&,
+    headers: const http::HeaderMap&,
     token:   const u8[:],
     arena:   const http::OverflowArena&,
 ) -> bool {
@@ -758,7 +758,7 @@ fn append_te_header_value(raw_val: const u8[:], out_te: u8[..256]&) -> bool {
     return out_te.try_append(val);
 }
 
-fn collect_h1_response_te(headers: const HeaderMap&, out_te: u8[..256]&) -> bool {
+fn collect_h1_response_te(headers: const http::HeaderMap&, out_te: u8[..256]&) -> bool {
     out_te.clear();
     var committed = false;
     defer if !committed { out_te.clear(); };
@@ -772,7 +772,7 @@ fn collect_h1_response_te(headers: const HeaderMap&, out_te: u8[..256]&) -> bool
 }
 
 fn collect_h1_response_te_spill(
-    headers: const HeaderMap&,
+    headers: const http::HeaderMap&,
     out_te:  u8[..256]&,
     arena:   const http::OverflowArena&,
 ) -> bool {
@@ -827,7 +827,7 @@ fn classify_h1_transfer_encoding(te: const u8[:]) -> i32 {
 
 fn pump_eof_response_body(
     conn:           net::PooledConnection&,
-    resp:           Response&,
+    resp:           http::Response&,
     leftover:       const u8[:],
     timeout_ms:     u32,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
@@ -895,7 +895,7 @@ fn pump_empty_or_upgrade_response(
 
 fn pump_te_response_body(
     conn:             net::PooledConnection&,
-    resp:             Response&,
+    resp:             http::Response&,
     leftover:         const u8[:],
     te_combined:      const u8[:],
     timeout_ms:       u32,
@@ -919,8 +919,8 @@ fn pump_te_response_body(
 
 fn pump_response_body_resolved(
     conn:           net::PooledConnection&,
-    req:            const Request&,
-    resp:           Response&,
+    req:            const http::Request&,
+    resp:           http::Response&,
     leftover:       const u8[:],
     timeout_ms:     u32,
     max_body_bytes: u64,
@@ -983,7 +983,7 @@ fn remaining_non_identity_te(te_combined: const u8[:]) -> const u8[:], bool {
     return rem_te, has_comma && rem_te.len > 0 && !rem_te.eq_ascii_fold("identity");
 }
 
-fn strip_decoded_chunked_te(resp: Response&, te_combined: const u8[:], keep_alive: bool) -> bool, bool {
+fn strip_decoded_chunked_te(resp: http::Response&, te_combined: const u8[:], keep_alive: bool) -> bool, bool {
     // RFC 9112 Section 6.3: Message Body Length - only remove the decoded trailing chunked coding.
     let rem_te, keep_te = remaining_non_identity_te(te_combined);
     if !keep_te {
@@ -1000,7 +1000,7 @@ fn strip_decoded_chunked_te(resp: Response&, te_combined: const u8[:], keep_aliv
 }
 
 fn strip_decoded_chunked_te_spill(
-    resp:        Response&,
+    resp:        http::Response&,
     arena:       http::OverflowArena&,
     te_combined: const u8[:],
     keep_alive:  bool,
@@ -1021,8 +1021,8 @@ fn strip_decoded_chunked_te_spill(
 
 fn pump_response_body(
     conn:           net::PooledConnection&,
-    req:            const Request&,
-    resp:           Response&,
+    req:            const http::Request&,
+    resp:           http::Response&,
     leftover:       const u8[:],
     timeout_ms:     u32,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
@@ -1049,8 +1049,8 @@ fn pump_response_body(
 
 fn pump_response_body_spill(
     conn:           net::PooledConnection&,
-    req:            const Request&,
-    resp:           Response&,
+    req:            const http::Request&,
+    resp:           http::Response&,
     leftover:       const u8[:],
     timeout_ms:     u32,
     max_body_bytes: u64,
@@ -1098,7 +1098,7 @@ fn collect_early_hints_entries(
 }
 
 fn collect_early_hints_from_response(
-    resp:      const Response&,
+    resp:      const http::Response&,
     spill_ent: const http::HeaderEntry[:],
     spill_raw: const u8[:],
     out_hints: http::EarlyHintsResponse&,
@@ -1115,9 +1115,9 @@ fn collect_early_hints_from_response(
 // TE/CL on 1xx; removing allows endless 1xx streams to hang clients or desync framing.
 fn execute_h1_exchange(
     conn:           net::PooledConnection&,
-    req:            const Request&,
+    req:            const http::Request&,
     url_val:        const url::Url&,
-    resp:           Response&,
+    resp:           http::Response&,
     timeout_ms:     u32 = 5000,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
 ) -> bool, bool {
@@ -1163,9 +1163,9 @@ fn execute_h1_exchange(
 // oversized header blocks into caller-owned `arena`.
 fn execute_h1_exchange_spill(
     conn:           net::PooledConnection&,
-    req:            const Request&,
+    req:            const http::Request&,
     url_val:        const url::Url&,
-    resp:           Response&,
+    resp:           http::Response&,
     arena:          http::OverflowArena&,
     timeout_ms:     u32 = 5000,
     max_body_bytes: u64 = DEFAULT_MAX_RESPONSE_BODY_BYTES,
@@ -1312,14 +1312,14 @@ enum StreamSinkVerdict {
 }
 
 struct ResponseHead {
-    status_code: i32       = 0,
-    protocol:    u8[..16]  = "HTTP/1.1",
-    headers:     HeaderMap = HeaderMap { .. },
+    status_code: i32             = 0,
+    protocol:    u8[..16]        = "HTTP/1.1",
+    headers:     http::HeaderMap = http::HeaderMap { .. },
 }
 
 // Built-in sink adapter that appends into `Response` while enforcing an optional `max_response_bytes` cap.
 struct BufferedBodySink {
-    resp:               Response&,
+    resp:               http::Response&,
     max_response_bytes: u64 = 0,
 }
 
@@ -1350,7 +1350,7 @@ fn on_data(sink: BufferedBodySink&, chunk: const u8[:]) -> StreamSinkVerdict {
     return StreamSinkVerdict.Continue;
 }
 
-fn on_complete(sink: BufferedBodySink&, trailers: const HeaderMap&) {
+fn on_complete(sink: BufferedBodySink&, trailers: const http::HeaderMap&) {
     http::copy_headers(trailers, sink.resp.trailers);
 }
 
@@ -1378,7 +1378,7 @@ fn stream_h1_fixed_body<Sink>(
         guard sink.on_data(raw_chunk[..recvd]) == StreamSinkVerdict.Continue else { return false; }
         remaining -= recvd as u64;
     }
-    var empty_trailers = HeaderMap { .. };
+    var empty_trailers = http::HeaderMap { .. };
     sink.on_complete(empty_trailers);
     return true;
 }

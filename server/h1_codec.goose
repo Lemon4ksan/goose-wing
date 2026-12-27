@@ -28,6 +28,7 @@ import http.headers.perfect_hash;
 import net.tcp;
 import http.request;
 import http.response;
+import wire.h1;
 import .prof_hooks;
 import .h1_codec_internal;
 import .h1_serialize_internal;
@@ -37,6 +38,7 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 namespace rfc = wing_rfc;
+namespace wire = wing_wire;
 namespace server_internal = wing_server_internal;
 namespace server_prof = wing_server_prof;
 
@@ -62,18 +64,14 @@ fn validate_host_header_structure(host_val: const u8[:]) -> bool {
 }
 
 // Controls whether parse_http1_request_line accepts forward-proxy absolute-form URIs (RFC 9112 §3.2.2).
+// Transitional v0.8 compatibility: canonical definition lives in `wire/h1.goose` (`wing_wire`).
 enum RequestTargetMode {
     OriginOnly,
     AllowAbsoluteForm,
 }
 
-enum RequestTargetVerb {
-    Regular,
-    Connect,
-    Options,
-}
-
-// Parses the HTTP/1.x request line (Method SP Request-URI SP HTTP-Version).
+// Parses the HTTP/1.x request line (Method SP Request-URI SP HTTP-Version) with server profiling hooks.
+// Standalone callers without `server.*` should call `wire::parse_http1_request_line` directly.
 //
 // Example:
 //   req_line = "GET /index.html HTTP/1.1"
@@ -85,47 +83,12 @@ fn parse_http1_request_line<Req>(
 ) -> bool {
     let _prof = server_prof::lit_prof_enter("http1.req_line");
     defer server_prof::lit_prof_leave(_prof);
-    guard req_line.len >= 14 else { return false; }
-
-    let w0 = goose_core::read_le_u64(req_line, 0);
-    let m_len, _ = server_internal::match_swar_method(w0);
-    var sp1:  i64               = m_len;
-    var verb: RequestTargetVerb = RequestTargetVerb.Regular;
-
-    if m_len > 0 {
-        if w0 == rfc::METHOD_CONNECT_U64 {
-            verb = RequestTargetVerb.Connect;
-        } else if w0 == rfc::METHOD_OPTIONS_U64 {
-            verb = RequestTargetVerb.Options;
-        }
+    let wire_mode = if target_mode == RequestTargetMode.AllowAbsoluteForm {
+        wire::RequestTargetMode.AllowAbsoluteForm
     } else {
-        sp1 = server_internal::swar_find_space(req_line, 0);
-        guard sp1 > 0 && sp1 <= out_req.method.cap && sp1 < req_line.len else { return false; }
-        let custom_method = req_line[..sp1];
-        guard http::is_valid_header_name(custom_method) else { return false; }
-        if custom_method == "CONNECT" {
-            verb = RequestTargetVerb.Connect;
-        } else if custom_method == "OPTIONS" {
-            verb = RequestTargetVerb.Options;
-        }
-    }
-
-    let p_lo = sp1 + 1;
-    guard sp1 > 0 && sp1 <= req_line.len && p_lo >= 0 && p_lo < req_line.len else { return false; }
-    let method_slice = req_line[..sp1];
-    let sp2 = server_internal::swar_find_space(req_line, p_lo);
-    guard sp2 > p_lo && sp2 < req_line.len && req_line.len - (sp2 + 1) == 8 else { return false; }
-    let path_slice = req_line[p_lo..sp2];
-    guard path_slice.len <= out_req.url.cap else { return false; }
-    guard server_internal::validate_request_target_chars(path_slice) else { return false; }
-    guard server_internal::validate_http1_request_target_for_mode(path_slice, verb, target_mode) else { return false; }
-
-    let proto_u64 = goose_core::read_le_u64(req_line, sp2 + 1);
-    guard proto_u64 == rfc::HTTP_VERSION_1_1_U64 || proto_u64 == rfc::HTTP_VERSION_1_0_U64 else { return false; }
-    let _ = out_req.method.try_set(method_slice);
-    let _ = out_req.url.try_set(path_slice);
-    out_req.is_http10 = (proto_u64 == rfc::HTTP_VERSION_1_0_U64);
-    return true;
+        wire::RequestTargetMode.OriginOnly
+    };
+    return wire::parse_http1_request_line(req_line, out_req, wire_mode);
 }
 
 var g_h1_parse_cache: server_internal::H1HeaderParseCache = server_internal::H1HeaderParseCache { .. };

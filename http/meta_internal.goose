@@ -219,22 +219,6 @@ fn apply_forwarded_param(
     return kbuf.try_set(key) && ext_keys.try_push(kbuf);
 }
 
-// ---- http/priority.goose internal helpers ----
-
-fn urgency_to_ascii(u: u8) -> u8 {
-    match u {
-        0 => '0',
-        1 => '1',
-        2 => '2',
-        3 => '3',
-        4 => '4',
-        5 => '5',
-        6 => '6',
-        7 => '7',
-        _ => '3',
-    }
-}
-
 // ---- http/security_txt.goose internal helpers ----
 
 fn is_security_txt_comment_or_pgp(trimmed: const u8[:]) -> bool {

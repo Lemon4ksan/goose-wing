@@ -8,8 +8,10 @@ namespace wing_http2;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import core.io.nest;
 import core.io.molt;
+import core.crypto.ct;
+import core.ufcs_base;
 import .framing;
 import rfc.huffman;
 import .hpack_tables_internal;

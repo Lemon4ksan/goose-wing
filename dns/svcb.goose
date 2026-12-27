@@ -16,7 +16,7 @@
 namespace wing_dns;
 
 import std;
-import core;
+import core.ufcs_base;
 import rfc.dns;
 import .internal;
 

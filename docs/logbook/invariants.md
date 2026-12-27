@@ -269,7 +269,7 @@ manually.
 
 ## h1-head-meta-sync
 
-- [wire/h1.goose:523](../../wire/h1.goose#L523) (`decode_h1_response_head`):
+- [wire/h1.goose:526](../../wire/h1.goose#L526) (`decode_h1_response_head`):
   Resets out_status/out_headers on failure and populates
   status_code/http_major/http_minor on all success exits; removing leaves stale
   metadata on HeaderMap.
@@ -394,7 +394,7 @@ manually.
 
 ## header-304-merge-rollback
 
-- [http/headers.goose:2578](../../http/headers.goose#L2578) (`try_merge_with_headers_304`):
+- [http/headers.goose:2579](../../http/headers.goose#L2579) (`try_merge_with_headers_304`):
   Snapshots cached_headers and restores it if any replacement append fails
   capacity, so callers see the complete merged cache or the original. The first
   pass removes cached headers only for names supplied by mergeable 304 entries;
@@ -403,7 +403,7 @@ manually.
 
 ## header-bloom-membership
 
-- [http/headers.goose:246](../../http/headers.goose#L246) (`HeaderBloomFilter`):
+- [http/headers.goose:247](../../http/headers.goose#L247) (`HeaderBloomFilter`):
   Every live header name in both map.entries and arena.spill_entries must be
   added at parse/append time and re-added after compaction; a missing add makes
   might_have_header false-negative and hides a stored header. A true result is
@@ -413,7 +413,7 @@ manually.
 
 ## header-map-index-sync
 
-- [http/headers.goose:607](../../http/headers.goose#L607) (`HeaderMap`):
+- [http/headers.goose:608](../../http/headers.goose#L608) (`HeaderMap`):
   `inline_slots` maps each well-known slot to the first index in `entries` (0xFF
   = absent) and `next_idx` links duplicates. `header_contains_comma` mirrors
   CONTAINS_COMMA per entry and must stay parallel on push, overwrite, and
@@ -424,7 +424,7 @@ manually.
 
 ## header-raw-shift-offsets
 
-- [http/headers.goose:1694](../../http/headers.goose#L1694) (`shift_raw_buf_left`):
+- [http/headers.goose:1695](../../http/headers.goose#L1695) (`shift_raw_buf_left`):
   Shifts values_begin/values_end independently of name_begin so obs-folded
   values relocated past from_offset stay in bounds after compaction.
 
@@ -437,13 +437,13 @@ manually.
 
 ## hpack-connect-pseudo
 
-- [http2/hpack.goose:768](../../http2/hpack.goose#L768) (`validate_header_ordering_impl`):
+- [http2/hpack.goose:770](../../http2/hpack.goose#L770) (`validate_header_ordering_impl`):
   Rejects :path and :scheme on standard CONNECT requests (!has_protocol),
   allowing them only on RFC 8441 extended CONNECT when :protocol is present.
 
 ## hpack-dt-error-rollback
 
-- [http2/hpack.goose:1524](../../http2/hpack.goose#L1524) (`decode_hpack_to_map_impl`):
+- [http2/hpack.goose:1526](../../http2/hpack.goose#L1526) (`decode_hpack_to_map_impl`):
   Logs non-evicting dynamic inserts in a 208 B HpackUndoLog and falls back to a
   full dt snapshot only on eviction/compaction/size-update, restoring dt on
   COMPRESSION_ERROR / ENHANCE_YOUR_CALM while keeping dt synced on stream-level
@@ -451,21 +451,21 @@ manually.
 
 ## hpack-index-bounds
 
-- [http2/hpack.goose:421](../../http2/hpack.goose#L421) (`get_indexed_header_slices`):
+- [http2/hpack.goose:423](../../http2/hpack.goose#L423) (`get_indexed_header_slices`):
   Rejects index 0 (RFC 7541 Section 6.1), routes 1..61 to the static table, and
   bounds-checks n_off <= n_end <= arena.len and v_off <= v_end <= arena.len
   before slicing dynamic entries.
 
 ## hpack-literal-rollback
 
-- [http2/hpack.goose:844](../../http2/hpack.goose#L844) (`decode_literal_field_slices`):
+- [http2/hpack.goose:846](../../http2/hpack.goose#L846) (`decode_literal_field_slices`):
   Restores name_buf and val_buf to name_mark/val_mark on error and caps
   val_buf.len <= 65536. Static-name indices 1..61 return a static-table slice
   directly without copying into name_buf.
 
 ## hpack-mandatory-pseudo
 
-- [http2/hpack.goose:936](../../http2/hpack.goose#L936) (`validate_mandatory_pseudo_headers`):
+- [http2/hpack.goose:938](../../http2/hpack.goose#L938) (`validate_mandatory_pseudo_headers`):
   Enforces disjoint request/response pseudos, requires host:port :authority with
   no :scheme/:path for standard CONNECT, requires :scheme/:path/ :authority for
   extended CONNECT, and restricts :path == "*" to OPTIONS.
@@ -479,14 +479,14 @@ manually.
 
 ## hpack-nest-pool
 
-- [http2/hpack.goose:1883](../../http2/hpack.goose#L1883) (`ensure_and_get_hpack_slot`):
+- [http2/hpack.goose:1885](../../http2/hpack.goose#L1885) (`ensure_and_get_hpack_slot`):
   Uses core::NestSlot + core::NestFreeState without a global busy latch;
   direct-index callers (reset_hpack_slot) unlink/arm skipped slots so
   alloc_hpack_slot stays O(1) and never aliases a live slot.
 
 ## hpack-pool-lifetime
 
-- [http2/hpack.goose:1841](../../http2/hpack.goose#L1841) (`MAX_POOLED_HPACK_SLOTS`):
+- [http2/hpack.goose:1843](../../http2/hpack.goose#L1843) (`MAX_POOLED_HPACK_SLOTS`):
   g_hpack_slots is grow-only up to MAX_POOLED_HPACK_SLOTS (4096) so
   DynamicTable& references returned by hpack_enc_slot and hpack_dec_slot remain
   valid across pushes. client/session/h1_h2_internal.goose caps its sidecar
@@ -494,14 +494,14 @@ manually.
 
 ## hpack-ring-cap-evict
 
-- [http2/hpack.goose:351](../../http2/hpack.goose#L351) (`insert_header`):
+- [http2/hpack.goose:353](../../http2/hpack.goose#L353) (`insert_header`):
   Evicts oldest entries while dt.count >= HPACK_MAX_RING_ENTRIES (2048);
   removing overwrites live ring slots when max_allowed_size permits > 2048
   minimal entries.
 
 ## hpack-ring-fifo
 
-- [http2/hpack.goose:81](../../http2/hpack.goose#L81) (`DynamicTable`):
+- [http2/hpack.goose:83](../../http2/hpack.goose#L83) (`DynamicTable`):
   entries is a 2048-slot ring indexed by (head + k) & 2047. In
   http2/hpack_internal.goose, hpack_arena_shift_left requires dst_off < src_off,
   which holds because compact_hpack_arena iterates strictly from oldest (head)
@@ -517,7 +517,7 @@ manually.
 
 ## hpack-size-update-gate
 
-- [http2/hpack.goose:1462](../../http2/hpack.goose#L1462) (`decode_hpack_to_map_loop`):
+- [http2/hpack.goose:1464](../../http2/hpack.goose#L1464) (`decode_hpack_to_map_loop`):
   decode_hpack_table_size_update permits at most 16 size updates at block start.
   Non-compression/non-calm errors latch in first_err so dt updates keep
   decoding, and pending shrunk table acks are checked before returning.
@@ -577,7 +577,7 @@ manually.
 
 ## overflow-arena-reset
 
-- [http/headers.goose:327](../../http/headers.goose#L327) (`reset_overflow_arena`):
+- [http/headers.goose:328](../../http/headers.goose#L328) (`reset_overflow_arena`):
   the live spill_raw and spill_url slices are secure-zeroized before clear;
   spill_entries is dropped because its name/value bytes live in spill_raw.
   parse_url_with_overflow also zeroizes the live spill_url slice before its

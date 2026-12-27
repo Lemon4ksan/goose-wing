@@ -17,7 +17,7 @@ namespace wing_h2_internal;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import core.ufcs_base;
 import rfc.h2;
 import http.priority;
 import .framing;

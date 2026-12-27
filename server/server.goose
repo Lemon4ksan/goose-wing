@@ -340,7 +340,7 @@ fn init_http_server_inplace(
     init_server_pipeline_config_inplace(
         server.pipeline,
         host_str,
-        security::new_gcra_quota(1000, wing::secs(1), 100),
+        security::new_gcra_quota(1000, core::SECOND, 100),
     );
     server.port = port_num;
     server.timer = server_internal::new_connection_timer(30000000000, 1000000000);

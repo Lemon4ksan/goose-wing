@@ -16,13 +16,6 @@ import .ufcs_base;
 
 namespace core = wing_core;
 
-// ---- io stream ufcs bridges (generic buffer <B>) ---------------------------
-
-fn ::append_u16_be<B>(out: B&, v: u16) { core::append_u16_be(out, v); }
-fn ::append_u24_be<B>(out: B&, v: u32) { core::append_u24_be(out, v); }
-fn ::append_u32_be<B>(out: B&, v: u32) { core::append_u32_be(out, v); }
-fn ::append_u64_be<B>(out: B&, v: u64) { core::append_u64_be(out, v); }
-
 // ---- fast query lookup bridges (const u8[:]) -------------------------------
 
 fn ::get_query_param_fast<B>(raw_query: const u8[:], key: const u8[:], out: B&) -> url::QueryParamMatch {

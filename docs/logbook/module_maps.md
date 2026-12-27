@@ -2439,7 +2439,7 @@ Usage:
 
 ## http2/hpack.goose
 
-Source: [http2/hpack.goose:24](../../http2/hpack.goose#L24)
+Source: [http2/hpack.goose:26](../../http2/hpack.goose#L26)
 
 ```text
 =========================================================================

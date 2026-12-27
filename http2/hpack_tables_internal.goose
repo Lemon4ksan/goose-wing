@@ -14,7 +14,7 @@
 namespace wing_h2_internal;
 
 import std;
-import core;
+import core.ufcs_base;
 import rfc.h2;
 
 namespace core = wing_core;

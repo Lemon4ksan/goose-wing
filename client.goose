@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Composable dotted HTTP client session subsystem entrypoint (`import wing_base.client;`).
+namespace wing_client;
+
+import std;
+import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
+import json;
+import core;
+import rfc;
+import dns;
+import security;
+import http;
+import cookie;
+import http2;
+import auth;
+import fingerprint;
+import net;
+import tls;
+import tls.session_net_internal;
+import tls.session_net;
+import tls.backend_transport_internal;
+import tls.backend_net_transport;
+import tls.handshake_io_client_internal;
+import tls.client_handshake;
+import tls.stream;
+import net.transport;
+import net.pool;
+import quic;
+import net.masque;
+import http3;
+import wire;
+import wire.h1_exchange;
+import wire.h1_stream_transport;
+import wire.h3;
+import realtime;
+
+import client.internal;
+import client.stream_facade_internal;
+import client.redirect;
+import client.session.ssrf;
+import client.session.mock;
+import client.client;
+import client.contract;
+import client.session.tls_hop_internal;
+import client.session.dns_dial_internal;
+import client.session.hop_context_internal;
+import client.session.hop_auth_internal;
+import client.session.stage_bricks_internal;
+import client.session.h3_internal;
+import client.session.h3_quic_internal;
+import client.session.h1_h2_internal;
+import client.session.hop_dispatch_internal;
+import client.session.pipeline_internal;
+import client.session.realtime_internal;
+import client.session.stages;
+import client.session.exec;
+import client.session.verbs;
+import client.policy;
+import client.replay_guard;
+import client.telemetry;
+import client.interceptor;
+import client.stream;
+import client.session.response_stream_internal;
+import client.response_stream;
+import client.live_realtime;
+import client.acme;

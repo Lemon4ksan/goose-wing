@@ -18,7 +18,10 @@ namespace wing_http2;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import core.math;
+import core.time.sim;
+import core.time.token_bucket;
+import core.ufcs_base;
 import .framing;
 import .hpack;
 import .internal;

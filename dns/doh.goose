@@ -16,13 +16,59 @@
 namespace wing_dns;
 
 import std;
-import core;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import core.ufcs_base;
 import rfc.dns;
 import .wire;
 import .internal;
 
-namespace core = wing_core;
 namespace rfc = wing_rfc;
+
+// RFC 4648 Section 5: Base64URL sextet encoder without LUT indexing (0-BCE checkfree).
+checkfree inline fn doh_b64url_sextet(v: u32) -> u8 {
+    let x = v & 63;
+    if x < 26 { return (x + 65) as u8; }
+    if x < 52 { return (x + 71) as u8; }
+    if x < 62 { return (x - 4) as u8; }
+    return if x == 62 { '-' } else { '_' };
+}
+
+// RFC 4648 Section 5: Base64URL encoding without padding for public DNS wire queries (RFC 8484 Section 4.1).
+// Leaves `out` unchanged on capacity failure.
+checkfree fn doh_encode_base64url<B>(data: const u8[:], out: B&) -> bool {
+    let saved_len = out.len;
+    var committed = false;
+    defer if !committed { out.resize(saved_len); };
+    let groups = data.len / 3;
+    for g in groups {
+        let n = goose_core::read_be_u24(data, g * 3);
+        let chunk: u8[4] = [
+            doh_b64url_sextet(n >> 18),
+            doh_b64url_sextet(n >> 12),
+            doh_b64url_sextet(n >> 6),
+            doh_b64url_sextet(n),
+        ];
+        guard out.try_append(chunk[..]) else { return false; }
+    }
+    let tail_off = groups * 3;
+    guard tail_off >= 0 && tail_off <= data.len else { return false; }
+    let tail = data[tail_off..];
+    if tail.len == 1 {
+        let n = (tail[0] as u32) << 16;
+        let chunk: u8[2] = [doh_b64url_sextet(n >> 18), doh_b64url_sextet(n >> 12)];
+        guard out.try_append(chunk[..]) else { return false; }
+    } else if tail.len == 2 {
+        let n = ((tail[0] as u32) << 16) | ((tail[1] as u32) << 8);
+        let chunk: u8[3] = [
+            doh_b64url_sextet(n >> 18),
+            doh_b64url_sextet(n >> 12),
+            doh_b64url_sextet(n >> 6),
+        ];
+        guard out.try_append(chunk[..]) else { return false; }
+    }
+    committed = true;
+    return true;
+}
 
 // Configurable DNS-over-HTTPS (DoH RFC 8484) Resolver configuration.
 struct DohResolver {
@@ -56,9 +102,6 @@ fn build_doh_get_url<B>(server_url: const u8[:], domain: const u8[:], qtype: u16
     // RFC 8484 Section 4.1: The HTTP Request - DNS ID SHOULD be 0 for HTTP cacheability
     guard build_query(domain, qtype, 0, raw_query) else { return false; }
 
-    var encoded_q: u8[..1024] = [];
-    core::base64url_encode(raw_query[..], encoded_q);
-
     let sep: const u8[:] = if !base_url.contains_byte('?') {
         "?dns="
     } else if base_url[base_url.len - 1] == '?' || base_url[base_url.len - 1] == '&' {
@@ -72,7 +115,7 @@ fn build_doh_get_url<B>(server_url: const u8[:], domain: const u8[:], qtype: u16
     defer if !committed { out.resize(saved_len); };
     guard out.try_append(base_url) else { return false; }
     guard out.try_append(sep) else { return false; }
-    guard out.try_append(encoded_q[..]) else { return false; }
+    guard doh_encode_base64url(raw_query[..], out) else { return false; }
     committed = true;
     return true;
 }

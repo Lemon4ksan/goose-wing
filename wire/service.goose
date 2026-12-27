@@ -18,7 +18,10 @@ namespace wing_wire;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import core.time.duration;
+import core.time.sim;
+import core.time.clock;
+import core.ufcs_base;
 import .pipeline;
 import rfc.http;
 

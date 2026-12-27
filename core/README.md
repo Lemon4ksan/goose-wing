@@ -449,6 +449,13 @@ fn gcra_allow(rule: const GcraRule&, tat_ns: u64&, now_ns: u64, cost: u64 = 1) -
 fn gcra_peek(rule: const GcraRule&, tat_ns: u64, cost: u64, now_ns: u64, floor_tat: u64 = 0) -> GcraDecision
 fn gcra_penalize(rule: const GcraRule&, tat_ns: u64&, penalty_ns: u64, now_ns: u64, floor_tat: u64&)
 
+// core/gcra.goose
+struct GcraConfig { .. }
+struct GcraCell { .. }
+fn new_gcra_config(rate_per_sec: u64, burst_capacity: u64) -> GcraConfig
+fn gcra_check(config: const GcraConfig&, cell: GcraCell&, cost: u64, now_ns: u64) -> GcraDecision
+fn gcra_reset(cell: GcraCell&)
+
 // core/time/airbrake.goose
 struct AirbrakePolicy { .. }
 struct Airbrake { .. }

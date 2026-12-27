@@ -13,7 +13,7 @@
 namespace wing_http_internal;
 
 import std;
-import core;
+import core.ufcs_base;
 import http.sfv;
 import http.sfv_sig_internal;
 

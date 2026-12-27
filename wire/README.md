@@ -83,7 +83,8 @@ fn new_circuit_breaker_service<Inner>(inner: Inner, failure_threshold: u32 = 5, 
 - `wire/h1.goose`: HTTP/1.1 request and response wire framing
   (`encode_h1_request`, `encode_h1_request_spill`, `encode_h1_response`,
   `decode_h1_response_head`, `scan_h1_wire_field_name`,
-  `parse_h1_wire_status_line`).
+  `parse_h1_wire_status_line`, `parse_http1_request_line`, `RequestTargetMode`,
+  `RequestTargetVerb`).
 - `wire/h1_exchange.goose`: Pooled HTTP/1.1 exchange driver over
   `wing::Transport` (`execute_h1_exchange`, `read_response_headers`,
   `pump_response_body`).
@@ -117,6 +118,10 @@ fn decode_h1_response_head(
     raw: const u8[:], out_status: u16&,
     out_headers: http::HeaderMap&, allow_obs_fold: bool = false,
 ) -> i64, http::HeaderParseError
+fn parse_http1_request_line<Req>(
+    req_line: const u8[:], out_req: Req&,
+    target_mode: RequestTargetMode = RequestTargetMode.OriginOnly,
+) -> bool
 
 // wire/h1_stream_transport.goose
 fn send_exchange<Io>(
