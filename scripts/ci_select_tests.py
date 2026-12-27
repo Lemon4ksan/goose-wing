@@ -61,6 +61,7 @@ UNIT_MAP: dict[str, list[str]] = {
     "realtime": ["websocket_*", "compat_uwebsockets_*", "client_pipeline_test.goose", "server_pipeline_test.goose"],
     "security": ["security_*", "cookie_*", "client_pipeline_test.goose", "server_pipeline_test.goose", "wave*"],
     "server": ["server_*", "http1_*", "http2_*", "net_proxy_*", "security_*", "wave*"],
+    "spar": ["http1_*", "http2_*", "wire_*", "net_proxy_*"],
     "tls": ["tls_*", "crypto_*", "quic_*", "security_*", "client_pipeline_test.goose", "wave*"],
     "wire": ["wire_*", "http1_*", "http2_*", "http3_*", "grpc_*", "server_*", "client_*"],
 }
@@ -193,7 +194,11 @@ def select_patterns(mode: str, files: list[str], force_all: bool) -> str:
             if name != "wire_kit.goose":
                 add(name)
             continue
-        top = "spar" if path == "wing_spar.goose" else path.split("/", 1)[0]
+        if "/" not in path and path.endswith(".goose"):
+            stem = path[:-6]
+            top = "spar" if path == "wing_spar.goose" else stem
+        else:
+            top = path.split("/", 1)[0]
         if top in pkg_map:
             for pat in pkg_map[top]:
                 add(pat)
