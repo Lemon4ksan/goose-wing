@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Composable root anchor build sidecar for `import wing_base from "...";` + dotted imports.
+// Goose loads only the anchored root's `.build` sidecar, so all 14 platform C shims are
+// registered here to support any combination of `wing_base.{dns,tls,http2,net,wire,proxy,grpc,...}`.
+c_sources_windows = ["shim/rio.c", "shim/uring.c", "shim/kqueue.c", "shim/core_base.c", "shim/simd.c", "shim/tcp.c", "shim/tls_lock.c", "shim/af_xdp.c", "shim/dpdk.c", "shim/smartnic.c", "shim/page_ring.c", "shim/page_mem.c", "shim/spsc.c", "shim/tls_backend.c"];
+c_sources_linux = ["shim/rio.c", "shim/uring.c", "shim/kqueue.c", "shim/core_base.c", "shim/simd.c", "shim/tcp.c", "shim/tls_lock.c", "shim/af_xdp.c", "shim/dpdk.c", "shim/smartnic.c", "shim/page_ring.c", "shim/page_mem.c", "shim/spsc.c", "shim/tls_backend.c"];
+c_sources_macos = ["shim/rio.c", "shim/uring.c", "shim/kqueue.c", "shim/core_base.c", "shim/simd.c", "shim/tcp.c", "shim/tls_lock.c", "shim/af_xdp.c", "shim/dpdk.c", "shim/smartnic.c", "shim/page_ring.c", "shim/page_mem.c", "shim/spsc.c", "shim/tls_backend.c"];
+c_libs_windows = ["ws2_32", "mswsock"];
+c_libs_linux = ["dl", "pthread", "rt"];
+c_flags_cc_windows = ["-mstackrealign"];
+c_flags_msvc = ["/std:c11"];
+exclude = ["scratch", "vendor", "tools", "bench", "cli", "tests", "examples"];

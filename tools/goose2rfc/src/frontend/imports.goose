@@ -246,6 +246,8 @@ fn target_pkg_matches_import(db: const CompilerDb&, imp_text: const u8[:]) -> bo
 
 fn is_root_manifest(p_disp: const u8[:]) -> bool {
     return p_disp == "wing.goose"
+        || p_disp == "wing_base.goose"
+        || p_disp == "wing_core.goose"
         || p_disp == "core.goose"
         || p_disp == "wing_spar.goose"
         || p_disp == "wing_h1.goose"

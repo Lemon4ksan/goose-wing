@@ -32,41 +32,4 @@ import core.io.spsc_ring;
 import core.io.pool;
 import core.io.molt;
 import core.io.nest;
-
-// Appends a 16-bit integer in Big-Endian wire order into any appendable buffer.
-fn append_u16_be<B>(out: B&, v: u16) {
-    let b: u8[2] = [(v >> 8) as u8, (v & 0xFF) as u8];
-    out.append(b[..]);
-}
-
-// Appends a 24-bit integer in Big-Endian wire order into any appendable buffer.
-fn append_u24_be<B>(out: B&, v: u32) {
-    let b: u8[3] = [((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8];
-    out.append(b[..]);
-}
-
-// Appends a 32-bit integer in Big-Endian wire order into any appendable buffer.
-fn append_u32_be<B>(out: B&, v: u32) {
-    let b: u8[4] = [
-        ((v >> 24) & 0xFF) as u8,
-        ((v >> 16) & 0xFF) as u8,
-        ((v >> 8) & 0xFF) as u8,
-        (v & 0xFF) as u8,
-    ];
-    out.append(b[..]);
-}
-
-// Appends a 64-bit integer in Big-Endian wire order into any appendable buffer.
-fn append_u64_be<B>(out: B&, v: u64) {
-    let b: u8[8] = [
-        ((v >> 56) & 0xFF) as u8,
-        ((v >> 48) & 0xFF) as u8,
-        ((v >> 40) & 0xFF) as u8,
-        ((v >> 32) & 0xFF) as u8,
-        ((v >> 24) & 0xFF) as u8,
-        ((v >> 16) & 0xFF) as u8,
-        ((v >> 8) & 0xFF) as u8,
-        (v & 0xFF) as u8,
-    ];
-    out.append(b[..]);
-}
+import core.ufcs_base;

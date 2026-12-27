@@ -10099,6 +10099,7 @@ wire/h1.goose 459 rfcwing_rfc::scan_h1_wire_field_name 264.00 0 0.00
 wire/h1.goose 486 rfcwing_rfc::parse_h1_wire_status_line 121.00 0 0.00
 wire/h1.goose 503 rfcwing_rfc::has_bare_cr_or_lf 396.00 0 0.00
 wire/h1.goose 526 rfcwing_rfc::decode_h1_response_head 256.00 0 0.00
+wire/h1.goose 752 rfcwing_rfc::parse_http1_request_line 561.00 0 0.00
 wire/h1_exchange.goose 42 wirewing_wire::format_request_target 169.00 0 0.00
 wire/h1_exchange.goose 74 wirewing_wire::validate_h1_outbound_te 70.00 0 0.00
 wire/h1_exchange.goose 89 wirewing_wire::serialize_h1_request 361.00 0 0.00

@@ -1427,6 +1427,32 @@ fn test_v08_proto_proxy_regressions(t: lit::T&) {
     t.assert_eq(p_used, crc_wire.len);
     crc_wire[crc_wire.len - 1] ^= 0xFF;
     t.assert_eq(net::parse_proxy_v2_ip(crc_wire[..], ip_out, p_used), net::ProxyProtoStatus.Invalid);
+
+    // v0.8 Item 18: wire::parse_http1_request_line (without server.*) + transitional server:: parity.
+    var r_wire = http::Request { .. };
+    t.assert_true(wire::parse_http1_request_line("GET /v1/items?a=1 HTTP/1.1", r_wire), "origin-form HTTP/1.1");
+    t.assert_true(r_wire.method[..] == "GET" && r_wire.url[..] == "/v1/items?a=1" && !r_wire.is_http10);
+    t.assert_true(wire::parse_http1_request_line("CONNECT [2001:db8::1]:443 HTTP/1.1", r_wire), "CONNECT IPv6");
+    t.assert_true(r_wire.method[..] == "CONNECT" && r_wire.url[..] == "[2001:db8::1]:443");
+    t.assert_true(wire::parse_http1_request_line("OPTIONS * HTTP/1.0", r_wire), "OPTIONS * HTTP/1.0");
+    t.assert_true(r_wire.is_http10 && r_wire.url[..] == "*");
+    t.assert_false(wire::parse_http1_request_line("GET http://example.com/p HTTP/1.1", r_wire), "origin-only rejects absolute");
+    t.assert_true(
+        wire::parse_http1_request_line(
+            "GET http://example.com/p HTTP/1.1", r_wire, wire::RequestTargetMode.AllowAbsoluteForm,
+        ),
+        "AllowAbsoluteForm accepts absolute-form URI",
+    );
+    var r_bad = http::Request { .. };
+    t.assert_false(wire::parse_http1_request_line("POST /bad#frag HTTP/1.1", r_bad), "fragment rejected");
+    t.assert_false(wire::parse_http1_request_line("POST /bad HTTP/9.9", r_bad), "bad version rejected");
+    t.assert_true(r_bad.method.len == 0 && r_bad.url.len == 0, "failed parse leaves request untouched");
+    t.assert_true(
+        server::parse_http1_request_line(
+            "GET http://example.com/p HTTP/1.1", r_bad, server::RequestTargetMode.AllowAbsoluteForm,
+        ),
+        "transitional server::parse_http1_request_line delegates cleanly",
+    );
 }
 
 fn run() -> i32 {

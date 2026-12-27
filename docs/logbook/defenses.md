@@ -281,18 +281,18 @@ manually.
 
 ## b64-canonical
 
-- [core/crypto/base64.goose:233](../../core/crypto/base64.goose#L233) (`base64url_decode`):
+- [core/crypto/base64.goose:235](../../core/crypto/base64.goose#L235) (`base64url_decode`):
   Rejects non-zero padding bits, len%4==1, malformed padding, and trailing bytes
   to prevent malleable encodings (RFC 4648 Section 3.5).
 
 ## b64-decode-zeroize
 
-- [core/crypto/base64.goose:173](../../core/crypto/base64.goose#L173):
+- [core/crypto/base64.goose:175](../../core/crypto/base64.goose#L175):
   Wipe hoisted 3-byte decode scratch on every exit path.
 
 ## b64-rollback-zeroize
 
-- [core/crypto/base64.goose:85](../../core/crypto/base64.goose#L85):
+- [core/crypto/base64.goose:87](../../core/crypto/base64.goose#L87):
   Clear partial encoded bytes in slack capacity on overflow.
 
 ## basic-auth-bounds-reset
@@ -434,7 +434,7 @@ manually.
 
 ## cl-comma-canonicalize
 
-- [http/headers/internal.goose:131](../../http/headers/internal.goose#L131) (`canonical_content_length_value`):
+- [http/headers/internal.goose:133](../../http/headers/internal.goose#L133) (`canonical_content_length_value`):
   Replaces a validated identical comma-separated Content-Length list with its
   first decimal value so forwarding never emits the invalid list form (RFC 9110
   §8.6).
@@ -667,7 +667,7 @@ manually.
 
 ## diag-crlf-escape
 
-- [http/headers.goose:224](../../http/headers.goose#L224) (`escape_diagnostic_control_chars`):
+- [http/headers.goose:225](../../http/headers.goose#L225) (`escape_diagnostic_control_chars`):
   Escapes CR, LF, NUL, and control bytes in untrusted tokens so diagnostic logs
   cannot forge entries.
 
@@ -712,26 +712,26 @@ manually.
 
 ## dns-cache-clock-skew
 
-- [dns/internal.goose:134](../../dns/internal.goose#L134) (`eval_cache_entry_status`):
+- [dns/internal.goose:133](../../dns/internal.goose#L133) (`eval_cache_entry_status`):
   Rejects backward clock skew and saturates ttl + stale_ttl_sec in u64; removing
   either returns Fresh for future timestamps or wraps large TTLs past expiry.
 
 ## dns-nxdomain-quota
 
-- [dns/cache.goose:250](../../dns/cache.goose#L250) (`AddrCache`):
+- [dns/cache.goose:251](../../dns/cache.goose#L251) (`AddrCache`):
   Caps negative entries at `max_negative_entries` and prevents negative inserts
   from evicting fresh unrelated positive entries so NXDOMAIN floods cannot flush
   hot positive entries.
 
 ## dns-ttl-msb-clamp
 
-- [dns/internal.goose:1089](../../dns/internal.goose#L1089) (`process_answer_rr`):
+- [dns/internal.goose:1088](../../dns/internal.goose#L1088) (`process_answer_rr`):
   Clamps TTLs with bit 31 set to 0 before caching; keeping the raw u32 turns
   invalid negative TTLs into ~68-year cache lifetimes.
 
 ## doh-query-sep
 
-- [dns/doh.goose:48](../../dns/doh.goose#L48) (`build_doh_get_url`):
+- [dns/doh.goose:94](../../dns/doh.goose#L94) (`build_doh_get_url`):
   Selects ?dns=, dns=, or &dns= based on base_url query state; unconditionally
   appending ?dns= produces malformed duplicate '?' delimiters.
 
@@ -883,7 +883,7 @@ manually.
 
 ## err-token-sanitize
 
-- [http/headers.goose:393](../../http/headers.goose#L393) (`sanitize_untrusted_for_error`):
+- [http/headers.goose:394](../../http/headers.goose#L394) (`sanitize_untrusted_for_error`):
   Replaces CTL, CR, LF, DEL, and non-printable bytes with '?' in untrusted error
   text.
 
@@ -1115,7 +1115,7 @@ manually.
 
 ## h1-chunked-cumul-limit
 
-- [server/h1_codec_internal.goose:982](../../server/h1_codec_internal.goose#L982) (`classify_partial_chunked_status`):
+- [server/h1_codec_internal.goose:892](../../server/h1_codec_internal.goose#L892) (`classify_partial_chunked_status`):
   Sums partial/complete chunk sizes against eff_body on UnexpectedEof so
   multi-chunk floods return ContentTooLarge before buffering up to 10 MiB;
   rejects ChunkSizeOverflow as BadRequest per RFC 9112 Section 7.1.
@@ -1131,21 +1131,21 @@ manually.
 
 ## h1-cl-te-smuggle
 
-- [wire/h1.goose:125](../../wire/h1.goose#L125) (`record_h1_framing_header`):
+- [wire/h1.goose:128](../../wire/h1.goose#L128) (`record_h1_framing_header`):
   Rejects duplicate Content-Length, duplicate/invalid Transfer-Encoding, and
   Content-Length+Transfer-Encoding co-presence on encode; removing enables
   request/response smuggling or chunk-framed desync (RFC 9112 §6.1, §6.2).
 
 ## h1-encode-atomic
 
-- [wire/h1.goose:257](../../wire/h1.goose#L257) (`encode_h1_request_slices`):
+- [wire/h1.goose:260](../../wire/h1.goose#L260) (`encode_h1_request_slices`):
   Uses try_append and rolls back out.resize(start_len) on overflow or validation
   failure; removing emits truncated HTTP/1.1 requests without terminating
   CRLFCRLF.
 
 ## h1-fast-ct-and-bounds
 
-- [server/h1_codec.goose:268](../../server/h1_codec.goose#L268) (`parse_http1_wire_response`):
+- [server/h1_codec.goose:231](../../server/h1_codec.goose#L231) (`parse_http1_wire_response`):
   Guards hdr_end + 4 <= 8192 before slicing header end; removing accepts
   oversized response headers.
 - [server/h1_serialize_internal.goose:362](../../server/h1_serialize_internal.goose#L362) (`try_serialize_http1_fast_single_ct`):
@@ -1167,31 +1167,31 @@ manually.
 
 ## h1-host-chars
 
-- [wire/h1.goose:65](../../wire/h1.goose#L65) (`is_valid_h1_host_value`):
+- [wire/h1.goose:68](../../wire/h1.goose#L68) (`is_valid_h1_host_value`):
   Rejects CTL, SP, DEL, and URI/header delimiters in Host; removing permits
   malformed or injected HTTP/1.1 Host lines on the wire.
 
 ## h1-incr-crlfcrlf
 
-- [server/h1_codec_internal.goose:929](../../server/h1_codec_internal.goose#L929) (`scan_crlfcrlf_incremental`):
+- [server/h1_codec_internal.goose:839](../../server/h1_codec_internal.goose#L839) (`scan_crlfcrlf_incremental`):
   Resumes CRLFCRLF scans from max(hdr_scan_cursor - 3, 0) instead of rescanning
   from offset 0 on fragmented reads.
 
 ## h1-iov-consume
 
-- [server/h1_codec.goose:442](../../server/h1_codec.goose#L442) (`send_iovec_array_all`):
+- [server/h1_codec.goose:405](../../server/h1_codec.goose#L405) (`send_iovec_array_all`):
   Lets net::tcp_sendv consume cur in place (no double-skip) and tracks
   total_sent as i64.
 
 ## h1-iov-framing
 
-- [server/h1_codec.goose:466](../../server/h1_codec.goose#L466):
+- [server/h1_codec.goose:429](../../server/h1_codec.goose#L429):
   Rejects Transfer-Encoding/trailers and mismatched preset Content-Length before
   emitting raw unchunked iovec bytes (RFC 9112 Section 6.3).
 
 ## h1-request-line-syntax
 
-- [http/headers.goose:992](../../http/headers.goose#L992) (`is_valid_request_line`):
+- [http/headers.goose:993](../../http/headers.goose#L993) (`is_valid_request_line`):
   Validates request-line = method SP request-target SP HTTP-version and requires
   CRLF so malformed request lines cannot reach body framing (RFC 9112 §3, §3.1,
   §2.3).
@@ -1210,13 +1210,13 @@ manually.
 
 ## h1-swar-tchar
 
-- [http/headers/lexical.goose:537](../../http/headers/lexical.goose#L537) (`scan_header_field_name_swar`):
+- [http/headers/lexical.goose:538](../../http/headers/lexical.goose#L538) (`scan_header_field_name_swar`):
   Validates every header-name byte against RFC 9110 Section 5.6.2 tchar classes
   so non-tchar delimiters cannot bypass header parsing.
 
 ## h1-te-cl-limits
 
-- [server/h1_codec_internal.goose:552](../../server/h1_codec_internal.goose#L552) (`parse_http1_request_headers_fixed`):
+- [server/h1_codec_internal.goose:485](../../server/h1_codec_internal.goose#L485) (`parse_http1_request_headers_fixed`):
   Validates Transfer-Encoding to reject HTTP/1.0 TE and non-chunked-final TE;
   removing hangs TE:gzip or permits smuggling (RFC 9112 Section 6.1).
 - [server/stream_consumer.goose:103](../../server/stream_consumer.goose#L103) (`feed_http_stream_chunk`):
@@ -1261,7 +1261,7 @@ manually.
 
 ## h2-bodyless-data
 
-- [http2/connection.goose:618](../../http2/connection.goose#L618) (`validate_data_stream_state`):
+- [http2/connection.goose:621](../../http2/connection.goose#L621) (`validate_data_stream_state`):
   Rejects non-empty DATA frames on 205 and any DATA on 204/304/1xx responses
   (RFC 9113 §8.1.1, RFC 9110 §15.3.6); empty 205 completion DATA stays valid.
 - [proxy/h2_upstream.goose:1886](../../proxy/h2_upstream.goose#L1886) (`validate_up_data_stream_state`):
@@ -1270,7 +1270,7 @@ manually.
 
 ## h2-cl-path-and-txn
 
-- [http2/hpack.goose:1607](../../http2/hpack.goose#L1607) (`decode_hpack_to_map`):
+- [http2/hpack.goose:1609](../../http2/hpack.goose#L1609) (`decode_hpack_to_map`):
   Rejects >19-digit Content-Length, empty/absolute :path (RFC 9113 Section
   8.3.1), and rolls back partial headers on decode error.
 
@@ -1379,7 +1379,7 @@ manually.
 
 ## h2-rst-conn-window
 
-- [http2/connection.goose:453](../../http2/connection.goose#L453) (`on_ingress_frame_header`):
+- [http2/connection.goose:456](../../http2/connection.goose#L456) (`on_ingress_frame_header`):
   Charges DATA on reset streams to conn_recv_window and fails with
   FLOW_CONTROL_ERROR on underflow (RFC 9113 Section 6.9).
 
@@ -1400,7 +1400,7 @@ manually.
 
 ## h2-settings-server-push
 
-- [http2/server_session.goose:3321](../../http2/server_session.goose#L3321) (`is_supported_edge_send_setting`):
+- [http2/server_session.goose:3327](../../http2/server_session.goose#L3327) (`is_supported_edge_send_setting`):
   Validates outbound SETTINGS as receiver-is-client so a server never emits
   SETTINGS_ENABLE_PUSH=1 (RFC 9113 §6.5.2); removing causes peer GOAWAY.
 
@@ -1412,7 +1412,7 @@ manually.
 
 ## h2-spanned-tx-txn
 
-- [http2/server_session.goose:3109](../../http2/server_session.goose#L3109) (`emit_spanned_tx_chunks`):
+- [http2/server_session.goose:3115](../../http2/server_session.goose#L3115) (`emit_spanned_tx_chunks`):
   Gathers bytes non-destructively before `append_edge_frame` and pops/advances
   FIFO chunks only on success so a wire-out failure never drops queued body
   bytes.
@@ -1438,20 +1438,20 @@ manually.
 
 ## h2-stream-slot-rollback
 
-- [http2/connection.goose:315](../../http2/connection.goose#L315):
+- [http2/connection.goose:318](../../http2/connection.goose#L318):
   Roll back only the uncommitted slot/bitmap; release_active_stream_slot would
   decrement active_stream_count and evict existing SWAR keys.
 
 ## h2-trailer-allowlist
 
-- [http2/hpack_internal.goose:610](../../http2/hpack_internal.goose#L610) (`is_forbidden_h2_trailer`):
+- [http2/hpack_internal.goose:611](../../http2/hpack_internal.goose#L611) (`is_forbidden_h2_trailer`):
   Rejects connection-specific and rfc::is_disallowed_trailer_field names when
   pseudo.is_trailer is set; removing accepts framing/auth headers in trailers
   (RFC 9110 Section 6.5.1).
 
 ## h2-tx-cleanup-o1
 
-- [http2/server_session.goose:1852](../../http2/server_session.goose#L1852) (`cleanup_inactive_stream_tx_queues`):
+- [http2/server_session.goose:1858](../../http2/server_session.goose#L1858) (`cleanup_inactive_stream_tx_queues`):
   Skips scanning all 128 stream TX queues when no stream closed during the
   frame; visits only newly cleared bits of active_stream_bitmap via ctz.
 
@@ -1464,7 +1464,7 @@ manually.
 
 ## h2-window-limits
 
-- [http2/connection.goose:489](../../http2/connection.goose#L489) (`apply_peer_initial_window_size_delta`):
+- [http2/connection.goose:492](../../http2/connection.goose#L492) (`apply_peer_initial_window_size_delta`):
   Pre-checks deltas against overflow, throttles >16 INITIAL_WINDOW_SIZE changes
   with ENHANCE_YOUR_CALM, and rejects increasing GOAWAY Last-Stream-ID.
 
@@ -1605,7 +1605,7 @@ manually.
 
 ## header-arena-slice-guard
 
-- [http/headers.goose:1202](../../http/headers.goose#L1202) (`resolve_entry_name_buf`):
+- [http/headers.goose:1203](../../http/headers.goose#L1203) (`resolve_entry_name_buf`):
   Dispatches HEADER_SRC_ARENA against spill_raw bounds instead of map.raw_buf so
   compaction and has_header never OOB-slice spilled entries.
 
@@ -1617,7 +1617,7 @@ manually.
 
 ## header-crlf-strip
 
-- [http/headers/internal.goose:993](../../http/headers/internal.goose#L993) (`set_header_sanitized`):
+- [http/headers/internal.goose:995](../../http/headers/internal.goose#L995) (`set_header_sanitized`):
   Strips CR, LF, and NUL from header names and values before insertion to
   prevent response/request splitting (RFC 9110 Section 5.5).
 
@@ -1635,14 +1635,14 @@ manually.
 
 ## header-keepalive-zeroize
 
-- [http/headers.goose:648](../../http/headers.goose#L648):
+- [http/headers.goose:649](../../http/headers.goose#L649):
   Zeroizes raw_buf before clearing whenever sensitive credentials
   (Authorization, Cookie, Set-Cookie, challenges) or unparsed failed wire bytes
   were present.
 
 ## header-presence-empty-val
 
-- [http/headers.goose:1366](../../http/headers.goose#L1366) (`has_header_slices`):
+- [http/headers.goose:1367](../../http/headers.goose#L1367) (`has_header_slices`):
   Checks inline slots and entry names instead of value length so empty first
   Host headers cannot bypass duplicate Host rejection.
 
@@ -1668,13 +1668,13 @@ manually.
 
 ## host-port-bounds
 
-- [server/h1_codec_internal.goose:187](../../server/h1_codec_internal.goose#L187) (`validate_optional_host_port`):
+- [server/h1_codec_internal.goose:120](../../server/h1_codec_internal.goose#L120) (`validate_optional_host_port`):
   Enforces port 1..65535 and ASCII reg-name/bracket rules; removing accepts :0,
   obs-text >= 0x80, and delimiter smuggling (RFC 3986 Section 3.2.2).
 
 ## hpack-cookie-zeroize
 
-- [http2/hpack.goose:714](../../http2/hpack.goose#L714) (`record_validated_regular_field`):
+- [http2/hpack.goose:716](../../http2/hpack.goose#L716) (`record_validated_regular_field`):
   Rolls back has_regular_header, has_content_length, and content_length_val on
   error. Duplicate cookie fields join via join_existing_cookie_impl, which
   propagates HEADER_FLAG_SENSITIVE and wipes cookie_buf via secure_zeroize_slice
@@ -1689,19 +1689,19 @@ manually.
 
 ## hpack-int-overflow
 
-- [http2/hpack.goose:525](../../http2/hpack.goose#L525) (`decode_hpack_string`):
+- [http2/hpack.goose:527](../../http2/hpack.goose#L527) (`decode_hpack_string`):
   Guards offset, next_off, and str_len against 0x7FFFFFFFFFFFFFFF before casting
   u64 to i64, caps str_len at HPACK_MAX_HUFF_OUT_BYTES, and uses add_sat_i64.
 
 ## hpack-never-index-huff
 
-- [http2/hpack.goose:1718](../../http2/hpack.goose#L1718) (`encode_hpack_field`):
+- [http2/hpack.goose:1720](../../http2/hpack.goose#L1720) (`encode_hpack_field`):
   Disables Huffman encoding (eff_huffman = false) whenever indexing is
   NeverIndexed and rolls back out to start_len on failure.
 
 ## hpack-sensitive-policy
 
-- [http2/hpack.goose:1817](../../http2/hpack.goose#L1817) (`select_hpack_indexing`):
+- [http2/hpack.goose:1819](../../http2/hpack.goose#L1819) (`select_hpack_indexing`):
   Classifies authorization, proxy-authorization, cookie, and set-cookie as
   NeverIndexed (RFC 7541 Section 7.1.3), and marks volatile headers or entries
   above 3/4 of max_table_size as None.
@@ -2736,7 +2736,7 @@ manually.
 
 ## sensitive-header-strip
 
-- [http/headers.goose:2206](../../http/headers.goose#L2206) (`remove_sensitive_headers`):
+- [http/headers.goose:2207](../../http/headers.goose#L2207) (`remove_sensitive_headers`):
   Removes entries marked sensitive or matching the credential heuristic from
   stack entries, rewriting kept bytes through a zeroized scratch buffer. ARENA
   entries whose names live in spill_raw are checked by name_hash; skipping that
@@ -2744,7 +2744,7 @@ manually.
 
 ## sensitive-header-strip-arena
 
-- [http/headers.goose:2237](../../http/headers.goose#L2237) (`remove_sensitive_headers_spill`):
+- [http/headers.goose:2238](../../http/headers.goose#L2238) (`remove_sensitive_headers_spill`):
   Same strip across map.entries and arena.spill_entries, then compacts spill_raw
   and re-adds surviving spill names to bloom. Omitting bloom re-add hides kept
   spilled headers; failing to filter either table leaves credentials reachable.
@@ -2757,7 +2757,7 @@ manually.
 
 ## sfv-inner-decimal-b64
 
-- [http/sfv_sig_internal.goose:549](../../http/sfv_sig_internal.goose#L549) (`sf_parse_inner_list_items`):
+- [http/sfv_sig_internal.goose:550](../../http/sfv_sig_internal.goose#L550) (`sf_parse_inner_list_items`):
   Enforces SP delimiters and parses item params in inner lists, serializes
   Decimal items, and validates Base64 length and padding.
 
@@ -2861,7 +2861,7 @@ manually.
 
 ## status-quoted-escape
 
-- [http/meta_internal.goose:552](../../http/meta_internal.goose#L552) (`read_quoted_status_val`):
+- [http/meta_internal.goose:536](../../http/meta_internal.goose#L536) (`read_quoted_status_val`):
   Handles backslash escapes, rejects control bytes, and rolls back idx on
   malformed or unclosed quoted status values.
 
@@ -2885,7 +2885,7 @@ manually.
 
 ## svcb-param-validation
 
-- [dns/internal.goose:370](../../dns/internal.goose#L370) (`parse_https_svc_params_status`):
+- [dns/internal.goose:369](../../dns/internal.goose#L369) (`parse_https_svc_params_status`):
   Rejects empty ECH values and no-default-alpn without alpn; accepting them
   violates RFC 9460 Section 7.1.1 and poisons ALPN/ECH negotiation.
 
@@ -2904,7 +2904,7 @@ manually.
 
 ## te-chunked-final
 
-- [http/headers/lexical.goose:441](../../http/headers/lexical.goose#L441) (`validate_transfer_encoding_value`):
+- [http/headers/lexical.goose:442](../../http/headers/lexical.goose#L442) (`validate_transfer_encoding_value`):
   Requires chunked to appear exactly once and last in Transfer-Encoding to
   prevent desync (RFC 9112 Section 6.1).
 
@@ -3038,7 +3038,7 @@ manually.
 
 ## transactional-out
 
-- [wire/h1.goose:384](../../wire/h1.goose#L384) (`encode_h1_response`):
+- [wire/h1.goose:387](../../wire/h1.goose#L387) (`encode_h1_response`):
   Uses try_append and defers out.resize(start_len) on !committed; removing
   silently truncates HTTP/1.1 responses or corrupts pre-existing bytes in out.
 - [wire/hpack.goose:65](../../wire/hpack.goose#L65):

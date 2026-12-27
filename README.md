@@ -93,23 +93,33 @@ zero-crypto `wing_spar` slice. For opt-in `SO_REUSEPORT` multi-worker scaling
 Every root entrypoint pairs with a `.build` file listing the C11 shims it
 compiles. Every root requires
 `import goose_core from "Lemon4ksan/goose-core@v0.1.0";`; all roots except
-`wing_spar.goose` and `core_base.goose` also require
-`import url from "Lemon4ksan/goose-url@v0.1.0";`; and all roots except
-`wing_spar.goose`, `wing_h1.goose`, and `core_base.goose` require
+`wing_base.goose`, `wing_dns.goose`, `wing_spar.goose`, and `core_base.goose`
+also require `import url from "Lemon4ksan/goose-url@v0.1.0";`; and all roots
+except `wing_base.goose`, `wing_dns.goose`, `rfc.goose`, `wing_spar.goose`,
+`wing_h1.goose`, and `core_base.goose` require
 `import crypto from "SorinS/goose-crypto@v1.0.0";`.
 
 | Entrypoint | Namespace | C shims | `goose-crypto` | Best for |
 | :--- | :--- | ---: | :--- | :--- |
 | [`wing.goose`](wing.goose) | `wing` | 14 | Yes | Full client, server, TLS, H1-H3, QUIC, gRPC |
+| [`wing_base.goose`](wing_base.goose) | `wing_core` | 14 | No | Thin anchor for composable dotted imports (`wing_base.<subsys>`) |
+| [`wing_core.goose`](wing_core.goose) | `wing_core` | 5 | Yes | Collision-free core I/O, compression, crypto, time, GCRA |
 | [`wing_tls.goose`](wing_tls.goose) | `wing_tls` | 7 | Yes | Sans-IO TLS 1.3, X.509/PKI, ECH, ML-KEM-768 |
 | [`wing_h1.goose`](wing_h1.goose) | `wing_h1` | 6 | No | Minimal HTTP/1.1 client/server with TCP |
 | [`wing_auth.goose`](wing_auth.goose) | `wing_auth` | 6 | Yes | JWT/JWS/JWE, JWKS, PKCE, DPoP, Digest, ACME |
-| [`wing_dns.goose`](wing_dns.goose) | `wing_dns` | 5 | Yes | DNS wire codec, SVCB/HTTPS, DoH, DoT, cache |
+| [`wing_dns.goose`](wing_dns.goose) | `wing_dns` | 1 | No | Zero-crypto DNS wire codec, SVCB/HTTPS, DoH, DoT, cache |
 | [`wing_http2.goose`](wing_http2.goose) | `wing_http2` | 5 | Yes | Sans-IO HTTP/2 framing, HPACK, stream FSM |
 | [`core_base.goose`](core_base.goose) | `wing_core` | 1 | No | Zero-global I/O cursors, Nest, and UFCS bridges |
-| [`core.goose`](core.goose) | `wing_core` | 5 | Yes | I/O, compression, crypto, time, and rings |
-| [`rfc.goose`](rfc.goose) | `wing_rfc` | 0 | Yes | Wire constants and Huffman tables only |
+| [`core.goose`](core.goose) | `wing_core` | 5 | Yes | Internal core root (external callers use `wing_core.goose`) |
+| [`rfc.goose`](rfc.goose) | `wing_rfc` | 0 | No | Wire constants, PSL DAFSA, and Huffman tables |
 | [`wing_spar.goose`](wing_spar.goose) | `wing_spar` | 1 | No | Zero-global, zero-`[>..]` Sans-IO H1/H2 slice |
+
+To compose multiple subsystems in one file without Goose's `same root` error or
+the full umbrella compile cost, anchor once on `wing_base` and add dotted
+imports (`import wing_base.dns;`, `import wing_base.tls;`,
+`import wing_base.http2;`, `import wing_base.wire;`, `import wing_base.net;`,
+`import wing_base.core.gcra;`). See
+[`docs/migration_v08.md`](docs/migration_v08.md).
 
 Modules export `wing_*` namespaces to avoid colliding with `gslib` or other
 packages. Use file-local aliases such as `namespace http = wing_http;` for
@@ -202,8 +212,9 @@ Full tables (including monolith `wing_server` RSS -39%..-69% and `dyn_1x` up to
 
 ## Documentation
 
-- [`docs/architecture.md`](docs/architecture.md) and
-  [`docs/cookbook.md`](docs/cookbook.md)
+- [`docs/architecture.md`](docs/architecture.md),
+  [`docs/cookbook.md`](docs/cookbook.md), and
+  [`docs/migration_v08.md`](docs/migration_v08.md)
 - [`docs/caller_reference.md`](docs/caller_reference.md) and
   [`docs/features_and_nuances.md`](docs/features_and_nuances.md)
 - [`docs/rfc_conformance.md`](docs/rfc_conformance.md) and

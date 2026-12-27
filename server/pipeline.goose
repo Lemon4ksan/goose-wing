@@ -140,7 +140,7 @@ fn new_server_pipeline_config(target_host: const u8[:], quota: security::GcraQuo
 }
 
 fn new_default_server_pipeline_config(target_host: const u8[:]) -> ServerPipelineConfig {
-    return new_server_pipeline_config(target_host, security::new_gcra_quota(1000, wing::secs(1), 100));
+    return new_server_pipeline_config(target_host, security::new_gcra_quota(1000, core::SECOND, 100));
 }
 
 // Configures or updates a parameter-slot GCRA rate limiter (slot 0..3) in `cfg.tier_limiters`.

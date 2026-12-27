@@ -15,11 +15,10 @@
 namespace wing_http;
 
 import std;
-import core;
+import core.ufcs_base;
+import rfc.http;
 import .sfv;
-import http.meta_internal;
 
-namespace http_internal = wing_http_internal;
 namespace rfc = wing_rfc;
 
 // ---- Urgency Constants & Model -------------------------------------------
@@ -78,10 +77,25 @@ fn parse_priority(raw: const u8[:], default_incremental: bool = false) -> Priori
 
 // ---- RFC 9218 Structured Field Serializer --------------------------------
 
+// Maps RFC 9218 urgency 0..7 to its ASCII digit, defaulting out-of-range values to '3'.
+fn priority_urgency_ascii(u: u8) -> u8 {
+    match u {
+        0 => '0',
+        1 => '1',
+        2 => '2',
+        3 => '3',
+        4 => '4',
+        5 => '5',
+        6 => '6',
+        7 => '7',
+        _ => '3',
+    }
+}
+
 // Writes RFC 9218 Priority header value: e.g. "u=3", "u=0, i".
 fn serialize_priority<B>(prio: const PriorityParam&, out: B&) {
     out.append("u=");
-    out.push(http_internal::urgency_to_ascii(prio.urgency));
+    out.push(priority_urgency_ascii(prio.urgency));
     if prio.incremental {
         out.append(", i");
     }

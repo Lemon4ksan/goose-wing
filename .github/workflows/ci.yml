@@ -243,7 +243,7 @@ jobs:
           uvx --from "$GOOSE_DEV_SPEC" goose-dev logbook --check
           python scripts/check_module_isolation.py --pkg spar --pkg rfc --pkg h1 --pkg fingerprint --pkg wire --pkg dns --pkg cookie --pkg http2 --pkg security --pkg grpc --pkg realtime --pkg http3 --pkg proxy --pkg client --pkg quic --pkg net --pkg http --pkg auth --pkg server --pkg tls --files core/time/gcra.goose core/time/airbrake.goose core/io/molt.goose core/io/nest.goose --require-usage
           python scripts/verify_hiss_rfc.py check-axioms
-          python -m unittest scripts/test_module_isolation.py scripts/test_verify_hiss_rfc.py
+          python -m unittest scripts/test_module_isolation.py scripts/test_verify_hiss_rfc.py scripts/test_migrate_v07_to_v08.py
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
@@ -329,12 +329,14 @@ jobs:
           done
           rm -rf .lit/cache/shim_check
 
-      - name: Enforce strict layer DAG and typecheck all 11 standalone entrypoints
+      - name: Enforce strict layer DAG and typecheck standalone and composable entrypoints
         shell: bash
         run: |
           python scripts/check_layer_dag.py
           goose check core.goose
           goose check core_base.goose
+          goose check wing_base.goose
+          goose check wing_core.goose
           goose check rfc.goose
           goose check wing_spar.goose
           goose check wing_h1.goose
@@ -343,9 +345,14 @@ jobs:
           goose check wing_auth.goose
           goose check wing_http2.goose
           goose check wing_tls.goose
+          goose check dns.goose
+          goose check tls.goose
+          goose check http2.goose
+          goose check wire.goose
+          goose check net.goose
           goose check wing.goose
 
-      - name: External consumer smoke tests (core_base, wing_h1, wing in JIT and AOT)
+      - name: External consumer smoke tests (core_base, wing_base dotted, wing_core, wing_dns, wing_h1, wing)
         shell: bash
         run: |
           REPO_DIR="$(pwd)"
@@ -409,7 +416,72 @@ jobs:
           }
           EOF
 
-          for name in use_core_base use_h1 use_wing; do
+          cat > "$TMP_DIR/use_wing_dns.goose" <<EOF
+          import std;
+          import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+          import wing_dns from "${REPO_DIR}";
+          namespace dns = wing_dns;
+          namespace rfc = wing_rfc;
+          fn main() {
+              var q: u8[..512] = [];
+              assert(dns::build_query("example.com", rfc::DNS_QTYPE_A, 0x1234, q));
+              print("WING_DNS_OK");
+          }
+          EOF
+
+          cat > "$TMP_DIR/use_wing_core.goose" <<EOF
+          import std;
+          import crypto from "SorinS/goose-crypto@v1.0.0";
+          import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+          import url from "Lemon4ksan/goose-url@v0.1.0";
+          import wing_core from "${REPO_DIR}";
+          namespace core = wing_core;
+          fn main() {
+              let cfg = core::new_gcra_config(100, 10);
+              var cell = core::GcraCell { .. };
+              let dec = core::gcra_check(cfg, cell, 1, 1000000000);
+              assert(dec.allowed);
+              print("WING_CORE_OK");
+          }
+          EOF
+
+          cat > "$TMP_DIR/use_wing_base_composed.goose" <<EOF
+          import std;
+          import crypto from "SorinS/goose-crypto@v1.0.0";
+          import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+          import url from "Lemon4ksan/goose-url@v0.1.0";
+          import wing_base from "${REPO_DIR}";
+          import wing_base.dns;
+          import wing_base.tls;
+          import wing_base.http2;
+          import wing_base.wire;
+          import wing_base.core.gcra;
+          namespace core = wing_core;
+          namespace dns = wing_dns;
+          namespace rfc = wing_rfc;
+          namespace tls = wing_tls;
+          namespace http2 = wing_http2;
+          namespace wire = wing_wire;
+          struct MiniReq {
+              method:    u8[..16]  = [],
+              url:       u8[..256] = [],
+              is_http10: bool      = false,
+          }
+          fn main() {
+              var q: u8[..512] = [];
+              assert(dns::build_query("example.com", rfc::DNS_QTYPE_A, 1, q));
+              var req = MiniReq { .. };
+              assert(wire::parse_http1_request_line("GET /health HTTP/1.1", req));
+              let cfg = core::new_gcra_config(50, 5);
+              var cell = core::GcraCell { .. };
+              assert(core::gcra_check(cfg, cell, 1, 1000000000).allowed);
+              let _ = tls::EchConfig { .. };
+              let _ = http2::FrameHeader { .. };
+              print("WING_BASE_COMPOSED_OK");
+          }
+          EOF
+
+          for name in use_core_base use_wing_dns use_wing_core use_wing_base_composed use_h1 use_wing; do
             echo "=== JIT $name ==="
             goose ${CC_FLAG} "$TMP_DIR/${name}.goose"
             echo "=== AOT $name ==="

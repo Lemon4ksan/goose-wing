@@ -6,12 +6,14 @@ imports verified against the source tree. See
 contracts.
 
 Every root entrypoint requires `Lemon4ksan/goose-core@v0.1.0`. All roots except
-[`wing_spar.goose`](../wing_spar.goose) and
+[`wing_base.goose`](../wing_base.goose), [`wing_dns.goose`](../wing_dns.goose),
+[`wing_spar.goose`](../wing_spar.goose), and
 [`core_base.goose`](../core_base.goose) also require
 `Lemon4ksan/goose-url@v0.1.0`, and all roots except
-[`wing_spar.goose`](../wing_spar.goose), [`wing_h1.goose`](../wing_h1.goose),
-and [`core_base.goose`](../core_base.goose) require
-`SorinS/goose-crypto@v1.0.0`:
+[`wing_base.goose`](../wing_base.goose), [`wing_dns.goose`](../wing_dns.goose),
+[`rfc.goose`](../rfc.goose), [`wing_spar.goose`](../wing_spar.goose),
+[`wing_h1.goose`](../wing_h1.goose), and [`core_base.goose`](../core_base.goose)
+require `SorinS/goose-crypto@v1.0.0`:
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
@@ -823,13 +825,69 @@ synthetic requests for deterministic tests, see `spar::tunnel_build_req`,
 `spar::tunnel_push_hdr`, and `spar::ChaosConfig` in
 [`tests/lit/wire_cross/verify_spar_dst.goose`](../tests/lit/wire_cross/verify_spar_dst.goose).
 
-## 12. Common pitfalls checklist
+## 12. Composing subsystems with `wing_base` (dotted imports)
+
+Goal: import multiple `goose-wing` subsystems (`dns`, `tls`, `http2`, `wire`,
+`core.gcra`) in one file without hitting Goose's `same root` error or compiling
+the full 237-module umbrella.
+
+Root imports: `std`, `goose_core` (plus `url` and `crypto` only when importing
+subsystems that use them), and `wing_base`.
+
+```goose
+import std;
+import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
+import wing_base from "..";
+import wing_base.dns;
+import wing_base.tls;
+import wing_base.http2;
+import wing_base.wire;
+import wing_base.core.gcra;
+
+namespace core = wing_core;
+namespace dns = wing_dns;
+namespace rfc = wing_rfc;
+namespace tls = wing_tls;
+namespace http2 = wing_http2;
+namespace wire = wing_wire;
+
+struct MiniReq {
+    method:    u8[..16]  = [],
+    url:       u8[..256] = [],
+    is_http10: bool      = false,
+}
+
+fn main() {
+    var query: u8[..512] = [];
+    assert(dns::build_query("example.com", rfc::DNS_QTYPE_A, 1, query));
+
+    var req = MiniReq { .. };
+    assert(wire::parse_http1_request_line("GET /v1/health HTTP/1.1", req));
+
+    let cfg = core::new_gcra_config(100, 10);
+    var cell = core::GcraCell { .. };
+    assert(core::gcra_check(cfg, cell, 1, 1000000000).allowed);
+
+    let _ = tls::EchConfig { .. };
+    let _ = http2::FrameHeader { .. };
+}
+```
+
+Gotcha: Goose rejects two sourced imports from the same repository (`import
+wing_tls from "..."; import wing_http2 from "...";`). Anchor once on `wing_base`
+(or `wing_core`) and add dotted subsystem imports. For DNS-only builds, omit
+`crypto` and `url` and import either `wing_dns` directly or `wing_base` +
+`wing_base.dns`. See [`migration_v08.md`](migration_v08.md).
+
+## 13. Common pitfalls checklist
 
 - Missing external package declarations: every root file needs
   `import goose_core from "Lemon4ksan/goose-core@v0.1.0";`. Roots other than
-  `wing_spar` and `core_base` also need
+  `wing_base`, `wing_dns`, `wing_spar`, and `core_base` also need
   `import url from "Lemon4ksan/goose-url@v0.1.0";`, and roots other than
-  `wing_spar`, `wing_h1`, and `core_base` need
+  `wing_base`, `wing_dns`, `rfc`, `wing_spar`, `wing_h1`, and `core_base` need
   `import crypto from "SorinS/goose-crypto@v1.0.0";`.
 - `import core;` pulls mutable globals and heavy dependencies: `g_sim`
   ([`core/time/sim.goose`](../core/time/sim.goose)), `g_opaque_nonce_counter`

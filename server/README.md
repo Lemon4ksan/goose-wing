@@ -466,7 +466,6 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `has_smuggling_conflict` | `server/h1_codec_internal.goose` | `wing_server_internal` | Checks framing bitmask for CL and TE conflicts |
 | `inspect_h1_wire_header_limit` | `server/h1_codec_internal.goose` | `wing_server_internal` | Checks if wire headers exceed configured byte cap |
 | `inspect_response_framing_headers` | `server/h1_codec_internal.goose` | `wing_server_internal` | Inspects response CL and TE framing headers |
-| `match_swar_method` | `server/h1_codec_internal.goose` | `wing_server_internal` | Matches HTTP method token from a 64-bit word |
 | `parse_http1_request_headers` | `server/h1_codec_internal.goose` | `wing_server_internal` | Parses HTTP/1.1 request headers into `Req` |
 | `parse_http1_request_headers_fixed` | `server/h1_codec_internal.goose` | `wing_server_internal` | Parses request headers into fixed-capacity map |
 | `parse_http1_response_headers_block` | `server/h1_codec_internal.goose` | `wing_server_internal` | Parses HTTP/1.1 response header lines |
@@ -482,7 +481,6 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `try_restore_cached_headers_stream` | `server/h1_codec_internal.goose` | `wing_server_internal` | Restores memoized headers on repeated wire match |
 | `validate_decodeable_chunked_te` | `server/h1_codec_internal.goose` | `wing_server_internal` | Checks `Transfer-Encoding` ends with `chunked` |
 | `validate_host_fast` | `server/h1_codec_internal.goose` | `wing_server_internal` | Fast-path validator for ASCII `Host` header value |
-| `validate_http1_request_target_for_mode` | `server/h1_codec_internal.goose` | `wing_server_internal` | Checks request target for origin or authority form |
 | `validate_optional_host_port` | `server/h1_codec_internal.goose` | `wing_server_internal` | Validates optional numeric port on `Host` |
 | `validate_request_target_chars` | `server/h1_codec_internal.goose` | `wing_server_internal` | Rejects disallowed bytes in HTTP request target |
 | `validate_span_te_header` | `server/h1_codec_internal.goose` | `wing_server_internal` | Validates `Transfer-Encoding` span in request |

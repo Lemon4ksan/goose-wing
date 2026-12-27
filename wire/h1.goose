@@ -18,9 +18,12 @@ namespace wing_wire;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import url from "Lemon4ksan/goose-url@v0.1.0";
+import core.ufcs_base;
+import rfc.http;
+import http.headers;
+import http.headers.lexical;
 
-namespace core = wing_core;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
 
@@ -586,4 +589,209 @@ fn decode_h1_response_head(
     out_headers.http_minor = minor;
     committed = true;
     return body_offset, http::HeaderParseError.None;
+}
+
+// ---- HTTP/1.x request-line parser (RFC 9112 Section 3.1-3.2) ---------------
+
+// Controls whether parse_http1_request_line accepts forward-proxy absolute-form URIs (RFC 9112 §3.2.2).
+enum RequestTargetMode {
+    OriginOnly,
+    AllowAbsoluteForm,
+}
+
+enum RequestTargetVerb {
+    Regular,
+    Connect,
+    Options,
+}
+
+checkfree fn h1_match_swar_method(w0: u64) -> i64 {
+    let w0_32 = (w0 & 0xFFFFFFFF) as u32;
+    if w0_32 == rfc::METHOD_GET_U32 || w0_32 == rfc::METHOD_PUT_U32 { return 3; }
+    let w0_40 = w0 & 0xFFFFFFFFFF;
+    if w0_40 == rfc::METHOD_POST_U64 || w0_40 == rfc::METHOD_HEAD_U64 { return 4; }
+    let w0_48 = w0 & 0xFFFFFFFFFFFF;
+    if w0_48 == rfc::METHOD_PATCH_U64 || w0_48 == rfc::METHOD_TRACE_U64 { return 5; }
+    if (w0 & 0xFFFFFFFFFFFFFF) == rfc::METHOD_DELETE_U64 { return 6; }
+    if w0 == rfc::METHOD_OPTIONS_U64 || w0 == rfc::METHOD_CONNECT_U64 { return 7; }
+    return 0;
+}
+
+checkfree fn h1_swar_find_space(s: const u8[:], start: i64) -> i64 {
+    var i: i64 = start;
+    guard i >= 0 else { return -1; }
+    let limit = s.len - 8;
+    while i <= limit {
+        let w = goose_core::read_le_u64(s, i);
+        let x = w ^ 0x2020202020202020;
+        let zero_match = (x - 0x0101010101010101) & (~x) & 0x8080808080808080;
+        if zero_match != 0 {
+            return i + (ctz(zero_match) >> 3);
+        }
+        i += 8;
+    }
+    guard i <= s.len else { return -1; }
+    for b, off in s[i..] {
+        if b == ' ' { return i + off; }
+    }
+    return -1;
+}
+
+// RFC 9112 Section 3.2: Request Target - visible ASCII excluding '#', '\', and malformed '%XX'.
+checkfree fn h1_validate_request_target_chars(path_slice: const u8[:]) -> bool {
+    let n = path_slice.len;
+    var i: i64 = 0;
+    while i < n {
+        let b = path_slice[i];
+        guard b >= 0x21 && b <= 0x7E && b != '#' && b != '\\' else { return false; }
+        if b == '%' {
+            guard i + 2 < n
+                && goose_core::is_ascii_hexdigit(path_slice[i + 1])
+                && goose_core::is_ascii_hexdigit(path_slice[i + 2]) else {
+                return false;
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+checkfree inline fn h1_validate_optional_host_port(port_slice: const u8[:]) -> bool {
+    if port_slice.len == 0 { return true; }
+    guard port_slice.len <= 5 else { return false; }
+    var acc: i64 = 0;
+    for i in port_slice.len {
+        let pb = port_slice[i];
+        guard pb >= '0' && pb <= '9' else { return false; }
+        acc = (acc * 10) + (pb - '0');
+    }
+    return acc >= 1 && acc <= 65535;
+}
+
+checkfree fn h1_validate_host_chars(host_val: const u8[:]) -> bool {
+    for i in host_val.len {
+        let b = host_val[i];
+        guard b > 0x20 && b < 0x7F else { return false; }
+        guard b != '/' && b != '?' && b != '#' && b != '@' && b != ','
+            && b != '\\' && b != '<' && b != '>' && b != '"' && b != '^'
+            && b != '|' && b != '`' && b != '{' && b != '}' else {
+            return false;
+        }
+        if b == '%' {
+            let rem = host_val[i..];
+            guard rem.len >= 3
+                && goose_core::is_ascii_hexdigit(rem[1])
+                && goose_core::is_ascii_hexdigit(rem[2]) else {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn h1_validate_connect_authority(target: const u8[:]) -> bool {
+    guard target.len >= 3 else { return false; }
+    if target[0] == '[' {
+        let close_idx = target.index_of_byte(']');
+        let colon_idx = goose_core::add_sat_i64(close_idx, 1);
+        let port_idx = goose_core::add_sat_i64(close_idx, 2);
+        guard close_idx > 1 && close_idx < target.len && colon_idx >= 0 && colon_idx < target.len &&
+            port_idx >= 0 && port_idx < target.len && target[colon_idx] == ':' else {
+            return false;
+        }
+        var comp_buf: u8[..64] = [];
+        guard url::parse_and_compress_ipv6(target[1..close_idx], comp_buf) else { return false; }
+        let port_num, port_ok = url::parse_port_number(target[port_idx..]);
+        return port_ok && port_num > 0;
+    }
+    for b in target {
+        guard b != '[' && b != ']' else { return false; }
+    }
+    let col = target.index_of_byte(':');
+    let port_idx = goose_core::add_sat_i64(col, 1);
+    guard col > 0 && col < target.len && port_idx >= 0 && port_idx < target.len else { return false; }
+    guard h1_validate_host_chars(target[..col]) &&
+        h1_validate_optional_host_port(target[port_idx..]) else {
+        return false;
+    }
+    let port_num, port_ok = url::parse_port_number(target[port_idx..]);
+    return port_ok && port_num > 0;
+}
+
+fn h1_validate_request_target_for_mode(
+    path_slice:  const u8[:],
+    verb:        RequestTargetVerb,
+    target_mode: RequestTargetMode,
+) -> bool {
+    guard path_slice.len > 0 else { return false; }
+    if path_slice[0] == '/' {
+        return verb != RequestTargetVerb.Connect;
+    }
+    if path_slice.len == 1 && path_slice[0] == '*' {
+        return verb == RequestTargetVerb.Options;
+    }
+    if verb == RequestTargetVerb.Connect {
+        return h1_validate_connect_authority(path_slice);
+    }
+    guard target_mode == RequestTargetMode.AllowAbsoluteForm && verb != RequestTargetVerb.Options else {
+        return false;
+    }
+    let uv, _ = url::parse_view(path_slice);
+    return uv.valid && uv.host.len > 0 &&
+        (uv.scheme.eq_ascii_fold("http") || uv.scheme.eq_ascii_fold("https"));
+}
+
+// Parses the HTTP/1.x request line (Method SP Request-Target SP HTTP-Version) per RFC 9112 §3.1.
+// Leaves `out_req` untouched on failure.
+//
+// Example:
+//   req_line = "GET /index.html HTTP/1.1"
+//   returns: true, out_req.method = "GET", out_req.url = "/index.html"
+fn parse_http1_request_line<Req>(
+    req_line:    const u8[:],
+    out_req:     Req&,
+    target_mode: RequestTargetMode = RequestTargetMode.OriginOnly,
+) -> bool {
+    guard req_line.len >= 14 else { return false; }
+
+    let w0 = goose_core::read_le_u64(req_line, 0);
+    var sp1 = h1_match_swar_method(w0);
+    var verb: RequestTargetVerb = RequestTargetVerb.Regular;
+
+    if sp1 > 0 {
+        if w0 == rfc::METHOD_CONNECT_U64 {
+            verb = RequestTargetVerb.Connect;
+        } else if w0 == rfc::METHOD_OPTIONS_U64 {
+            verb = RequestTargetVerb.Options;
+        }
+    } else {
+        sp1 = h1_swar_find_space(req_line, 0);
+        guard sp1 > 0 && sp1 <= out_req.method.cap && sp1 < req_line.len else { return false; }
+        let custom_method = req_line[..sp1];
+        guard http::is_valid_header_name(custom_method) else { return false; }
+        if custom_method == "CONNECT" {
+            verb = RequestTargetVerb.Connect;
+        } else if custom_method == "OPTIONS" {
+            verb = RequestTargetVerb.Options;
+        }
+    }
+
+    let p_lo = sp1 + 1;
+    guard sp1 > 0 && sp1 <= req_line.len && p_lo >= 0 && p_lo < req_line.len else { return false; }
+    let method_slice = req_line[..sp1];
+    let sp2 = h1_swar_find_space(req_line, p_lo);
+    guard sp2 > p_lo && sp2 < req_line.len && req_line.len - (sp2 + 1) == 8 else { return false; }
+    let path_slice = req_line[p_lo..sp2];
+    guard path_slice.len <= out_req.url.cap else { return false; }
+    guard h1_validate_request_target_chars(path_slice) else { return false; }
+    guard h1_validate_request_target_for_mode(path_slice, verb, target_mode) else { return false; }
+
+    let proto_u64 = goose_core::read_le_u64(req_line, sp2 + 1);
+    guard proto_u64 == rfc::HTTP_VERSION_1_1_U64 || proto_u64 == rfc::HTTP_VERSION_1_0_U64 else { return false; }
+    let _ = out_req.method.try_set(method_slice);
+    let _ = out_req.url.try_set(path_slice);
+    out_req.is_http10 = (proto_u64 == rfc::HTTP_VERSION_1_0_U64);
+    return true;
 }

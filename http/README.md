@@ -735,7 +735,6 @@ the visibility boundary for cross-file calls inside `http/`.
 | `read_status_param` | `http/meta_internal.goose` | Reads one `;key[=value]` diagnostic parameter and reports whether quoted |
 | `read_status_target_name_into` | `http/meta_internal.goose` | Reads and unescapes a `Cache-Status` or `Proxy-Status` target name |
 | `skip_status_list_delims` | `http/meta_internal.goose` | Skips leading SP, HTAB, and comma delimiters between status entries |
-| `urgency_to_ascii` | `http/meta_internal.goose` | Converts HTTP Priority urgency `0..7` to its ASCII digit byte |
 | `validate_mandatory_security_fields` | `http/meta_internal.goose` | Checks required `Contact`, `Expires`, and expiry status on `SecurityTxt` |
 | `has_param` | `http/mime.goose` | Checks case-insensitive parameter presence on `MediaType` |
 | `param` | `http/mime.goose` | Returns the first case-insensitive parameter value on `MediaType`, or empty |

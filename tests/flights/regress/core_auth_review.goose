@@ -1349,6 +1349,47 @@ fn test_v08_dns_addr_cache_and_async_udp(t: lit::T&) {
     dns::async_udp_resolver_release(res, out_slot);
 }
 
+fn test_v08_core_gcra_and_doh_base64url(t: lit::T&) {
+    // v0.8 Item 18: single-cell GCRA in wing_core (core/gcra.goose) without security.*.
+    let cfg = core::new_gcra_config(10, 2);
+    var cell = core::GcraCell { .. };
+    let t0: u64 = 1000000000;
+    let p0 = core::gcra_peek(cfg, cell, 1, t0);
+    t.assert_true(p0.allowed && cell.tat_ns == 0, "core::gcra_peek does not mutate cell");
+
+    let d1 = core::gcra_check(cfg, cell, 1, t0);
+    let d2 = core::gcra_check(cfg, cell, 1, t0);
+    let d3 = core::gcra_check(cfg, cell, 1, t0);
+    let d4 = core::gcra_check(cfg, cell, 1, t0);
+    t.assert_true(d1.allowed && d2.allowed && d3.allowed, "allows 1 + burst=2 cells");
+    t.assert_true(!d4.allowed && d4.retry_after_ns > 0, "rejects 4th cell in burst");
+
+    core::gcra_penalize(cfg, cell, 5000000000, t0);
+    let dp = core::gcra_check(cfg, cell, 1, t0 + 1000000000);
+    t.assert_false(dp.allowed, "core::gcra_penalize holds cell throttled");
+    core::gcra_reset(cell);
+    t.assert_true(cell.tat_ns == 0 && cell.penalty_until_ns == 0, "core::gcra_reset clears state");
+    t.assert_true(core::gcra_check(cfg, cell, 1, t0).allowed, "admits again after reset");
+
+    // v0.8 Item 18: zero-crypto DoH GET URL Base64URL matches core::base64url_encode byte-for-byte.
+    let domains: const u8[:][3] = ["a.io", "ex.com", "example.com"];
+    for dom in domains {
+        var raw_q: u8[..512] = [];
+        t.assert_true(dns::build_query(dom, rfc::DNS_QTYPE_A, 0, raw_q), "build_query ok");
+        var ref_b64: u8[..1024] = [];
+        core::base64url_encode(raw_q[..], ref_b64);
+        var url_out: u8[..1024] = [];
+        t.assert_true(
+            dns::build_doh_get_url("https://dns.example/dns-query", dom, rfc::DNS_QTYPE_A, url_out),
+            "build_doh_get_url ok",
+        );
+        var expected: u8[..1024] = [];
+        t.assert_true(expected.try_append("https://dns.example/dns-query?dns="));
+        t.assert_true(expected.try_append(ref_b64[..]));
+        t.assert_eq(url_out[..], expected[..], "DoH GET Base64URL matches RFC 4648 Section 5");
+    }
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-core-auth Regression Suite");
     lit::run_case(runner, "1. Auth CR Fixes", test_auth_cr_fixes);
@@ -1360,6 +1401,7 @@ fn run() -> i32 {
     lit::run_case(runner, "7. OpenSSL wbio Cap & Set Groups", test_ossl_wbio_cap_and_set_groups);
     lit::run_case(runner, "8. v0.8 Uring, Timer & Accel Fixes", test_v08_uring_timer_and_accel_fixes);
     lit::run_case(runner, "9. v0.8 DNS AddrCache & AsyncUdpResolver (Item 23)", test_v08_dns_addr_cache_and_async_udp);
+    lit::run_case(runner, "10. v0.8 Core GCRA & Zero-Crypto DoH Base64URL (Item 18)", test_v08_core_gcra_and_doh_base64url);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

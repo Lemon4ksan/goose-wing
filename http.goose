@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Composable dotted HTTP primitives, headers, cache, and codec entrypoint (`import wing_base.http;`).
+namespace wing_http;
+
+import std;
+import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
+import json;
+import core;
+import rfc.http;
+import rfc.psl;
+
+import http.headers;
+import http.headers.lexical;
+import http.headers.chunked;
+import http.headers.chunked_fsm;
+import http.headers.perfect_hash;
+import http.headers.wire_internal;
+import http.headers.internal;
+import http.sfv;
+import http.priority;
+import http.incremental;
+import http.forwarded;
+import http.problem;
+import http.negotiate;
+import http.server_timing;
+import http.early_hints;
+import http.compression_dict;
+import http.trace;
+import http.json_codec;
+import http.json_helpers;
+import http.secret;
+import http.request;
+import http.response;
+import http.dto;
+import http.bind;
+import http.contract;
+import http.mime;
+import http.multipart;
+import http.client_cert;
+import http.altsvc;
+import http.signatures;
+import http.digest_fields;
+import http.security_txt;
+import http.targeted_cache;
+import http.resumable_upload;
+import http.range_resume;
+import http.layers;
+import http.status_diagnostics;
+import http.hsts;
+import http.novarysearch;
+import http.bhttp;
+import http.ohttp;
+import http.cache.cache_control;
+import http.cache.freshness;
+import http.cache.validators;
+import http.cache.engine;
+import http.cache.cache_groups;
+import http.cache.internal;
+import http.cache.store_internal;
+import http.internal;
+import http.message_internal;
+import http.ext_internal;
+import http.hsts_nvs_internal;
+import http.meta_internal;
+import http.codec_internal;
+import http.sfv_sig_internal;
+import http.sfv_wire_internal;
+import http.sig_internal;

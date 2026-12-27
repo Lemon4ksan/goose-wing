@@ -65,14 +65,14 @@ manually.
 
 ## hpack-arena-floor
 
-- [http2/hpack.goose:348](../../http2/hpack.goose#L348) (`insert_header`):
+- [http2/hpack.goose:350](../../http2/hpack.goose#L350) (`insert_header`):
   arena_limit floors at 4096 B even when dt.max_allowed_size < 4096, while
   eviction uses dt.current_max_size. Entries exceeding current_max_size empty
   the table instead of failing (RFC 7541 Section 4.4).
 
 ## hpack-gen-wrap
 
-- [http2/hpack.goose:84](../../http2/hpack.goose#L84) (`DynamicTable`):
+- [http2/hpack.goose:86](../../http2/hpack.goose#L86) (`DynamicTable`):
   next_hpack_generation in http2/hpack_internal.goose skips 0 and wraps 255 ->
   1. A u8 generation can repeat after 255 inserts; hpack_hash_lookup guards
   against stale hits with entry_ref, dist < dt.count, !entry.never_index, and

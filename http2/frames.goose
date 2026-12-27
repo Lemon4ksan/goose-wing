@@ -16,7 +16,7 @@
 // ============================================================================
 namespace wing_http2;
 
-import core;
+import core.ufcs_base;
 import rfc.h2;
 import .framing;
 import .frames_internal;

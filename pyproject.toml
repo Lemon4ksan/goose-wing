@@ -98,6 +98,8 @@ entries = [
   "core_base.goose",
   "rfc.goose",
   "wing.goose",
+  "wing_base.goose",
+  "wing_core.goose",
   "wing_spar.goose",
   "wing_h1.goose",
   "wing_h1_crypto.goose",
@@ -203,7 +205,13 @@ wire = [
   "tests/unit/tls/tls_test.goose",
 ]
 "wing_auth.goose" = ["tests/unit/auth/auth_test.goose", "tests/unit/auth/auth_deep_test.goose"]
-"wing_dns.goose" = ["tests/unit/net/net_transport_test.goose", "tests/unit/app/client_pipeline_test.goose"]
+"wing_base.goose" = ["wing_base.goose", "wing_dns.goose", "wing_spar.goose", "wing_h1.goose"]
+"wing_core.goose" = [
+  "wing_core.goose",
+  "tests/unit/core/core_primitives_test.goose",
+  "tests/unit/core/core_time_io_test.goose",
+]
+"wing_dns.goose" = ["wing_dns.goose", "tests/unit/net/net_transport_test.goose", "tests/unit/app/client_pipeline_test.goose"]
 "wing_h1.goose" = ["tests/unit/http/http1_test.goose", "tests/unit/app/server_pipeline_test.goose"]
 "wing_h1_crypto.goose" = ["wing_h1_crypto.goose", "tests/unit/http/http1_test.goose"]
 "wing_http2.goose" = ["tests/unit/http/http2_test.goose", "tests/unit/security/wave4_security_audit_test.goose"]

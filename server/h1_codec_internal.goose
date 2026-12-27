@@ -97,73 +97,6 @@ checkfree fn validate_request_target_chars(path_slice: const u8[:]) -> bool {
     return true;
 }
 
-// Scans and recognizes standard HTTP methods using 64-bit SWAR word matching.
-// Returns consumed method length (without trailing space) and method name slice.
-// If not a standard method, returns 0 and "".
-//
-// Example:
-//   w0 = 0x20544547 ("GET ")
-//   returns: 3, "GET"
-checkfree fn match_swar_method(w0: u64) -> i64, const u8[:] {
-    let w0_32 = (w0 & 0xFFFFFFFF) as u32;
-    if w0_32 == rfc::METHOD_GET_U32 {
-        return 3, "GET";
-    }
-    if (w0 & 0xFFFFFFFFFF) == rfc::METHOD_POST_U64 {
-        return 4, "POST";
-    }
-    if (w0 & 0xFFFFFFFFFF) == rfc::METHOD_HEAD_U64 {
-        return 4, "HEAD";
-    }
-    if w0_32 == rfc::METHOD_PUT_U32 {
-        return 3, "PUT";
-    }
-    if (w0 & 0xFFFFFFFFFFFFFF) == rfc::METHOD_DELETE_U64 {
-        return 6, "DELETE";
-    }
-    if w0 == rfc::METHOD_OPTIONS_U64 {
-        return 7, "OPTIONS";
-    }
-    if w0 == rfc::METHOD_CONNECT_U64 {
-        return 7, "CONNECT";
-    }
-    if (w0 & 0xFFFFFFFFFFFF) == rfc::METHOD_PATCH_U64 {
-        return 5, "PATCH";
-    }
-    if (w0 & 0xFFFFFFFFFFFF) == rfc::METHOD_TRACE_U64 {
-        return 5, "TRACE";
-    }
-    return 0, "";
-}
-
-// RFC 9112 §3.2.3: Validates authority-form request target for CONNECT method (host:port).
-inline fn validate_connect_authority(target: const u8[:]) -> bool {
-    guard target.len >= 3 else { return false; }
-    if target[0] == '[' {
-        let close_idx = target.index_of_byte(']');
-        let colon_idx = goose_core::add_sat_i64(close_idx, 1);
-        let port_idx = goose_core::add_sat_i64(close_idx, 2);
-        guard close_idx > 1 && close_idx < target.len && colon_idx >= 0 && colon_idx < target.len &&
-            port_idx >= 0 && port_idx < target.len && target[colon_idx] == ':' else {
-            return false;
-        }
-        var comp_buf: u8[..64] = [];
-        guard url::parse_and_compress_ipv6(target[1..close_idx], comp_buf) else {
-            return false;
-        }
-        let port_num, port_ok = url::parse_port_number(target[port_idx..]);
-        return port_ok && port_num > 0;
-    }
-    let col = target.index_of_byte(':');
-    let port_idx = goose_core::add_sat_i64(col, 1);
-    guard col > 0 && col < target.len && port_idx >= 0 && port_idx < target.len else { return false; }
-    guard validate_host_header_chars(target[..col]) && server::validate_host_header_structure(target) else {
-        return false;
-    }
-    let port_num, port_ok = url::parse_port_number(target[port_idx..]);
-    return port_ok && port_num > 0;
-}
-
 // Host reg-name lookup table: 0=invalid, 1=valid reg-name byte, 2=':', 3='%'.
 const HOST_REGNAME_CLASS: u8[256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -874,29 +807,6 @@ fn collect_transfer_encoding_headers<B>(headers: const http::HeaderMap&, out_te:
     }
     committed = true;
     return true;
-}
-
-inline fn validate_http1_request_target_for_mode(
-    path_slice:  const u8[:],
-    verb:        server::RequestTargetVerb,
-    target_mode: server::RequestTargetMode,
-) -> bool {
-    guard path_slice.len > 0 else { return false; }
-    if path_slice[0] == '/' {
-        return verb != server::RequestTargetVerb.Connect;
-    }
-    if path_slice.len == 1 && path_slice[0] == '*' {
-        return verb == server::RequestTargetVerb.Options;
-    }
-    if verb == server::RequestTargetVerb.Connect {
-        return validate_connect_authority(path_slice);
-    }
-    guard target_mode == server::RequestTargetMode.AllowAbsoluteForm && verb != server::RequestTargetVerb.Options else {
-        return false;
-    }
-    let uv, _ = url::parse_view(path_slice);
-    return uv.valid && uv.host.len > 0 &&
-        (uv.scheme.eq_ascii_fold("http") || uv.scheme.eq_ascii_fold("https"));
 }
 
 // Validates the `Host` header, skipping redundant character/authority parsing when the keep-alive

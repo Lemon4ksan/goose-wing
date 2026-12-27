@@ -35,12 +35,8 @@ form the `goose-wing` rulebook. Both load into `<user_rules>`; keep each under
 
 ## Repository architecture and module map
 
-- [`core.goose`](file:///core.goose) (`namespace wing_core;`): `core/math`
-  (`hash`, `flat_index`), `core/io`, `core/crypto`, `core/time`,
-  `core/compress`, `core/opt`, `core/secret`, `core/ufcs.goose`.
-- [`core_base.goose`](file:///core_base.goose) (`namespace wing_core;`):
-  zero-global, zero-crypto subset (`core.io.{reactor,cursor,nest}`,
-  `core.ufcs_base`, `goose_core`).
+- [`core.goose`](file:///core.goose) / [`wing_core.goose`](file:///wing_core.goose) (`wing_core`): `math`, `io`, `crypto`, `time`, `gcra`, `compress`, `opt`, `secret`, `ufcs`.
+- [`core_base.goose`](file:///core_base.goose) / [`wing_base.goose`](file:///wing_base.goose) (`wing_core`): zero-global, zero-crypto subset (`core.io.{reactor,cursor,nest}`, `core.ufcs_base`, `goose_core`); `wing_base` is the thin dotted-import anchor (`import wing_base from "..."; import wing_base.{dns,tls,http2,wire,net,...};`).
 - [`wing.goose`](file:///wing.goose) (`namespace wing;`): protocol stack.
   Exported namespaces use `wing_*` (`wing_core`, `wing_http`, `wing_net`,
   `wing_dns`, `wing_tls`, `wing_server`, `wing_client`, `wing_auth`,
@@ -70,22 +66,24 @@ form the `goose-wing` rulebook. Both load into `<user_rules>`; keep each under
     `fingerprint/`, `cli/`: L4 sockets (`io_uring`, `kqueue`, Winsock RIO,
     AF_XDP, DPDK), pools, `SoAConnTable`, reverse proxy, WebSocket (RFC 6455),
     WebTransport, SSE/pub-sub, gRPC, cookies (RFC 6265bis), and the `wing` CLI.
-- Standalone roots: [`core_base.goose`](file:///core_base.goose),
-  [`wing_h1.goose`](file:///wing_h1.goose), `wing_h1_crypto.goose`,
-  `wing_auth.goose`, `wing_dns.goose`, `wing_http2.goose`, `wing_tls.goose`,
-  [`wing_spar.goose`](file:///wing_spar.goose).
+- Standalone roots: [`wing_base.goose`](file:///wing_base.goose),
+  [`wing_core.goose`](file:///wing_core.goose), `core_base.goose`,
+  `wing_h1.goose`, `wing_h1_crypto.goose`, `wing_auth.goose`, `wing_dns.goose`
+  (zero-crypto/url), `wing_http2.goose`, `wing_tls.goose`, `wing_spar.goose`.
+  Single-cell GCRA: `core/gcra.goose`; `parse_http1_request_line`: `wire/h1.goose`.
 
 ### Global-free import traps
 
-- `import core;` pulls globals `g_sim` (`core/time/sim.goose`),
-  `G_BROTLI_DICT_IDX`, `G_CTABLES`, and `url::` (`g_opaque_nonce_counter`).
-- `import core.ufcs;` pulls `core.crypto` (`goose-crypto`) and `url`.
-- `core::ByteBuilder` contains `u8[>..]` (`core/io/cursor.goose`).
-- Global-free modules (`spar/`, `wing_h1.goose`) import `core_base` and
-  `goose_core` (`spar/` must not import `url`).
-- External consumers using `goose_core` import `core_base`, `wing_spar`,
+- `import core;` pulls `g_sim` (`core/time/sim.goose`), `G_BROTLI_DICT_IDX`,
+  `G_CTABLES`, and `url::` (`g_opaque_nonce_counter`).
+- `import core.ufcs;` pulls `core.crypto` and `url`. `core::ByteBuilder` embeds
+  `u8[>..]` (`core/io/cursor.goose`).
+- Global-free modules (`spar/`, `wing_h1`) import `core_base` and `goose_core`
+  (`spar/` must not import `url`).
+- External consumers using `goose_core` import `wing_base` (+ dotted
+  `wing_base.<subsys>`), `wing_core`, `core_base`, `wing_dns`, `wing_spar`,
   `wing_h1`, or `wing` (never `import core from "<wing>"`, which collides with
-  `goose-core`'s `core/` subdir).
+  `goose-core/core/`).
 
 ## Internal mechanism glossary
 

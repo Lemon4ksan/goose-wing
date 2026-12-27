@@ -17,9 +17,8 @@ namespace wing_rfc;
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import url from "Lemon4ksan/goose-url@v0.1.0";
-import core;
+import core.ufcs_base;
 
-namespace core = wing_core;
 namespace rfc_internal = wing_rfc_internal;
 
 fn wing_rfc_internal::is_invalid_psl_domain_syntax(trimmed: const u8[:]) -> bool {

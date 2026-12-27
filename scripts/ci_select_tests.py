@@ -32,10 +32,13 @@ FULL_RUN_ROOT_FILES = (
     "rfc.goose",
     "wing.goose",
     "wing_auth.goose",
+    "wing_base.goose",
+    "wing_core.goose",
     "wing_dns.goose",
     "wing_h1.goose",
     "wing_h1_crypto.goose",
     "wing_http2.goose",
+    "wing_spar.goose",
     "wing_tls.goose",
 )
 

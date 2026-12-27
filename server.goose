@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Composable dotted HTTP server and async reactor subsystem entrypoint (`import wing_base.server;`).
+namespace wing_server;
+
+import std;
+import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
+import json;
+import core;
+import rfc;
+import security;
+import http;
+import http2;
+import auth;
+import net;
+import tls;
+import tls.session_net_internal;
+import tls.session_net;
+import tls.backend_transport_internal;
+import tls.backend_net_transport;
+import tls.handshake_io_server_internal;
+import tls.server_handshake;
+import tls.stream;
+import net.transport;
+import net.pool;
+import quic;
+import net.masque;
+import http3;
+import wire;
+import wire.h3;
+import realtime;
+
+import server.internal;
+import server.prof_hooks;
+import server.router_internal;
+import server.router_l0_internal;
+import server.router;
+import server.packed_router;
+import server.pool;
+import server.edge_filter;
+import server.cache;
+import server.pipeline_internal;
+import server.pipeline_ingress_internal;
+import server.pipeline_egress_internal;
+import server.pipeline;
+import server.h1_codec_internal;
+import server.h1_serialize_internal;
+import server.h1_codec;
+import server.cork;
+import server.stream_internal;
+import server.stream;
+import server.stream_consumer;
+import server.sni;
+import server.server_h1_internal;
+import server.server_fast_l0_internal;
+import server.server_transport_internal;
+import server.server;
+import server.reply;
+import server.app;
+import server.reactor_async_internal;
+import server.reactor_conn_internal;
+import server.reactor_io_internal;
+import server.reactor_accel_internal;
+import server.reactor;
+import server.async_reactor;
+import server.h2_mux_types_internal;
+import server.h2_mux_frames_internal;
+import server.h2_mux_streams_internal;
+import server.soa_timer;

@@ -18,7 +18,8 @@
 namespace wing_wire;
 
 import std;
-import core;
+import core.io.types;
+import core.ufcs_base;
 import .pipeline;
 import .service;
 

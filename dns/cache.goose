@@ -19,7 +19,8 @@ namespace wing_dns;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import core.math;
+import core.ufcs_base;
 import rfc.dns;
 import .svcb;
 import .wire;

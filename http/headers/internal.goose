@@ -15,7 +15,9 @@ namespace wing_http_internal;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import core;
+import core.ufcs_base;
+import core.time.sim;
+import core.crypto.csprng;
 import http.headers.lexical;
 import http.headers.perfect_hash;
 import http.headers;
