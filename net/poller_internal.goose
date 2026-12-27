@@ -55,7 +55,7 @@ inline fn reactor_cancel_uring_slot(accel: net::ReactorAccelRuntime&, slot: i64)
 }
 
 fn reactor_try_open_uring(accel: net::ReactorAccelRuntime&, listener_fd: i64) -> bool {
-    var rfd = native_uring_create(1024, 0x3000);
+    var rfd = native_uring_create(1024, URING_SETUP_SINGLE_ISSUER | URING_SETUP_DEFER_TASKRUN);
     if rfd < 0 {
         rfd = native_uring_create(1024, 0);
     }
@@ -127,6 +127,8 @@ const URING_POLLOUT_MASK:        u32 = 4;
 const URING_POLLERR_MASK:        u32 = 8;
 const URING_POLLHUP_MASK:        u32 = 16;
 const URING_POLLNVAL_MASK:       u32 = 32;
+const URING_POLLRDHUP_MASK:      u32 = 0x2000;
+const URING_ERR_EINVAL:          i32 = -22;
 const KQUEUE_EV_ERROR_FLAG:      u16 = 0x4000;
 const NS_TO_MS_MULHI_RECIP:      u64 = 0x10C6F7A0B5EE;
 const MAX_POLL_TIMEOUT_NS:       u64 = 2147483647000000;
@@ -888,14 +890,27 @@ fn uring_events_to_poll_mask(events: u32) -> u32 {
     return mask;
 }
 
-inline fn uring_submit_fd_poll(ring_fd: i64, fd: i32, events: u32, gen: u32) {
-    let mask = uring_events_to_poll_mask(events);
-    guard mask != 0 else { return; }
+inline fn uring_watch_poll_mask(events: u32) -> u32 {
+    let base = uring_events_to_poll_mask(events);
+    if base == 0 {
+        return URING_POLLERR_MASK | URING_POLLHUP_MASK | URING_POLLRDHUP_MASK;
+    }
+    return base | URING_POLLERR_MASK | URING_POLLHUP_MASK;
+}
+
+inline fn uring_submit_fd_poll(up: net::UringPoller&, fd: i32, events: u32, gen: u32) {
+    let mask = uring_watch_poll_mask(events);
     let tag = goose_core::shl_sat_u64(gen, net::URING_POLL_GEN_SHIFT) | ((fd as u64) & net::URING_POLL_FD_MASK);
     var sqe = UringSqe { .. };
     uring_prep_poll_add(sqe, fd, mask, tag);
-    var batch: UringSqe[1] = [sqe];
-    let _ = uring_submit_sqes(ring_fd, batch[..]);
+    if up.multishot_poll {
+        sqe.len = URING_POLL_ADD_MULTI;
+    }
+    if up.pending_sqes.len >= up.pending_sqes.cap {
+        let _ = native_uring_stage_sqes(up.ring_fd, up.pending_sqes[..]);
+        up.pending_sqes.clear();
+    }
+    let _ = up.pending_sqes.try_push(sqe);
 }
 
 fn uring_poll_mask_to_events(revents: u32) -> u32 {
@@ -907,6 +922,18 @@ fn uring_poll_mask_to_events(revents: u32) -> u32 {
     return mask;
 }
 
+inline fn uring_watch_revents_to_events(revents: u32) -> u32 {
+    let base = uring_poll_mask_to_events(revents);
+    return if (revents & URING_POLLRDHUP_MASK) != 0 { base | 8 } else { base };
+}
+
+inline fn uring_handle_poll_cqe_err(up: net::UringPoller&, w: const net::UringWatchSlot&, res: i32) {
+    if res == URING_ERR_EINVAL && up.multishot_poll {
+        up.multishot_poll = false;
+        uring_submit_fd_poll(up, w.fd, w.events, w.gen);
+    }
+}
+
 inline fn uring_consume_poll_cqe(
     up:         net::UringPoller&,
     cqe:        const UringCqe&,
@@ -916,26 +943,27 @@ inline fn uring_consume_poll_cqe(
     out_events: u32[:],
 ) {
     guard cqe.user_data != URING_INTERNAL_CANCEL_TAG &&
-        cqe.res >= 0 &&
         (cqe.flags & URING_CQE_F_NOTIF) == 0 else { return; }
     let fd = (cqe.user_data & net::URING_POLL_FD_MASK) as i64;
     let gen = ((cqe.user_data >> net::URING_POLL_GEN_SHIFT) & net::URING_POLL_GEN_MASK) as u32;
     guard fd >= 0 && fd < up.watches.len && up.watches[fd].active && gen != 0 &&
         up.watches[fd].gen == gen else { return; }
-    guard ready >= 0 && ready < out_udata.len && ready < out_events.len else { return; }
-
     let w = up.watches[fd];
-    let revents = cqe.res as u32;
-    let is_nval = (revents & URING_POLLNVAL_MASK) != 0;
-    let mask = uring_poll_mask_to_events(revents);
-    guard !is_nval && mask != 0 else {
-        if is_nval {
-            up.watches[fd].active = false;
-        }
+    if cqe.res < 0 {
+        uring_handle_poll_cqe_err(up, w, cqe.res);
         return;
     }
-    uring_submit_fd_poll(up.ring_fd, w.fd, w.events, w.gen);
-
+    guard ready >= 0 && ready < out_udata.len && ready < out_events.len else { return; }
+    let revents = cqe.res as u32;
+    if (revents & URING_POLLNVAL_MASK) != 0 {
+        up.watches[fd].active = false;
+        return;
+    }
+    let mask = uring_watch_revents_to_events(revents);
+    guard mask != 0 else { return; }
+    if (cqe.flags & URING_CQE_F_MORE) == 0 {
+        uring_submit_fd_poll(up, w.fd, w.events, w.gen);
+    }
     if ready < out_fds.len { out_fds[ready] = w.fd; }
     out_udata[ready] = w.udata;
     out_events[ready] = mask;

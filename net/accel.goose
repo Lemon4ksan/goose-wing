@@ -71,6 +71,8 @@ const REACTOR_EXT_UDATA_BIT:       u64 = 0x4000000000000000;
 const REACTOR_EXT_SLOT_MASK:       u64 = 0xFFFFFFFF;
 const REACTOR_EXT_GEN_SHIFT:       u32 = 32;
 const REACTOR_EXT_GEN_SLOTS:       i64 = 65536;
+const REACTOR_EXT_GEN_BUCKETS:     i64 = 1024;
+const REACTOR_EXT_GEN_BUCKET_MASK: i64 = 1023;
 const REACTOR_URING_PBUF_BGID:     u16 = 1;
 const REACTOR_KQUEUE_EV_ERROR:     u16 = 0x4000;
 
@@ -114,10 +116,12 @@ struct ReactorAccelRuntime {
     tx_large_free_len:     i32                           = 0,
     rio_tx_close_queue:    i64[..REACTOR_RIO_SLOTS]      = [],
     uring_sqe_batch:       net_internal::UringSqe[..512] = [],
+    ext_gen_keys:          u32[1024]                     = [0; 1024],
+    ext_gen_vals:          u16[1024]                     = [0; 1024],
+    ext_gen_epoch:         u16                           = 1,
+    ext_gen_counter:       u16                           = 1,
     slab:                  u8[>..]                       = [],
 }
-
-var g_ext_slot_gen: u16[>..] = [];
 
 inline fn clear_sqe_tx_index(accel: ReactorAccelRuntime&, ud: u64) {
     if (ud & REACTOR_URING_TAG_KIND_MASK) == REACTOR_URING_TAG_SEND {
@@ -377,32 +381,65 @@ inline fn next_reactor_slot_gen(cur: u16) -> u16 {
     return cur + 1;
 }
 
-inline fn ensure_ext_slot_gen(_accel: ReactorAccelRuntime&) {
-    if g_ext_slot_gen.len < REACTOR_EXT_GEN_SLOTS {
-        g_ext_slot_gen.resize(REACTOR_EXT_GEN_SLOTS, 1);
+inline fn ext_slot_gen_value(accel: const ReactorAccelRuntime&, ext_idx: i64) -> u16 {
+    let key = (ext_idx + 1) as u32;
+    let start = ext_idx & REACTOR_EXT_GEN_BUCKET_MASK;
+    for step in REACTOR_EXT_GEN_BUCKETS {
+        let pos = (start + step) & REACTOR_EXT_GEN_BUCKET_MASK;
+        guard pos >= 0 && pos < accel.ext_gen_keys.len && pos < accel.ext_gen_vals.len else { break; }
+        let cur_key = accel.ext_gen_keys[pos];
+        if cur_key == key {
+            return accel.ext_gen_vals[pos];
+        }
+        if cur_key == 0 {
+            return accel.ext_gen_epoch;
+        }
     }
+    return accel.ext_gen_epoch;
 }
 
-inline fn reactor_readiness_udata(accel: ReactorAccelRuntime&, slot: i64) -> u64 {
+inline fn reactor_readiness_udata(accel: const ReactorAccelRuntime&, slot: i64) -> u64 {
     if slot >= 0 && slot < REACTOR_ACCEL_SLOTS {
         return reactor_accel_slot_token(accel, slot);
     }
     guard slot >= REACTOR_ACCEL_SLOTS && slot <= 0xFFFFFFFF else { return 0; }
     let ext_idx = slot - REACTOR_ACCEL_SLOTS;
     guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return 0; }
-    ensure_ext_slot_gen(accel);
-    guard ext_idx < g_ext_slot_gen.len else { return 0; }
-    let gen = g_ext_slot_gen[ext_idx];
+    let gen = ext_slot_gen_value(accel, ext_idx);
     return REACTOR_EXT_UDATA_BIT | ((gen as u64) << REACTOR_EXT_GEN_SHIFT) | (slot as u64);
+}
+
+inline fn ext_gen_table_bump(accel: ReactorAccelRuntime&, ext_idx: i64) {
+    let key = (ext_idx + 1) as u32;
+    let start = ext_idx & REACTOR_EXT_GEN_BUCKET_MASK;
+    for step in REACTOR_EXT_GEN_BUCKETS {
+        let pos = (start + step) & REACTOR_EXT_GEN_BUCKET_MASK;
+        guard pos >= 0 && pos < accel.ext_gen_keys.len && pos < accel.ext_gen_vals.len else { break; }
+        let cur_key = accel.ext_gen_keys[pos];
+        if cur_key == key {
+            accel.ext_gen_counter = next_reactor_slot_gen(accel.ext_gen_counter);
+            accel.ext_gen_vals[pos] = accel.ext_gen_counter;
+            return;
+        }
+        if cur_key == 0 {
+            accel.ext_gen_counter = next_reactor_slot_gen(accel.ext_gen_counter);
+            accel.ext_gen_keys[pos] = key;
+            accel.ext_gen_vals[pos] = accel.ext_gen_counter;
+            return;
+        }
+    }
+    for i in REACTOR_EXT_GEN_BUCKETS {
+        accel.ext_gen_keys[i] = 0;
+    }
+    accel.ext_gen_counter = next_reactor_slot_gen(accel.ext_gen_counter);
+    accel.ext_gen_epoch = accel.ext_gen_counter;
 }
 
 inline fn bump_ext_slot_gen(accel: ReactorAccelRuntime&, slot: i64) {
     guard slot >= REACTOR_ACCEL_SLOTS else { return; }
     let ext_idx = slot - REACTOR_ACCEL_SLOTS;
     guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return; }
-    ensure_ext_slot_gen(accel);
-    guard ext_idx < g_ext_slot_gen.len else { return; }
-    g_ext_slot_gen[ext_idx] = next_reactor_slot_gen(g_ext_slot_gen[ext_idx]);
+    ext_gen_table_bump(accel, ext_idx);
 }
 
 inline fn try_purge_slot_sqe_tag(
@@ -958,8 +995,8 @@ fn filter_readiness_udata_gen(accel: const ReactorAccelRuntime&, raw_udata: u64)
         let gen = ((raw_udata >> REACTOR_EXT_GEN_SHIFT) & REACTOR_ACCEL_GEN_MASK) as u16;
         guard slot >= REACTOR_ACCEL_SLOTS else { return 0, false; }
         let ext_idx = slot - REACTOR_ACCEL_SLOTS;
-        guard ext_idx >= 0 && ext_idx < g_ext_slot_gen.len else { return 0, false; }
-        let cur_gen = g_ext_slot_gen[ext_idx];
+        guard ext_idx >= 0 && ext_idx < REACTOR_EXT_GEN_SLOTS else { return 0, false; }
+        let cur_gen = ext_slot_gen_value(accel, ext_idx);
         guard gen != 0 && gen == cur_gen else {
             return 0, false;
         }

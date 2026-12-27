@@ -46,6 +46,7 @@ structure UringSqe where
   op_flags : UInt32 := 0
   user_data : UInt64 := 0
   buf_index : UInt16 := 0
+  splice_fd_in : Int32 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure UringBufEntry where

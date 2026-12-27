@@ -38,6 +38,8 @@ struct Host {
     timers:          net_internal::HostTimer[..256]      = [],
     wake_queue:      core::WakeToken[..512]              = [],
     kq_changes:      net_internal::Kevent[..64]          = [],
+    virt_batch:      i32[..512]                          = [],
+    rx_scratch:      u8[]                                = [],
     accel_slab:      u8[]                                = [],
     epfd:            i64                                 = -1,
     kq_fd:           i64                                 = -1,
@@ -56,6 +58,13 @@ struct Host {
     links:           net_internal::IoLinkSlot[>..]       = [],
 }
 
+inline fn make_host_rx_scratch() -> u8[>..] {
+    var buf: u8[>..] = [];
+    let zero: u8 = 0;
+    push_n(buf, zero, net_internal::NET_HOST_RX_CAP);
+    return buf;
+}
+
 // Creates and initializes a `Host` using `driver_cfg` (with automatic OS fallback).
 fn new_host(driver_cfg: const net_internal::TransportDriverConfig&) -> Host {
     var cfg = driver_cfg;
@@ -64,6 +73,7 @@ fn new_host(driver_cfg: const net_internal::TransportDriverConfig&) -> Host {
     }
     var host = Host {
         driver_cfg: cfg,
+        rx_scratch: make_host_rx_scratch(),
         accel_slab: net_internal::make_host_accel_slab(cfg),
         is_open:    true,
         ..
@@ -121,6 +131,7 @@ fn close_host(host: Host&) {
     host.timers.clear();
     host.wake_queue.clear();
     host.kq_changes.clear();
+    host.virt_batch.clear();
     host.free_link_head = -1;
     host.virt_head = -1;
     host.free_timer_head = -1;
@@ -585,19 +596,18 @@ inline fn poll_rio_epoll_slice<D, CtxA, CtxB>(
     driver:      D&,
     arg_a:       CtxA&,
     arg_b:       CtxB&,
-    rx_scratch:  u8[>..]&,
     eff_timeout: i64,
     count:       i32&,
 ) {
     net_internal::poll_rio_backend(host, driver, arg_a, arg_b, 0, count);
     guard host.is_open else { return; }
     let ep0_tmo: i64 = if count > 0 || host.wake_queue.len > 0 || eff_timeout == 0 { 0 } else { 1 };
-    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, ep0_tmo, count);
+    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, ep0_tmo, count);
     guard count == 0 && host.wake_queue.len == 0 && eff_timeout != 0 && host.is_open else { return; }
     let slice_ms: i64 = if eff_timeout < 0 { 5 } else { min(eff_timeout, 5) };
     net_internal::poll_rio_backend(host, driver, arg_a, arg_b, slice_ms, count);
     guard host.is_open && count == 0 && host.wake_queue.len == 0 else { return; }
-    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, slice_ms, count);
+    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, slice_ms, count);
 }
 
 inline fn poll_rio_and_epoll_fair<D, CtxA, CtxB>(
@@ -605,12 +615,11 @@ inline fn poll_rio_and_epoll_fair<D, CtxA, CtxB>(
     driver:      D&,
     arg_a:       CtxA&,
     arg_b:       CtxB&,
-    rx_scratch:  u8[>..]&,
     eff_timeout: i64,
     count:       i32&,
 ) {
     if host.rio_cq != 0 && host.epfd_count > 0 {
-        poll_rio_epoll_slice(host, driver, arg_a, arg_b, rx_scratch, eff_timeout, count);
+        poll_rio_epoll_slice(host, driver, arg_a, arg_b, eff_timeout, count);
         return;
     }
     if host.rio_cq != 0 {
@@ -618,7 +627,7 @@ inline fn poll_rio_and_epoll_fair<D, CtxA, CtxB>(
     }
     guard host.is_open else { return; }
     let ep_tmo = if count > 0 || host.wake_queue.len > 0 { 0 } else { eff_timeout };
-    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, rx_scratch, ep_tmo, count);
+    net_internal::poll_epoll_backend(host, driver, arg_a, arg_b, ep_tmo, count);
 }
 
 fn link_poll_dispatch_ctx<D, CtxA, CtxB>(
@@ -630,19 +639,18 @@ fn link_poll_dispatch_ctx<D, CtxA, CtxB>(
     now_ns:     u64,
 ) -> i32 {
     guard host.is_open else { return 0; }
-    var count:      i32     = 0;
-    var rx_scratch: u8[>..] = [];
+    var count: i32 = 0;
     let eff_timeout = net_internal::clamp_host_timeout(host, timeout_ms, now_ns);
 
     if host.uring_fd >= 0 {
-        net_internal::poll_uring_backend(host, driver, arg_a, arg_b, rx_scratch, eff_timeout, count);
+        net_internal::poll_uring_backend(host, driver, arg_a, arg_b, eff_timeout, count);
     } else if host.kq_fd >= 0 {
-        net_internal::poll_kqueue_backend(host, driver, arg_a, arg_b, rx_scratch, eff_timeout, count);
+        net_internal::poll_kqueue_backend(host, driver, arg_a, arg_b, eff_timeout, count);
     } else {
-        poll_rio_and_epoll_fair(host, driver, arg_a, arg_b, rx_scratch, eff_timeout, count);
+        poll_rio_and_epoll_fair(host, driver, arg_a, arg_b, eff_timeout, count);
     }
     guard host.is_open else { return count; }
-    net_internal::dispatch_virtual_links(host, driver, arg_a, arg_b, rx_scratch, count);
+    net_internal::dispatch_virtual_links(host, driver, arg_a, arg_b, count);
     guard host.is_open else { return count; }
     net_internal::dispatch_host_timers(host, driver, arg_a, arg_b, now_ns, count);
     guard host.is_open else { return count; }

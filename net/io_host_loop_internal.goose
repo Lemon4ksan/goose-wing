@@ -161,13 +161,12 @@ fn dispatch_host_timers<D, CtxA, CtxB>(
 // host_slot_still_valid(host, slot, gen) immediately after so a callback closing or
 // recycling the slot cannot cause RX drain against the wrong link.
 fn drain_virtual_slot<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    slot:       i64,
-    count:      i32&,
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    slot:   i64,
+    count:  i32&,
 ) {
     guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     let gen = host.links[slot].gen;
@@ -190,18 +189,18 @@ fn drain_virtual_slot<D, CtxA, CtxB>(
             guard host_slot_still_valid(host, slot, gen) else { return; }
         }
     }
-    guard host.is_open && slot >= 0 && slot < host.links.len && !host.links[slot].rx_paused else { return; }
-    ensure_rx_scratch(rx_scratch);
-    let rc = net::virtual_pipe_recv(pidx as u16, is_b, rx_scratch[..]);
+    guard host.is_open && slot >= 0 && slot < host.links.len &&
+          !host.links[slot].rx_paused && host.rx_scratch.len > 0 else { return; }
+    let rc = net::virtual_pipe_recv(pidx as u16, is_b, host.rx_scratch[..]);
     guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     if rc > 0 {
-        let rlen = min(rc as i64, rx_scratch.len);
-        guard rlen >= 0 && rlen <= rx_scratch.len else { return; }
+        let rlen = min(rc as i64, host.rx_scratch.len);
+        guard rlen >= 0 && rlen <= host.rx_scratch.len else { return; }
         let ev = core::LinkEvent {
             kind: core::LinkEventKind.Data,
             link: link,
             tag:  host.links[slot].tag,
-            data: rx_scratch[..rlen],
+            data: host.rx_scratch[..rlen],
             ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
@@ -225,33 +224,55 @@ fn drain_virtual_slot<D, CtxA, CtxB>(
     }
 }
 
+inline fn drain_virtual_batch<D, CtxA, CtxB>(
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    count:  i32&,
+) {
+    let n_batch = host.virt_batch.len;
+    for i in n_batch {
+        guard host.is_open && i < host.virt_batch.len else { break; }
+        let slot: i64 = host.virt_batch[i];
+        if slot >= 0 && slot < host.links.len &&
+           host.links[slot].in_use && host.links[slot].kind == LinkKind.Virtual {
+            drain_virtual_slot(host, driver, arg_a, arg_b, slot, count);
+        }
+    }
+}
+
+inline fn snapshot_virtual_batch(host: net::Host&, start_cur: i64, links_len: i64) -> i64 {
+    host.virt_batch.clear();
+    let lim = min(links_len, host.links.len);
+    var cur = start_cur;
+    while cur >= 0 && cur < lim {
+        guard cur < host.links.len && host.links[cur].in_use && host.links[cur].kind == LinkKind.Virtual else { break; }
+        guard host.virt_batch.try_push(cur as i32) else { return cur; }
+        cur = host.links[cur].virt_next;
+    }
+    return -1;
+}
+
 // Invariant(virtual-link-snapshot): Snapshots the virt_head intrusive list into
-// batch before dispatch so callbacks adding or removing virtual links during event
-// delivery do not corrupt traversal.
+// host.virt_batch before dispatch so callbacks adding or removing virtual links
+// during event delivery do not corrupt traversal and polls allocate zero memory.
 fn dispatch_virtual_links<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    count:      i32&,
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    count:  i32&,
 ) {
     guard host.virt_head >= 0 else { return; }
     let links_len = host.links.len;
-    var batch: i32[>..] = [];
-    var cur:   i64      = host.virt_head;
-    while cur >= 0 && cur < links_len {
-        guard cur < host.links.len else { break; }
-        batch.push(cur as i32);
-        cur = host.links[cur].virt_next;
+    var cur: i64 = host.virt_head;
+    while cur >= 0 && host.is_open {
+        cur = snapshot_virtual_batch(host, cur, links_len);
+        drain_virtual_batch(host, driver, arg_a, arg_b, count);
     }
-    for i in batch.len {
-        let slot: i64 = batch[i];
-        guard host.is_open else { break; }
-        if slot >= 0 && slot < host.links.len &&
-           host.links[slot].in_use && host.links[slot].kind == LinkKind.Virtual {
-            drain_virtual_slot(host, driver, arg_a, arg_b, rx_scratch, slot, count);
-        }
+    if host.is_open {
+        host.virt_batch.clear();
     }
 }
 
@@ -373,33 +394,33 @@ fn finish_connecting_slot<D, CtxA, CtxB>(
 }
 
 fn step_socket_read<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    slot:       i64,
-    gen:        u16,
-    count:      i32&,
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    slot:   i64,
+    gen:    u16,
+    count:  i32&,
 ) -> bool {
     guard host_slot_still_valid(host, slot, gen) &&
           slot >= 0 && slot < host.links.len &&
-          !host.links[slot].rx_paused else {
+          !host.links[slot].rx_paused &&
+          host.rx_scratch.len > 0 else {
         return false;
     }
     let link = host_slot_link(host, slot);
     let tag = host.links[slot].tag;
-    ensure_rx_scratch(rx_scratch);
-    let recvd = net::tcp_recv_nonblocking_slice(host.links[slot].fd, rx_scratch[..]);
+    let fd = host.links[slot].fd;
+    let recvd = net::tcp_recv_nonblocking_slice(fd, host.rx_scratch[..]);
     guard slot >= 0 && slot < host.links.len else { return false; }
     if recvd > 0 {
-        let rlen = min(recvd as i64, rx_scratch.len);
-        guard rlen >= 0 && rlen <= rx_scratch.len else { return false; }
+        let rlen = min(recvd as i64, host.rx_scratch.len);
+        guard rlen >= 0 && rlen <= host.rx_scratch.len else { return false; }
         let ev = core::LinkEvent {
             kind: core::LinkEventKind.Data,
             link: link,
             tag:  tag,
-            data: rx_scratch[..rlen],
+            data: host.rx_scratch[..rlen],
             ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
@@ -428,17 +449,16 @@ fn step_socket_read<D, CtxA, CtxB>(
 }
 
 fn drain_ready_socket_reads<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    slot:       i64,
-    gen:        u16,
-    count:      i32&,
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    slot:   i64,
+    gen:    u16,
+    count:  i32&,
 ) {
     for _ in 4 {
-        if !step_socket_read(host, driver, arg_a, arg_b, rx_scratch, slot, gen, count) {
+        if !step_socket_read(host, driver, arg_a, arg_b, slot, gen, count) {
             break;
         }
     }
@@ -448,15 +468,14 @@ fn drain_ready_socket_reads<D, CtxA, CtxB>(
 // POLL_WRITE is active or unread bytes remain (!rx_paused && !eof_received); closes
 // only on POLL_ERROR when paused/EOF or POLL_HANGUP without POLL_WRITE after EOF.
 fn handle_readiness_slot_event<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    slot:       i64,
-    gen:        u16,
-    ev_flags:   u32,
-    count:      i32&,
+    host:     net::Host&,
+    driver:   D&,
+    arg_a:    CtxA&,
+    arg_b:    CtxB&,
+    slot:     i64,
+    gen:      u16,
+    ev_flags: u32,
+    count:    i32&,
 ) {
     guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
     if host.links[slot].state == LinkSlotState.Listening {
@@ -500,7 +519,7 @@ fn handle_readiness_slot_event<D, CtxA, CtxB>(
     }
     if (ev_flags & (core::POLL_READ | core::POLL_HANGUP | core::POLL_ERROR)) != 0 &&
        !host.links[slot].rx_paused && !host.links[slot].eof_received {
-        drain_ready_socket_reads(host, driver, arg_a, arg_b, rx_scratch, slot, gen, count);
+        drain_ready_socket_reads(host, driver, arg_a, arg_b, slot, gen, count);
     }
 }
 
@@ -509,7 +528,6 @@ fn poll_single_epoll_shard<D, CtxA, CtxB>(
     driver:     D&,
     arg_a:      CtxA&,
     arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
     shard_fd:   i64,
     timeout_ms: i64,
     count:      i32&,
@@ -527,7 +545,7 @@ fn poll_single_epoll_shard<D, CtxA, CtxB>(
         let slot, ok = host_match_link(host, link);
         guard ok && slot >= 0 && slot < host.links.len else { continue; }
         handle_readiness_slot_event(
-            host, driver, arg_a, arg_b, rx_scratch, slot, core::io_link_gen(link), raw_events[k], count,
+            host, driver, arg_a, arg_b, slot, core::io_link_gen(link), raw_events[k], count,
         );
     }
     return n;
@@ -541,7 +559,6 @@ inline fn poll_multi_epoll_shards<D, CtxA, CtxB>(
     driver:     D&,
     arg_a:      CtxA&,
     arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
     timeout_ms: i64,
     count:      i32&,
 ) {
@@ -555,7 +572,7 @@ inline fn poll_multi_epoll_shards<D, CtxA, CtxB>(
             wait_shard_fd = host.epfd_shards[i].fd;
         }
         let n = poll_single_epoll_shard(
-            host, driver, arg_a, arg_b, rx_scratch, host.epfd_shards[i].fd, 0, count,
+            host, driver, arg_a, arg_b, host.epfd_shards[i].fd, 0, count,
         );
         total_ready += n as i64;
     }
@@ -563,7 +580,7 @@ inline fn poll_multi_epoll_shards<D, CtxA, CtxB>(
     let wait_ms = if timeout_ms < 0 { 5 } else { max(min(timeout_ms, 5), 1) };
     if wait_shard_fd >= 0 {
         let _ = poll_single_epoll_shard(
-            host, driver, arg_a, arg_b, rx_scratch, wait_shard_fd, wait_ms, count,
+            host, driver, arg_a, arg_b, wait_shard_fd, wait_ms, count,
         );
     } else {
         sleep_ms(wait_ms);
@@ -575,7 +592,6 @@ fn poll_epoll_backend<D, CtxA, CtxB>(
     driver:     D&,
     arg_a:      CtxA&,
     arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
     timeout_ms: i64,
     count:      i32&,
 ) {
@@ -588,21 +604,20 @@ fn poll_epoll_backend<D, CtxA, CtxB>(
     }
     if host.epfd_shards.len == 1 {
         let _ = poll_single_epoll_shard(
-            host, driver, arg_a, arg_b, rx_scratch, host.epfd_shards[0].fd, timeout_ms, count,
+            host, driver, arg_a, arg_b, host.epfd_shards[0].fd, timeout_ms, count,
         );
         return;
     }
-    poll_multi_epoll_shards(host, driver, arg_a, arg_b, rx_scratch, timeout_ms, count);
+    poll_multi_epoll_shards(host, driver, arg_a, arg_b, timeout_ms, count);
 }
 
 fn dispatch_single_kevent<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    kev:        const Kevent&,
-    count:      i32&,
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    kev:    const Kevent&,
+    count:  i32&,
 ) {
     guard (kev.flags & HOST_KQ_EV_ERROR) == 0 else { return; }
     let link = core::IoLink { raw: kev.udata };
@@ -615,7 +630,7 @@ fn dispatch_single_kevent<D, CtxA, CtxB>(
         flags |= core::POLL_HANGUP;
         if kev.fflags != 0 { flags |= core::POLL_ERROR; }
     }
-    handle_readiness_slot_event(host, driver, arg_a, arg_b, rx_scratch, slot, core::io_link_gen(link), flags, count);
+    handle_readiness_slot_event(host, driver, arg_a, arg_b, slot, core::io_link_gen(link), flags, count);
 }
 
 fn poll_kqueue_backend<D, CtxA, CtxB>(
@@ -623,7 +638,6 @@ fn poll_kqueue_backend<D, CtxA, CtxB>(
     driver:     D&,
     arg_a:      CtxA&,
     arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
     timeout_ms: i64,
     count:      i32&,
 ) {
@@ -636,7 +650,7 @@ fn poll_kqueue_backend<D, CtxA, CtxB>(
     let limit = min(n as i64, 64);
     for k in limit {
         guard host.is_open else { break; }
-        dispatch_single_kevent(host, driver, arg_a, arg_b, rx_scratch, kev_out[k], count);
+        dispatch_single_kevent(host, driver, arg_a, arg_b, kev_out[k], count);
     }
 }
 
@@ -950,17 +964,16 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
 // sync_slot_interest only when URING_CQE_F_MORE == 0 on valid, unpaused, non-EOF
 // slots, preventing duplicate SQEs and silent read stalls.
 fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    slot:       i64,
-    gen:        u16,
-    cqe:        const UringCqe&,
-    has_buf:    bool,
-    bid:        u16,
-    count:      i32&,
+    host:    net::Host&,
+    driver:  D&,
+    arg_a:   CtxA&,
+    arg_b:   CtxB&,
+    slot:    i64,
+    gen:     u16,
+    cqe:     const UringCqe&,
+    has_buf: bool,
+    bid:     u16,
+    count:   i32&,
 ) {
     guard slot >= 0 && slot < host.links.len else {
         if has_buf { uring_recycle_pbuf(host.uring_pbuf, bid); }
@@ -1007,14 +1020,13 @@ fn dispatch_uring_recv_cqe<D, CtxA, CtxB>(
     }
     var copied: i32 = 0;
     if has_buf {
-        ensure_rx_scratch(rx_scratch);
-        copied = uring_read_pbuf(host.uring_pbuf, bid, cqe.res, rx_scratch[..]);
+        copied = uring_read_pbuf(host.uring_pbuf, bid, cqe.res, host.rx_scratch[..]);
         uring_recycle_pbuf(host.uring_pbuf, bid);
     }
     if copied > 0 {
-        let clen = min(copied as i64, rx_scratch.len);
+        let clen = min(copied as i64, host.rx_scratch.len);
         let ev = core::LinkEvent {
-            kind: core::LinkEventKind.Data, link: link, tag: tag, data: rx_scratch[..clen], ..
+            kind: core::LinkEventKind.Data, link: link, tag: tag, data: host.rx_scratch[..clen], ..
         };
         emit_host_event(host, driver, arg_a, arg_b, ev, count);
     }
@@ -1106,13 +1118,12 @@ fn dispatch_uring_poll_w_cqe<D, CtxA, CtxB>(
 // CANCEL_TAG and gen == 0), routes Closing slots to handle_closing_uring_cqe, and
 // recycles any attached pbuf bid on unmatched, Closing, or non-RECV completions.
 fn dispatch_uring_cqe<D, CtxA, CtxB>(
-    host:       net::Host&,
-    driver:     D&,
-    arg_a:      CtxA&,
-    arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
-    cqe:        const UringCqe&,
-    count:      i32&,
+    host:   net::Host&,
+    driver: D&,
+    arg_a:  CtxA&,
+    arg_b:  CtxB&,
+    cqe:    const UringCqe&,
+    count:  i32&,
 ) {
     let has_buf = (cqe.flags & URING_CQE_F_BUFFER) != 0;
     let bid = ((cqe.flags >> 16) & 0xFFFF) as u16;
@@ -1128,7 +1139,7 @@ fn dispatch_uring_cqe<D, CtxA, CtxB>(
     }
     if op == HOST_URING_OP_RECV {
         dispatch_uring_recv_cqe(
-            host, driver, arg_a, arg_b, rx_scratch, slot, host.links[slot].gen, cqe, has_buf, bid, count,
+            host, driver, arg_a, arg_b, slot, host.links[slot].gen, cqe, has_buf, bid, count,
         );
         return;
     }
@@ -1159,7 +1170,6 @@ fn poll_uring_backend<D, CtxA, CtxB>(
     driver:     D&,
     arg_a:      CtxA&,
     arg_b:      CtxB&,
-    rx_scratch: u8[>..]&,
     timeout_ms: i64,
     count:      i32&,
 ) {
@@ -1172,6 +1182,6 @@ fn poll_uring_backend<D, CtxA, CtxB>(
     let limit = min(n as i64, 64);
     for k in limit {
         guard host.is_open else { break; }
-        dispatch_uring_cqe(host, driver, arg_a, arg_b, rx_scratch, cqes[k], count);
+        dispatch_uring_cqe(host, driver, arg_a, arg_b, cqes[k], count);
     }
 }

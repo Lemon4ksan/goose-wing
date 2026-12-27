@@ -523,9 +523,10 @@ fn poll_events(
 
 // ---- Dynamic io_uring Readiness Poller (unbounded fd scale for Linux) ------
 
-const URING_POLL_FD_MASK:   u64 = 0xFFFFFFFF;
-const URING_POLL_GEN_SHIFT: u32 = 32;
-const URING_POLL_GEN_MASK:  u64 = 0xFFFFFFFF;
+const URING_POLL_FD_MASK:     u64 = 0xFFFFFFFF;
+const URING_POLL_GEN_SHIFT:   u32 = 32;
+const URING_POLL_GEN_MASK:    u64 = 0xFFFFFFFF;
+const URING_POLLER_MAX_BATCH: i64 = 512;
 
 inline fn next_uring_watch_gen(prev: u32) -> u32 {
     if prev >= 0x7FFFFFFF || prev == 0 {
@@ -543,8 +544,10 @@ struct UringWatchSlot {
 }
 
 struct UringPoller {
-    ring_fd: i64                 = -1,
-    watches: UringWatchSlot[>..] = [],
+    ring_fd:        i64                           = -1,
+    multishot_poll: bool                          = true,
+    pending_sqes:   net_internal::UringSqe[..512] = [],
+    watches:        UringWatchSlot[>..]           = [],
 }
 
 // Probes whether the Linux kernel supports io_uring.
@@ -555,11 +558,35 @@ fn uring_is_available() -> bool {
     return net_internal::native_uring_probe() == 0;
 }
 
+inline fn uring_poller_stage_pending(up: UringPoller&) {
+    guard up.ring_fd >= 0 && up.pending_sqes.len > 0 else { return; }
+    let _ = net_internal::native_uring_stage_sqes(up.ring_fd, up.pending_sqes[..]);
+    up.pending_sqes.clear();
+}
+
+inline fn uring_poller_queue_remove(up: UringPoller&, old_tag: u64) {
+    if up.pending_sqes.len >= up.pending_sqes.cap {
+        uring_poller_stage_pending(up);
+    }
+    var rm_sqe = net_internal::UringSqe { .. };
+    net_internal::uring_prep_poll_remove(rm_sqe, old_tag, 0xFFFFFFFFFFFFFFFF);
+    let _ = up.pending_sqes.try_push(rm_sqe);
+}
+
 fn uring_poll_open(up: UringPoller&, entries: u32 = 1024) -> bool {
     up.ring_fd = -1;
+    up.multishot_poll = true;
+    up.pending_sqes.clear();
     up.watches.clear();
     guard uring_is_available() else { return false; }
-    let rfd = net_internal::native_uring_create(entries, 0);
+    let fast_flags = net_internal::URING_SETUP_SINGLE_ISSUER
+        | net_internal::URING_SETUP_COOP_TASKRUN
+        | net_internal::URING_SETUP_DEFER_TASKRUN
+        | net_internal::URING_SETUP_SUBMIT_ALL;
+    var rfd = net_internal::native_uring_create(entries, fast_flags);
+    if rfd < 0 {
+        rfd = net_internal::native_uring_create(entries, 0);
+    }
     guard rfd >= 0 else { return false; }
     up.ring_fd = rfd;
     return true;
@@ -570,6 +597,7 @@ fn uring_poll_close(up: UringPoller&) {
         net_internal::native_uring_close(up.ring_fd);
         up.ring_fd = -1;
     }
+    up.pending_sqes.clear();
     up.watches.clear();
 }
 
@@ -581,7 +609,7 @@ fn uring_poll_add(up: UringPoller&, fd: i64, events: u32, udata: u64) -> bool {
     guard fd < up.watches.len else { return false; }
     if up.watches[fd].active {
         let old_tag = goose_core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
-        net_internal::poller_submit_uring_poll_remove(up.ring_fd, old_tag);
+        uring_poller_queue_remove(up, old_tag);
     }
     let gen = next_uring_watch_gen(up.watches[fd].gen);
     up.watches[fd] = UringWatchSlot {
@@ -591,7 +619,7 @@ fn uring_poll_add(up: UringPoller&, fd: i64, events: u32, udata: u64) -> bool {
         gen:    gen,
         active: true,
     };
-    net_internal::uring_submit_fd_poll(up.ring_fd, fd as i32, events, gen);
+    net_internal::uring_submit_fd_poll(up, fd as i32, events, gen);
     return true;
 }
 
@@ -600,12 +628,12 @@ fn uring_poll_mod(up: UringPoller&, fd: i64, events: u32, udata: u64) -> bool {
         return uring_poll_add(up, fd, events, udata);
     }
     let old_tag = goose_core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
-    net_internal::poller_submit_uring_poll_remove(up.ring_fd, old_tag);
+    uring_poller_queue_remove(up, old_tag);
     let gen = next_uring_watch_gen(up.watches[fd].gen);
     up.watches[fd].events = events;
     up.watches[fd].udata = udata;
     up.watches[fd].gen = gen;
-    net_internal::uring_submit_fd_poll(up.ring_fd, up.watches[fd].fd, events, gen);
+    net_internal::uring_submit_fd_poll(up, up.watches[fd].fd, events, gen);
     return true;
 }
 
@@ -613,11 +641,63 @@ fn uring_poll_del(up: UringPoller&, fd: i64) -> bool {
     guard up.ring_fd >= 0 && fd >= 0 && fd < up.watches.len else { return false; }
     if up.watches[fd].active {
         let old_tag = goose_core::shl_sat_u64(up.watches[fd].gen, URING_POLL_GEN_SHIFT) | (fd as u64);
-        net_internal::poller_submit_uring_poll_remove(up.ring_fd, old_tag);
+        uring_poller_queue_remove(up, old_tag);
         up.watches[fd].active = false;
         up.watches[fd].gen = next_uring_watch_gen(up.watches[fd].gen);
     }
     return true;
+}
+
+inline fn uring_poll_reap_once(
+    up:         UringPoller&,
+    cqes:       net_internal::UringCqe[:],
+    min_c:      u32,
+    timeout_ns: i64,
+    out_fds:    i64[:],
+    out_udata:  u64[:],
+    out_events: u32[:],
+) -> i64 {
+    uring_poller_stage_pending(up);
+    let n = net_internal::uring_wait_cqes(up.ring_fd, cqes, min_c, timeout_ns);
+    guard n > 0 else { return -1; }
+    var ready: i64 = 0;
+    let limit = min(n as i64, cqes.len);
+    for k in limit {
+        guard ready < cqes.len else { break; }
+        net_internal::uring_consume_poll_cqe(up, cqes[k], ready, out_fds, out_udata, out_events);
+    }
+    return ready;
+}
+
+inline fn uring_poll_wait_loop(
+    up:         UringPoller&,
+    cqes:       net_internal::UringCqe[:],
+    timeout_ms: i32,
+    out_fds:    i64[:],
+    out_udata:  u64[:],
+    out_events: u32[:],
+) -> i32 {
+    let min_c: u32 = if timeout_ms == 0 { 0 } else { 1 };
+    var rem_ns = net_internal::timeout_ms_to_ns(timeout_ms);
+    let deadline_ns = if timeout_ms > 0 { goose_core::add_sat_i64(clock_ns(), rem_ns) } else { 0 };
+
+    // Defense(cancel-cqe-short-return): If every reaped CQE was a stale or canceled
+    // POLL_REMOVE completion, keep waiting for the remaining timeout budget.
+    for _ in 8 {
+        let ready = uring_poll_reap_once(up, cqes, min_c, rem_ns, out_fds, out_udata, out_events);
+        if ready < 0 {
+            return 0;
+        }
+        if ready > 0 || timeout_ms == 0 {
+            return ready as i32;
+        }
+        if timeout_ms > 0 {
+            let now_ns = clock_ns();
+            guard now_ns >= 0 && now_ns < deadline_ns else { return 0; }
+            rem_ns = deadline_ns - now_ns;
+        }
+    }
+    return 0;
 }
 
 fn uring_poll_wait_events(
@@ -628,18 +708,7 @@ fn uring_poll_wait_events(
     timeout_ms: i32,
 ) -> i32 {
     guard up.ring_fd >= 0 && out_udata.len > 0 && out_events.len > 0 else { return 0; }
-    let max_out = min(min(out_udata.len, out_events.len), 64);
-    var cqes: net_internal::UringCqe[64] = [net_internal::UringCqe { .. }; 64];
-    let min_complete: u32 = if timeout_ms == 0 { 0 } else { 1 };
-    let timeout_ns = net_internal::timeout_ms_to_ns(timeout_ms);
-    let n = net_internal::uring_wait_cqes(up.ring_fd, cqes[..max_out], min_complete, timeout_ns);
-    guard n > 0 else { return 0; }
-
-    var ready: i64 = 0;
-    let limit = min(n as i64, max_out);
-    for k in limit {
-        guard ready < max_out else { break; }
-        net_internal::uring_consume_poll_cqe(up, cqes[k], ready, out_fds, out_udata, out_events);
-    }
-    return ready as i32;
+    let max_out = min(min(out_udata.len, out_events.len), URING_POLLER_MAX_BATCH);
+    var cqes: net_internal::UringCqe[512] = [net_internal::UringCqe { .. }; 512];
+    return uring_poll_wait_loop(up, cqes[..max_out], timeout_ms, out_fds, out_udata, out_events);
 }
