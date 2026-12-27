@@ -378,7 +378,7 @@ manually.
 
 ## cancel-cqe-short-return
 
-- [net/poller.goose:684](../../net/poller.goose#L684):
+- [net/poller.goose:689](../../net/poller.goose#L689):
   If every reaped CQE was a stale or canceled POLL_REMOVE completion, keep
   waiting for the remaining timeout budget.
 
@@ -2716,7 +2716,7 @@ manually.
 
 ## send-zc-wedge
 
-- [net/driver/uring.goose:559](../../net/driver/uring.goose#L559):
+- [net/driver/uring.goose:560](../../net/driver/uring.goose#L560):
   Only URING_CQE_F_MORE promises follow-up CQEs. Treating URING_CQE_F_NOTIF as
   intermediate leaks active_pending on every SEND_ZC request and wedges
   uring_submit_batch once room reaches 0.

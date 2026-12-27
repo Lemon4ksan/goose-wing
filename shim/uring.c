@@ -781,9 +781,9 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
             }
         } else {
             sq_lock_release(ctx);
-            if (got == 0 && cq_ring_needs_flush(ctx)) {
+            if (got < cqes.len && cq_ring_needs_flush(ctx)) {
                 (void)wing_uring_enter_ext(ctx->ring_fd, 0, 0, IORING_ENTER_GETEVENTS, NULL, (size_t)(_NSIG / 8));
-                got = drain_cqes_only(ctx, cqes.data, cqes.len, NULL);
+                got += drain_cqes_only(ctx, cqes.data + got, cqes.len - got, NULL);
             }
         }
         if (got > 0) {

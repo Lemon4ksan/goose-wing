@@ -122,12 +122,11 @@ fn test_alert_359_host_hangup_want_write_no_spin(t: lit::T&) {
         var drv = HostScanEventRecorder { .. };
         var arg_a = net_internal::UnusedHostArg {};
         var arg_b = net_internal::UnusedHostArg {};
-        var scratch: u8[>..] = [];
-        var count:   i32     = 0;
+        var count: i32 = 0;
         let gen = host.links[slot].gen;
 
         net_internal::handle_readiness_slot_event(
-            host, drv, arg_a, arg_b, scratch, slot, gen, core::POLL_HANGUP, count,
+            host, drv, arg_a, arg_b, slot, gen, core::POLL_HANGUP, count,
         );
 
         sub.assert_eq(drv.eof_count, 1, "emits Eof");
@@ -163,12 +162,11 @@ fn test_alert_359_host_hangup_want_write_no_spin(t: lit::T&) {
         var drv = HostScanEventRecorder { .. };
         var arg_a = net_internal::UnusedHostArg {};
         var arg_b = net_internal::UnusedHostArg {};
-        var scratch: u8[>..] = [];
-        var count:   i32     = 0;
+        var count: i32 = 0;
         let gen = host.links[slot].gen;
 
         net_internal::handle_readiness_slot_event(
-            host, drv, arg_a, arg_b, scratch, slot, gen, core::POLL_HANGUP, count,
+            host, drv, arg_a, arg_b, slot, gen, core::POLL_HANGUP, count,
         );
 
         sub.assert_eq(drv.closed_count, 1, "emits Closed instead of spinning");
@@ -200,12 +198,11 @@ fn test_alert_359_host_hangup_want_write_no_spin(t: lit::T&) {
         var drv = HostScanEventRecorder { .. };
         var arg_a = net_internal::UnusedHostArg {};
         var arg_b = net_internal::UnusedHostArg {};
-        var scratch: u8[>..] = [];
-        var count:   i32     = 0;
+        var count: i32 = 0;
         let gen = host.links[slot].gen;
 
         net_internal::handle_readiness_slot_event(
-            host, drv, arg_a, arg_b, scratch, slot, gen, core::POLL_HANGUP, count,
+            host, drv, arg_a, arg_b, slot, gen, core::POLL_HANGUP, count,
         );
 
         sub.assert_eq(drv.eof_count, 1, "emits Eof");
@@ -255,8 +252,7 @@ fn test_alert_360_closing_uring_accept_closes_fd(t: lit::T&) {
         var drv = HostScanEventRecorder { .. };
         var arg_a = net_internal::UnusedHostArg {};
         var arg_b = net_internal::UnusedHostArg {};
-        var scratch: u8[>..] = [];
-        var count:   i32     = 0;
+        var count: i32 = 0;
         let tag = net_internal::host_uring_tag(net_internal::HOST_URING_OP_ACCEPT, gen, slot);
 
         // Intermediate multishot CQE (F_MORE set) arriving after listener close
@@ -265,7 +261,7 @@ fn test_alert_360_closing_uring_accept_closes_fd(t: lit::T&) {
             res:       accepted1 as i32,
             flags:     net_internal::URING_CQE_F_MORE,
         };
-        net_internal::dispatch_uring_cqe(host, drv, arg_a, arg_b, scratch, cqe_more, count);
+        net_internal::dispatch_uring_cqe(host, drv, arg_a, arg_b, cqe_more, count);
         sub.assert_eq(net::tcp_getsockname_port(accepted1), 0 as u16, "accepted1 FD closed on F_MORE CQE");
         sub.assert_false(net::tcp_set_nodelay(accepted1, true), "accepted1 handle invalid after close");
         sub.assert_true(host.links[slot].accept_armed, "accept_armed stays true while F_MORE set");
@@ -276,7 +272,7 @@ fn test_alert_360_closing_uring_accept_closes_fd(t: lit::T&) {
             res:       accepted2 as i32,
             flags:     0,
         };
-        net_internal::dispatch_uring_cqe(host, drv, arg_a, arg_b, scratch, cqe_final, count);
+        net_internal::dispatch_uring_cqe(host, drv, arg_a, arg_b, cqe_final, count);
         sub.assert_eq(net::tcp_getsockname_port(accepted2), 0 as u16, "accepted2 FD closed on final CQE");
         sub.assert_false(net::tcp_set_nodelay(accepted2, true), "accepted2 handle invalid after close");
         sub.assert_true(host.links[slot].state == net_internal::LinkSlotState.Free, "closing slot finalized");
