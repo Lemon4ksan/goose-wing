@@ -2806,6 +2806,7 @@ static int64_t st_write_app(wing_tls_ep_t *ep, wing_tls_ro plain, int32_t *out_s
         *out_st = WING_TLS_ST_OK;
         return (int64_t)processed;
     }
+    if (st == ST_ERR_CLOSED_GRACEFUL || st == ST_ERR_CLOSED_NO_NOTIFY) ep->closed = 1;
     *out_st = st_map_err(ep, st, 0);
     return 0;
 }
@@ -2818,7 +2819,7 @@ static int64_t st_read_app(wing_tls_ep_t *ep, wing_tls_rw dst, int32_t *out_st) 
         *out_st = WING_TLS_ST_OK;
         return (int64_t)processed;
     }
-    if (st == ST_ERR_CLOSED_GRACEFUL) ep->closed = 1;
+    if (st == ST_ERR_CLOSED_GRACEFUL || st == ST_ERR_CLOSED_NO_NOTIFY) ep->closed = 1;
     *out_st = st_map_err(ep, st, 0);
     return 0;
 }
@@ -3297,22 +3298,20 @@ int64_t wing_tls_backend_pending_wire(int64_t handle) {
     if (ep == NULL) return 0;
     int64_t res = 0;
     ep_io_lock(ep);
-    if (!ep->closed) {
-        if (ep->kind == WING_TLS_KIND_OPENSSL) {
-            long pend = g_ossl.BIO_ctrl(ep->ossl_wbio, OSSL_BIO_CTRL_PENDING, 0, NULL);
-            res = pend > 0 ? (int64_t)pend : 0;
-        }
+    if (ep->kind == WING_TLS_KIND_OPENSSL) {
+        long pend = g_ossl.BIO_ctrl(ep->ossl_wbio, OSSL_BIO_CTRL_PENDING, 0, NULL);
+        res = pend > 0 ? (int64_t)pend : 0;
+    }
 #ifdef _WIN32
-        else if (ep->kind == WING_TLS_KIND_SCHANNEL) {
-            res = (int64_t)ep->sch_out.len;
-        }
+    else if (ep->kind == WING_TLS_KIND_SCHANNEL) {
+        res = (int64_t)ep->sch_out.len;
+    }
 #endif
 #ifdef __APPLE__
-        else if (ep->kind == WING_TLS_KIND_SECURE_TRANSPORT) {
-            res = (int64_t)ep->st_out.len;
-        }
-#endif
+    else if (ep->kind == WING_TLS_KIND_SECURE_TRANSPORT) {
+        res = (int64_t)ep->st_out.len;
     }
+#endif
     ep_io_unlock(ep);
     release_ep(ep);
     return res;

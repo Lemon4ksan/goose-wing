@@ -1385,6 +1385,222 @@ fn test_v08_tls_rotation_pq_and_stream_eof(t: lit::T&) {
     };
 }
 
+// ---- Test 6: OpenSSL & PureGoose Peer Close-Notify State Parity ------------
+
+fn assert_ep_peer_close_parity(
+    sub:       lit::T&,
+    scfg:      const tls::TlsBackendConfig&,
+    ccfg:      const tls::TlsBackendConfig&,
+    want_kind: tls::TlsBackendKind,
+    label:     const u8[:],
+) {
+    var srv, st_s = tls::tls_endpoint_open(scfg);
+    var cli, st_c = tls::tls_endpoint_open(ccfg);
+    sub.assert_true(st_s == tls::TlsBackendStatus.Ok && st_c == tls::TlsBackendStatus.Ok, label);
+    sub.assert_true(srv.active_kind == want_kind && cli.active_kind == want_kind, label);
+    defer tls::tls_endpoint_close(srv);
+    defer tls::tls_endpoint_close(cli);
+
+    sub.assert_true(drive_pair_handshake_checked(cli, srv), label);
+    pump_pair_wire_nonfatal(srv, cli);
+    pump_pair_wire_nonfatal(cli, srv);
+    sub.assert_true(tls::tls_endpoint_is_established(srv) && !srv.peer_closed && !srv.closed, label);
+
+    let wn, wst = tls::tls_endpoint_write_app(srv, "pending-reply");
+    sub.assert_true(wn == 13 && wst == tls::TlsBackendStatus.Ok, label);
+    let pend_before = tls::tls_endpoint_pending_wire(srv);
+    sub.assert_true(pend_before > 0, label);
+
+    sub.assert_true(tls::tls_endpoint_shutdown(cli) == tls::TlsBackendStatus.Ok, label);
+    pump_pair_wire_nonfatal(cli, srv);
+
+    var rx: u8[64] = [0; 64];
+    let rn, rst = tls::tls_endpoint_read_app(srv, rx[..]);
+    sub.assert_true(rn == 0 && rst == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(srv.peer_closed && !srv.closed && !tls::tls_endpoint_is_established(srv), label);
+
+    // Queued outbound ciphertext must remain visible and drainable after peer close_notify.
+    sub.assert_eq(tls::tls_endpoint_pending_wire(srv), pend_before, label);
+    var drain: u8[256] = [0; 256];
+    let dn, dst = tls::tls_endpoint_drain_wire(srv, drain[..]);
+    sub.assert_true(dst == tls::TlsBackendStatus.Ok && dn == pend_before, label);
+    sub.assert_eq(tls::tls_endpoint_pending_wire(srv), 0, label);
+
+    let wn2, wst2 = tls::tls_endpoint_write_app(srv, "after");
+    let rn2, rst2 = tls::tls_endpoint_read_app(srv, rx[..]);
+    let fn2, fst2 = tls::tls_endpoint_feed_wire(srv, "x");
+    sub.assert_true(wn2 == 0 && wst2 == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(rn2 == 0 && rst2 == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(fn2 == 0 && fst2 == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(tls::tls_endpoint_shutdown(srv) == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(tls::tls_endpoint_key_update(srv, false) == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(tls::tls_endpoint_step_handshake(srv) == tls::TlsBackendStatus.Closed, label);
+
+    tls::tls_endpoint_close(srv);
+    sub.assert_true(srv.closed && !srv.peer_closed && !srv.established, label);
+}
+
+fn assert_stream_peer_close_parity(
+    sub:   lit::T&,
+    scfg:  const tls::TlsBackendConfig&,
+    ccfg:  const tls::TlsBackendConfig&,
+    label: const u8[:],
+) {
+    let p_slot, p_ok = net::alloc_virtual_pipe_slot();
+    sub.require_true(p_ok, label);
+    let c_fd = net::virtual_pipe_to_fd(p_slot, false);
+    let s_fd = net::virtual_pipe_to_fd(p_slot, true);
+    var c_st, c_open = tls::tls_stream_open(c_fd, ccfg);
+    var s_st, s_open = tls::tls_stream_open(s_fd, scfg);
+    sub.require_true(c_open == tls::TlsBackendStatus.Ok && s_open == tls::TlsBackendStatus.Ok, label);
+    defer {
+        tls::tls_stream_close(c_st);
+        tls::tls_stream_close(s_st);
+        net::virtual_fd_close(c_fd);
+        net::virtual_fd_close(s_fd);
+    };
+    for _ in 16 {
+        let _ = tls::tls_stream_step_handshake(c_st);
+        let _ = tls::tls_stream_step_handshake(s_st);
+        if tls::tls_endpoint_is_established(c_st.ep) && tls::tls_endpoint_is_established(s_st.ep) {
+            break;
+        }
+    }
+    sub.require_true(tls::tls_endpoint_is_established(c_st.ep) && tls::tls_endpoint_is_established(s_st.ep), label);
+    let wn, wst = tls::tls_stream_write(s_st, "hi");
+    sub.assert_true(wn == 2 && wst == tls::TlsBackendStatus.Ok, label);
+    sub.assert_true(tls::tls_stream_shutdown(s_st) == tls::TlsBackendStatus.Ok, label);
+
+    var rbuf: u8[64] = [0; 64];
+    var got:  i64    = 0;
+    var last_st = tls::TlsBackendStatus.Ok;
+    for _ in 16 {
+        let rn, rst = tls::tls_stream_read(c_st, rbuf[..]);
+        if rn > 0 {
+            got += rn;
+            continue;
+        }
+        last_st = rst;
+        break;
+    }
+    sub.assert_eq(got, 2, label);
+    sub.assert_true(last_st == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(c_st.ep.peer_closed && !c_st.ep.closed && !tls::tls_endpoint_is_established(c_st.ep), label);
+
+    let wn_post, wst_post = tls::tls_stream_write(c_st, "late");
+    let rn_post, rst_post = tls::tls_stream_read(c_st, rbuf[..]);
+    sub.assert_true(wn_post == 0 && wst_post == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(rn_post == 0 && rst_post == tls::TlsBackendStatus.Closed, label);
+    sub.assert_true(tls::tls_stream_shutdown(c_st) == tls::TlsBackendStatus.Ok, label);
+}
+
+fn assert_transport_peer_close_parity(
+    sub:   lit::T&,
+    scfg:  const tls::TlsBackendConfig&,
+    ccfg:  const tls::TlsBackendConfig&,
+    label: const u8[:],
+) {
+    var srv, st_s = tls::tls_endpoint_open(scfg);
+    var cli, st_c = tls::tls_endpoint_open(ccfg);
+    sub.require_true(st_s == tls::TlsBackendStatus.Ok && st_c == tls::TlsBackendStatus.Ok, label);
+    sub.require_true(drive_pair_handshake_checked(cli, srv), label);
+
+    let p_slot, p_ok = net::alloc_virtual_pipe_slot();
+    sub.require_true(p_ok, label);
+    let fd_cli = net::virtual_pipe_to_fd(p_slot, false);
+    let fd_srv = net::virtual_pipe_to_fd(p_slot, true);
+    let cli_slot = tls_internal::alloc_backend_transport_slot(cli);
+    let srv_slot = tls_internal::alloc_backend_transport_slot(srv);
+    sub.require_true(cli_slot >= 0 && srv_slot >= 0, label);
+    defer tls::endpoint_transport_close(fd_cli, cli_slot);
+    defer tls::endpoint_transport_close(fd_srv, srv_slot);
+
+    sub.assert_eq(tls::endpoint_transport_send(fd_cli, cli_slot, "ok"), 2, label);
+    var rx: u8[64] = [0; 64];
+    sub.assert_eq(tls::endpoint_transport_recv_slice(fd_srv, srv_slot, rx[..], 0), 2, label);
+
+    var cli_ep, cli_gen, ok_cli = tls_internal::get_backend_transport_ep(cli_slot);
+    sub.require_true(ok_cli, label);
+    sub.assert_true(tls::tls_endpoint_shutdown(cli_ep) == tls::TlsBackendStatus.Ok, label);
+    sub.assert_true(tls_internal::endpoint_drain_to_fd(cli_ep, fd_cli), label);
+    tls_internal::set_backend_transport_ep(cli_slot, cli_gen, cli_ep);
+
+    sub.assert_eq(tls::endpoint_transport_recv_slice(fd_srv, srv_slot, rx[..], 0), 0, label);
+    sub.assert_eq(tls::endpoint_transport_recv_slice(fd_srv, srv_slot, rx[..], 0), 0, label);
+    sub.assert_eq(tls::endpoint_transport_send(fd_srv, srv_slot, "late"), -1, label);
+}
+
+fn test_v08_tls_peer_close_parity(t: lit::T&) {
+    t.run("PureGoose peer close_notify parity across TlsEndpoint, TlsStream, and Transport") { sub =>
+        let seed: u8[32] = [0xC3; 32];
+        var cert_der: u8[..2048] = [];
+        assert(tls::build_test_ed25519_cert_der(seed, "close.example", "close.example", "127.0.0.1", cert_der));
+        let trust, ok_t = tls::trust_store_alloc();
+        assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+        defer tls::trust_store_release(trust);
+
+        var ccfg = tls::TlsBackendConfig {
+            kind:        tls::TlsBackendKind.PureGoose,
+            is_server:   false,
+            trust_store: trust,
+            ..
+        };
+        assert(ccfg.server_name.try_set("close.example"));
+        var scfg = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.PureGoose,
+            is_server: true,
+            priv_seed: seed,
+            ..
+        };
+        assert(scfg.cert_der.try_set(cert_der[..]));
+
+        assert_ep_peer_close_parity(sub, scfg, ccfg, tls::TlsBackendKind.PureGoose, "PureGoose ep close parity");
+        assert_stream_peer_close_parity(sub, scfg, ccfg, "PureGoose TlsStream close parity");
+        assert_transport_peer_close_parity(sub, scfg, ccfg, "PureGoose Transport close parity");
+    };
+
+    t.run("SystemOpenSsl peer close_notify parity across TlsEndpoint, TlsStream, and Transport") { sub =>
+        if !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl) {
+            print("SKIP: SystemOpenSsl unavailable for peer close_notify parity check\n");
+            return;
+        }
+        let seed: u8[32] = [0xC4; 32];
+        var cert_der: u8[..2048] = [];
+        var cert_pem: u8[>..]    = [];
+        var key_pem:  u8[>..]    = [];
+        make_test_ed25519_pem_pair(seed, "close-ossl.example", cert_der, cert_pem, key_pem);
+
+        var cert_path: u8[..256] = [];
+        var key_path:  u8[..256] = [];
+        make_flight_temp_path("wing_v08_close_parity_cert.pem", cert_path);
+        make_flight_temp_path("wing_v08_close_parity_key.pem", key_path);
+        sub.require_true(write_file(cert_path[..], cert_pem[..]) && write_file(key_path[..], key_pem[..]));
+        defer {
+            let _ = delete_file(cert_path[..]);
+            let _ = delete_file(key_path[..]);
+        };
+
+        var scfg = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.SystemOpenSsl,
+            is_server: true,
+            ..
+        };
+        sub.require_true(scfg.cert_pem_file.try_set(cert_path[..]) && scfg.key_pem_file.try_set(key_path[..]));
+
+        var ccfg = tls::TlsBackendConfig {
+            kind:             tls::TlsBackendKind.SystemOpenSsl,
+            is_server:        false,
+            use_system_roots: false,
+            ..
+        };
+        sub.require_true(ccfg.server_name.try_set("close-ossl.example") && ccfg.ca_file.try_set(cert_path[..]));
+
+        assert_ep_peer_close_parity(sub, scfg, ccfg, tls::TlsBackendKind.SystemOpenSsl, "OpenSSL ep close parity");
+        assert_stream_peer_close_parity(sub, scfg, ccfg, "OpenSSL TlsStream close parity");
+        assert_transport_peer_close_parity(sub, scfg, ccfg, "OpenSSL Transport close parity");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit tls/shim Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. ClientHello, ECH, 0-RTT & Policy Hash", test_tls_ch_ech_and_early_data);
@@ -1392,5 +1608,6 @@ fn run() -> i32 {
     lit::run_case(runner, "3. PureGoose >4 KiB CH & Post-HS Fatal Alerts", test_pure_tls_large_ch_and_app_alerts);
     lit::run_case(runner, "4. OpenSSL & PureGoose allowed_groups Parity", test_ossl_and_pure_allowed_groups_parity);
     lit::run_case(runner, "5. v0.8 TLS Rotation, PQ Client & TlsStream EOF", test_v08_tls_rotation_pq_and_stream_eof);
+    lit::run_case(runner, "6. OpenSSL & PureGoose Peer Close Parity", test_v08_tls_peer_close_parity);
     return if lit::finish(runner) { 0 } else { 1 };
 }

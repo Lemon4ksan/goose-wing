@@ -628,6 +628,37 @@ inline fn reactor_seal_and_send_tls_chunk(
     return reactor_send_slot_raw_wire(accel, tx_items, tx_free, table, slot, conn, tls_seal_buf[..]);
 }
 
+fn reactor_send_tls_ep_wire(
+    accel:    net::ReactorAccelRuntime&,
+    tx_items: u8[>..]&,
+    tx_free:  PooledBufSpan[>..<]&,
+    table:    server::SoAConnTable&,
+    slot:     i64,
+    conn:     i64,
+    ep:       tls::TlsEndpoint&,
+    wire:     const u8[:],
+) -> bool {
+    let wire_len = wire.len;
+    var rem_off:       i64 = 0;
+    var zero_progress: i32 = 0;
+    while rem_off >= 0 && rem_off < wire_len {
+        guard rem_off <= wire.len else { break; }
+        let written, wst = tls::tls_endpoint_write_app(ep, wire[rem_off..]);
+        guard wst == tls::TlsBackendStatus.Ok || wst == tls::TlsBackendStatus.WantWrite else {
+            return false;
+        }
+        if written > 0 && rem_off + written <= wire.len {
+            rem_off += written;
+            zero_progress = 0;
+        } else {
+            guard wst == tls::TlsBackendStatus.WantWrite && zero_progress < 8 else { return false; }
+            zero_progress += 1;
+        }
+        if !reactor_drain_tls_ep_tx(accel, tx_items, tx_free, table, slot, conn, ep) { return false; }
+    }
+    return reactor_drain_tls_ep_tx(accel, tx_items, tx_free, table, slot, conn, ep);
+}
+
 fn reactor_send_tls_wire(
     accel:        net::ReactorAccelRuntime&,
     tx_items:     u8[>..]&,
@@ -644,23 +675,9 @@ fn reactor_send_tls_wire(
         guard ep_i >= 0 && ep_i < tls_ep_slots.len && tls_ep_slots[ep_i].in_use else {
             return false;
         }
-        let ep .= tls_ep_slots[ep_i].ep;
-        let wire_len = wire.len;
-        var rem_off: i64 = 0;
-        while rem_off >= 0 && rem_off < wire_len {
-            guard rem_off <= wire.len else { break; }
-            let written, wst = tls::tls_endpoint_write_app(ep, wire[rem_off..]);
-            guard wst == tls::TlsBackendStatus.Ok || wst == tls::TlsBackendStatus.WantWrite else {
-                return false;
-            }
-            if written > 0 && rem_off + written <= wire.len {
-                rem_off += written;
-            } else if wst == tls::TlsBackendStatus.Ok {
-                return false;
-            }
-            if !reactor_drain_tls_ep_tx(accel, tx_items, tx_free, table, slot, conn, ep) { return false; }
-        }
-        return reactor_drain_tls_ep_tx(accel, tx_items, tx_free, table, slot, conn, ep);
+        return reactor_send_tls_ep_wire(
+            accel, tx_items, tx_free, table, slot, conn, tls_ep_slots[ep_i].ep, wire,
+        );
     }
     guard slot >= 0 && slot < table.meta.len else { return false; }
     let tls_slot = table.meta[slot].tls_slot;

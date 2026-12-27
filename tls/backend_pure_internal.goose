@@ -273,6 +273,10 @@ inline fn is_live_pure_slot(ns: const core::NestSlot<PureTlsSlot>&, gen: u32) ->
     return ns.molt.phase == core::MoltPhase.Live && ns.molt.generation == gen && gen != 0;
 }
 
+inline fn is_open_pure_slot(ns: const core::NestSlot<PureTlsSlot>&, gen: u32) -> bool {
+    return is_live_pure_slot(ns, gen) && (!ns.value.peer_closed || ns.value.stage == PureHsStage.Failed);
+}
+
 fn hash_pem_pair(data: const u8[:]) -> u64, u64 {
     return core::wyhash64(data, 0), core::wyhash64(data, 0x9e3779b97f4a7c15);
 }
@@ -1808,7 +1812,7 @@ fn pure_endpoint_feed_wire(ep: tls::TlsEndpoint&, ciphertext: const u8[:]) -> i6
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 && idx < g_pure_tls_slots.len && is_live_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
+    guard idx >= 0 && idx < g_pure_tls_slots.len && is_open_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
         return 0, tls::TlsBackendStatus.Closed;
     }
     let slot .= g_pure_tls_slots[idx].value;
@@ -2636,7 +2640,7 @@ fn pure_endpoint_key_update(ep: tls::TlsEndpoint&, request_peer_update: bool) ->
     native_tls_state_lock(TLS_LOCK_CIPHER_SLOTS);
     defer native_tls_state_unlock(TLS_LOCK_CIPHER_SLOTS);
     let idx = ep.pure_slot as i64;
-    guard idx >= 0 && idx < g_pure_tls_slots.len && is_live_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
+    guard idx >= 0 && idx < g_pure_tls_slots.len && is_open_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
         return tls::TlsBackendStatus.Closed;
     }
     let slot .= g_pure_tls_slots[idx].value;

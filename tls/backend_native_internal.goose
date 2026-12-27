@@ -288,6 +288,22 @@ inline fn native_i32_to_status(code: i32) -> tls::TlsBackendStatus {
     };
 }
 
+inline fn sync_endpoint_peer_close(ep: tls::TlsEndpoint&, st: tls::TlsBackendStatus) -> tls::TlsBackendStatus {
+    if st == tls::TlsBackendStatus.Closed || st == tls::TlsBackendStatus.UnexpectedEof {
+        ep.peer_closed = true;
+    }
+    return st;
+}
+
+inline fn sync_endpoint_hs_status(ep: tls::TlsEndpoint&, st: tls::TlsBackendStatus) -> tls::TlsBackendStatus {
+    if st == tls::TlsBackendStatus.Ok {
+        ep.established = true;
+    } else if st == tls::TlsBackendStatus.Closed || st == tls::TlsBackendStatus.UnexpectedEof {
+        ep.peer_closed = true;
+    }
+    return st;
+}
+
 fn server_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: bool) -> bool {
     if cfg.defer_sni_credentials || cfg.stapled_sct_list.len > 0 { return true; }
     if cfg.cert_der.len > 0 && cfg.cert_pem_file.len == 0 { return true; }

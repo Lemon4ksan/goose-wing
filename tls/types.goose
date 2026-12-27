@@ -783,6 +783,7 @@ struct TlsEndpoint {
     is_server:   bool           = false,
     established: bool           = false,
     closed:      bool           = false,
+    peer_closed: bool           = false,
     pure_slot:   i32            = -1,
     pure_gen:    u32            = 0,
     native_id:   i64            = -1,

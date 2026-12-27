@@ -1294,9 +1294,9 @@ inline fn step_async_probe_send_plain(slot: proxy::TargetProbeSlot&) -> i32 {
 
 inline fn step_async_probe_send_tls(slot: proxy::TargetProbeSlot&) -> i32 {
     let tx_len = slot.tx_buf.len;
-    while slot.tx_sent >= 0 && slot.tx_sent < tx_len {
+    for _ in 64 {
         let tx_off = slot.tx_sent;
-        guard tx_off >= 0 && tx_off < slot.tx_buf.len else { break; }
+        guard tx_off >= 0 && tx_off < tx_len && tx_off < slot.tx_buf.len else { break; }
         let nw, st = tls::tls_endpoint_write_app(slot.tls_ep, slot.tx_buf[tx_off..]);
         let fl = flush_async_probe_tls_tx(slot);
         guard fl >= 0 else { return -1; }
@@ -1308,6 +1308,7 @@ inline fn step_async_probe_send_tls(slot: proxy::TargetProbeSlot&) -> i32 {
         guard st == tls::TlsBackendStatus.WantWrite else { return -1; }
         if fl == 0 { return 0; }
     }
+    guard slot.tx_sent >= tx_len else { return -1; }
     return flush_async_probe_tls_tx(slot);
 }
 
