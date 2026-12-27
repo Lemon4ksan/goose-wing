@@ -283,6 +283,7 @@ inline fn native_i32_to_status(code: i32) -> tls::TlsBackendStatus {
         4 => tls::TlsBackendStatus.Unavailable,
         5 => tls::TlsBackendStatus.HandshakeError,
         6 => tls::TlsBackendStatus.VerifyError,
+        8 => tls::TlsBackendStatus.UnexpectedEof,
         _ => tls::TlsBackendStatus.Error,
     };
 }
@@ -302,7 +303,8 @@ fn server_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
 }
 
 fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: bool) -> bool {
-    if cfg.enable_pq_hybrid ||
+    let has_openssl = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
+    if (cfg.enable_pq_hybrid && !tls::tls_openssl_supports_mlkem()) ||
         cfg.require_ocsp_stapling ||
         cfg.ct_policy != tls::CtPolicy.Disabled ||
         cfg.cert_der.len > 0 ||
@@ -311,27 +313,24 @@ fn client_cfg_requires_pure_backend(cfg: const tls::TlsBackendConfig&, is_auto: 
         cfg.ech_grease ||
         cfg.enable_early_data ||
         cfg.enable_cert_compression ||
-        cfg.require_alpn_match {
+        cfg.require_alpn_match ||
+        (cfg.allowed_groups.len > 0 && !has_openssl) {
         return true;
     }
-    let has_openssl = tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
-    if cfg.allowed_groups.len > 0 && !has_openssl { return true; }
     guard !cfg.insecure_skip_verify else { return false; }
-    if tls::trust_store_len(cfg.trust_store) > 0 && cfg.ca_file.len == 0 { return true; }
-    return is_auto && cfg.ca_file.len > 0 && !has_openssl;
+    return (tls::trust_store_len(cfg.trust_store) > 0 && cfg.ca_file.len == 0) ||
+        (is_auto && cfg.ca_file.len > 0 && !has_openssl);
 }
 
 fn native_backend_rejects_cfg(cfg: const tls::TlsBackendConfig&, is_server: bool) -> bool {
-    if cfg.allowed_groups.len > 0 &&
-        (cfg.kind == tls::TlsBackendKind.SystemSchannel ||
-            cfg.kind == tls::TlsBackendKind.SystemSecureTransport) {
-            return true;
-        }
-    return if is_server {
-        server_cfg_requires_pure_backend(cfg, false)
-    } else {
-        client_cfg_requires_pure_backend(cfg, false)
+    let non_ossl = match cfg.kind {
+        SystemSchannel => true,
+        SystemSecureTransport => true,
+        _ => false,
     };
+    if non_ossl && (cfg.allowed_groups.len > 0 || cfg.enable_pq_hybrid) { return true; }
+    if is_server { return server_cfg_requires_pure_backend(cfg, false); }
+    return client_cfg_requires_pure_backend(cfg, false);
 }
 
 fn should_route_to_pure_backend(cfg: const tls::TlsBackendConfig&, is_server: bool) -> bool {

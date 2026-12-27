@@ -384,7 +384,7 @@ manually.
 
 ## chacha-poly-boundary
 
-- [core/crypto/chacha.goose:62](../../core/crypto/chacha.goose#L62) (`poly1305_mac`):
+- [core/crypto/chacha.goose:78](../../core/crypto/chacha.goose#L78) (`poly1305_mac`):
   Enforces 2^128 Poly1305 padding and AAD length binding across 16-byte
   boundaries (RFC 8439 Sections 2.5 and 2.8).
 
@@ -2993,6 +2993,12 @@ manually.
 
 - [client/session/dns_dial_internal.goose:1549](../../client/session/dns_dial_internal.goose#L1549):
   Key TLS 1.3 PSK tickets on port and full PoolKey partition/auth binding.
+
+## tls-truncation
+
+- [tls/stream.goose:217](../../tls/stream.goose#L217):
+  Surface raw TCP FIN without close_notify as UnexpectedEof, never Closed or
+  Error.
 
 ## tls13-ee-rpk-solicited
 

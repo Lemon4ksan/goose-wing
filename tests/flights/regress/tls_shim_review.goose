@@ -9,11 +9,13 @@ namespace flight_tls_shim_review;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
 namespace core = wing_core;
+namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 namespace tls_internal = wing_tls_internal;
@@ -1172,11 +1174,223 @@ fn test_ossl_and_pure_allowed_groups_parity(t: lit::T&) {
     };
 }
 
+// ---- Test 5: v0.8 TLS Cert Rotation, PQ Client Routing & TlsStream EOF -----
+
+fn run_vpipe_tls_stream_eof(
+    scfg:       const tls::TlsBackendConfig&,
+    ccfg:       const tls::TlsBackendConfig&,
+    send_close: bool,
+) -> i64, tls::TlsBackendStatus {
+    let p_slot, p_ok = net::alloc_virtual_pipe_slot();
+    assert(p_ok);
+    let c_fd = net::virtual_pipe_to_fd(p_slot, false);
+    let s_fd = net::virtual_pipe_to_fd(p_slot, true);
+    var c_st, c_open = tls::tls_stream_open(c_fd, ccfg);
+    var s_st, s_open = tls::tls_stream_open(s_fd, scfg);
+    assert(c_open == tls::TlsBackendStatus.Ok && s_open == tls::TlsBackendStatus.Ok);
+    defer {
+        tls::tls_stream_close(c_st);
+        tls::tls_stream_close(s_st);
+        net::virtual_fd_close(c_fd);
+        net::virtual_fd_close(s_fd);
+    };
+    for _ in 16 {
+        let _ = tls::tls_stream_step_handshake(c_st);
+        let _ = tls::tls_stream_step_handshake(s_st);
+        if tls::tls_endpoint_is_established(c_st.ep) && tls::tls_endpoint_is_established(s_st.ep) {
+            break;
+        }
+    }
+    assert(tls::tls_endpoint_is_established(c_st.ep) && tls::tls_endpoint_is_established(s_st.ep));
+    let wn, wst = tls::tls_stream_write(s_st, "hi");
+    assert(wn == 2 && wst == tls::TlsBackendStatus.Ok);
+    if send_close {
+        assert(tls::tls_stream_shutdown(s_st) == tls::TlsBackendStatus.Ok);
+    }
+    net::virtual_fd_close(s_fd);
+
+    var rbuf: u8[64] = [0; 64];
+    var got:  i64    = 0;
+    var last_st = tls::TlsBackendStatus.Ok;
+    for _ in 16 {
+        let rn, rst = tls::tls_stream_read(c_st, rbuf[..]);
+        if rn > 0 {
+            got += rn;
+            continue;
+        }
+        last_st = rst;
+        break;
+    }
+    return got, last_st;
+}
+
+fn test_v08_tls_rotation_pq_and_stream_eof(t: lit::T&) {
+    t.run("v0.8 Item 9: client enable_pq_hybrid matches OpenSSL ML-KEM support") { sub =>
+        var sch_cfg = tls::TlsBackendConfig {
+            kind:                 tls::TlsBackendKind.SystemSchannel,
+            is_server:            false,
+            insecure_skip_verify: true,
+            use_system_roots:     false,
+            enable_pq_hybrid:     true,
+            ..
+        };
+        assert(sch_cfg.server_name.try_set("pq-cli.example"));
+        var sch_ep, sch_st = tls::tls_endpoint_open(sch_cfg);
+        sub.assert_true(sch_st == tls::TlsBackendStatus.Unavailable);
+        tls::tls_endpoint_close(sch_ep);
+
+        var st_cfg = sch_cfg;
+        st_cfg.kind = tls::TlsBackendKind.SystemSecureTransport;
+        var st_ep, st_st = tls::tls_endpoint_open(st_cfg);
+        sub.assert_true(st_st == tls::TlsBackendStatus.Unavailable);
+        tls::tls_endpoint_close(st_ep);
+
+        var ossl_cfg = sch_cfg;
+        ossl_cfg.kind = tls::TlsBackendKind.SystemOpenSsl;
+        var auto_cfg = sch_cfg;
+        auto_cfg.kind = tls::TlsBackendKind.Auto;
+
+        var ossl_ep, ossl_st = tls::tls_endpoint_open(ossl_cfg);
+        var auto_ep, auto_st = tls::tls_endpoint_open(auto_cfg);
+        defer tls::tls_endpoint_close(ossl_ep);
+        defer tls::tls_endpoint_close(auto_ep);
+
+        if tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl) && tls::tls_openssl_supports_mlkem() {
+            sub.assert_true(ossl_st == tls::TlsBackendStatus.Ok);
+            sub.assert_true(auto_st == tls::TlsBackendStatus.Ok);
+            sub.assert_true(auto_ep.active_kind == tls::TlsBackendKind.SystemOpenSsl);
+        } else {
+            sub.assert_true(ossl_st == tls::TlsBackendStatus.Unavailable);
+            sub.assert_true(auto_st == tls::TlsBackendStatus.Ok);
+            sub.assert_true(auto_ep.active_kind == tls::TlsBackendKind.PureGoose);
+        }
+    };
+
+    t.run("v0.8 Item 21: TlsStream distinguishes Closed vs UnexpectedEof and pools WantWrite") { sub =>
+        let seed: u8[32] = [0x91; 32];
+        var cert_der: u8[..2048] = [];
+        assert(tls::build_test_ed25519_cert_der(seed, "eof.example", "eof.example", "127.0.0.1", cert_der));
+        let trust, ok_t = tls::trust_store_alloc();
+        assert(ok_t && tls::trust_store_add_cert_der(trust, cert_der[..]));
+        defer tls::trust_store_release(trust);
+
+        var ccfg = tls::TlsBackendConfig {
+            kind:        tls::TlsBackendKind.PureGoose,
+            is_server:   false,
+            trust_store: trust,
+            ..
+        };
+        assert(ccfg.server_name.try_set("eof.example"));
+        var scfg = tls::TlsBackendConfig {
+            kind:      tls::TlsBackendKind.PureGoose,
+            is_server: true,
+            priv_seed: seed,
+            ..
+        };
+        assert(scfg.cert_der.try_set(cert_der[..]));
+
+        let got_clean, clean_st = run_vpipe_tls_stream_eof(scfg, ccfg, true);
+        let got_trunc, trunc_st = run_vpipe_tls_stream_eof(scfg, ccfg, false);
+        sub.assert_eq(got_clean, 2);
+        sub.assert_true(clean_st == tls::TlsBackendStatus.Closed);
+        sub.assert_eq(got_trunc, 2);
+        sub.assert_true(trunc_st == tls::TlsBackendStatus.UnexpectedEof);
+    };
+
+    t.run("v0.8 Item 5: TlsClientCtx rotation clears extra chain and rejects bad pair atomically") { sub =>
+        if !tls::tls_backend_available(tls::TlsBackendKind.SystemOpenSsl) {
+            print("SKIP: SystemOpenSsl unavailable for TlsClientCtx rotation check\n");
+            return;
+        }
+        let s_srv: u8[32] = [0xA1; 32];
+        let s_int: u8[32] = [0xA2; 32];
+        let s_ca:  u8[32] = [0xA3; 32];
+        let s_cb:  u8[32] = [0xA4; 32];
+
+        var d_srv:    u8[..2048] = [];
+        var d_int:    u8[..2048] = [];
+        var d_ca:     u8[..2048] = [];
+        var d_cb:     u8[..2048] = [];
+        var srv_cert: u8[>..]    = [];
+        var srv_key:  u8[>..]    = [];
+        var int_cert: u8[>..]    = [];
+        var int_key:  u8[>..]    = [];
+        var ca_cert:  u8[>..]    = [];
+        var ca_key:   u8[>..]    = [];
+        var cb_cert:  u8[>..]    = [];
+        var cb_key:   u8[>..]    = [];
+        make_test_ed25519_pem_pair(s_srv, "rot.example", d_srv, srv_cert, srv_key);
+        make_test_ed25519_pem_pair(s_int, "inter.example", d_int, int_cert, int_key);
+        make_test_ed25519_pem_pair(s_ca, "cli-a.example", d_ca, ca_cert, ca_key);
+        make_test_ed25519_pem_pair(s_cb, "cli-b.example", d_cb, cb_cert, cb_key);
+
+        var cli_chain: u8[>..] = [];
+        cli_chain.append(ca_cert[..]);
+        cli_chain.append(int_cert[..]);
+
+        var ca_path: u8[..256] = [];
+        make_flight_temp_path("wing_v08_cli_rot_ca.pem", ca_path);
+        sub.assert_true(write_file(ca_path[..], ca_cert[..]));
+        defer { let _ = delete_file(ca_path[..]); };
+
+        var scfg = tls::TlsServerCtxConfig {
+            client_auth_mode: tls::TlsClientAuthMode.Required,
+            ..
+        };
+        sub.assert_true(scfg.ca_file.try_set(ca_path[..]));
+        var sctx, sst = tls::tls_server_ctx_create(scfg);
+        sub.assert_true(sst == tls::TlsBackendStatus.Ok);
+        defer tls::tls_server_ctx_close(sctx);
+        sub.assert_true(
+            tls::tls_server_ctx_set_default_cert_pem(sctx, srv_cert[..], srv_key[..]) ==
+                tls::TlsBackendStatus.Ok,
+        );
+
+        var ccfg = tls::TlsClientCtxConfig {
+            insecure_skip_verify: true,
+            use_system_roots:     false,
+            enable_session_cache: false,
+            ..
+        };
+        var cctx, cst = tls::tls_client_ctx_create(ccfg);
+        sub.assert_true(cst == tls::TlsBackendStatus.Ok);
+        defer tls::tls_client_ctx_close(cctx);
+
+        for _ in 5 {
+            sub.assert_true(
+                tls::tls_client_ctx_set_client_cert_pem(cctx, cli_chain[..], ca_key[..]) ==
+                    tls::TlsBackendStatus.Ok,
+            );
+        }
+        var ep_s, st_s = tls::tls_server_ctx_open_endpoint(sctx);
+        var ep_c, st_c = tls::tls_client_ctx_open_endpoint(cctx, "rot.example");
+        sub.assert_true(st_s == tls::TlsBackendStatus.Ok && st_c == tls::TlsBackendStatus.Ok);
+        sub.assert_true(drive_pair_handshake_checked(ep_c, ep_s), "handshake after 5 rotations");
+        var chain5 = tls::PeerCertChain { .. };
+        sub.assert_true(tls::tls_endpoint_peer_cert_chain_der(ep_s, chain5));
+        sub.assert_eq(chain5.extra_certs_der.len, 1);
+        tls::tls_endpoint_close(ep_c);
+        tls::tls_endpoint_close(ep_s);
+
+        // Mismatched (cliB cert, cliA key) must be rejected without corrupting cctx.
+        let bad_st = tls::tls_client_ctx_set_client_cert_pem(cctx, cb_cert[..], ca_key[..]);
+        sub.assert_true(bad_st != tls::TlsBackendStatus.Ok);
+
+        var ep_s2, st_s2 = tls::tls_server_ctx_open_endpoint(sctx);
+        var ep_c2, st_c2 = tls::tls_client_ctx_open_endpoint(cctx, "rot.example");
+        sub.assert_true(st_s2 == tls::TlsBackendStatus.Ok && st_c2 == tls::TlsBackendStatus.Ok);
+        sub.assert_true(drive_pair_handshake_checked(ep_c2, ep_s2), "handshake intact after rejected pair");
+        tls::tls_endpoint_close(ep_c2);
+        tls::tls_endpoint_close(ep_s2);
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit tls/shim Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. ClientHello, ECH, 0-RTT & Policy Hash", test_tls_ch_ech_and_early_data);
     lit::run_case(runner, "2. CRL IDP, SCT Quorum & QUIC Client Safety", test_pki_sct_and_quic);
     lit::run_case(runner, "3. PureGoose >4 KiB CH & Post-HS Fatal Alerts", test_pure_tls_large_ch_and_app_alerts);
     lit::run_case(runner, "4. OpenSSL & PureGoose allowed_groups Parity", test_ossl_and_pure_allowed_groups_parity);
+    lit::run_case(runner, "5. v0.8 TLS Rotation, PQ Client & TlsStream EOF", test_v08_tls_rotation_pq_and_stream_eof);
     return if lit::finish(runner) { 0 } else { 1 };
 }

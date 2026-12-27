@@ -724,6 +724,7 @@ enum TlsBackendStatus {
     WantWrite,
     NeedSniCredentials,
     Closed,
+    UnexpectedEof,
     Unavailable,
     HandshakeError,
     VerifyError,

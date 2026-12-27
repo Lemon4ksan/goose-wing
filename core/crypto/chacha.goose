@@ -23,6 +23,44 @@ fn chacha20_block(key: const u8[32]&, counter: u32, nonce12: const u8[12]&) -> u
     return bignum::chacha20_block(key[..], counter, nonce12[..]);
 }
 
+inline fn chacha_out_tail<A>(arr: A&, start_len: i64) -> u8[:] {
+    guard start_len >= 0 && start_len <= arr.len else { return arr[..0]; }
+    return arr[start_len..];
+}
+
+inline fn chacha_out_tail(cb: CorkBuffer&, start_len: i64) -> u8[:] {
+    let end_len = min(cb.len, cb.storage.len);
+    guard start_len >= 0 && start_len <= end_len else { return cb.storage[..0]; }
+    return cb.storage[start_len..end_len];
+}
+
+inline fn chacha_append_inplace<B, F>(src: const u8[:], out: B&) -> bool {
+    guard crypto_buf_has_room(out, src.len) else { return false; }
+    let start_len = out.len;
+    out.append(src);
+    let dst = chacha_out_tail(out, start_len);
+    guard dst.len == src.len && F(dst) else {
+        secure_zeroize_buf_tail(out, start_len);
+        out.resize(start_len);
+        return false;
+    }
+    return finish_crypto_out(out, start_len, src.len);
+}
+
+// RFC 8439 Section 2.4: The ChaCha20 Encryption Algorithm - in-place keystream XOR.
+// Leaves `in_out` unchanged and returns false if the 32-bit block counter would wrap.
+fn chacha20_xor_inplace(
+    key:     const u8[32]&,
+    counter: u32,
+    nonce12: const u8[12]&,
+    in_out:  u8[:],
+) -> bool {
+    guard bignum::chacha20_fits(counter, in_out.len) else { return false; }
+    defer secure_scrub_stack_bytes(1024);
+    return bignum::chacha20_try_xor(key[..], counter, nonce12[..], in_out);
+}
+
+// RFC 8439 Section 2.4: The ChaCha20 Encryption Algorithm - appends `input` XORed in-place in `out`.
 fn chacha20_xor<B>(
     key:     const u8[32]&,
     counter: u32,
@@ -30,33 +68,11 @@ fn chacha20_xor<B>(
     input:   const u8[:],
     out:     B&,
 ) -> bool {
-    guard crypto_buf_has_room(out, input.len) else {
-        return false;
-    }
+    guard bignum::chacha20_fits(counter, input.len) else { return false; }
     defer secure_scrub_stack_bytes(1024);
-    let start_len = out.len;
-    if input.len <= 2048 {
-        var tmp: u8[2048] = [0; 2048];
-        let s = tmp[..input.len];
-        defer secure_zeroize_slice(s);
-        s.copy_from(input);
-        guard bignum::chacha20_try_xor(key[..], counter, nonce12[..], s) else {
-            out.resize(start_len);
-            return false;
-        }
-        out.append(s);
-    } else {
-        var tmp: u8[>..] = [];
-        tmp.resize(input.len, 0);
-        defer secure_zeroize_slice(tmp[..]);
-        tmp[..].copy_from(input);
-        guard bignum::chacha20_try_xor(key[..], counter, nonce12[..], tmp[..]) else {
-            out.resize(start_len);
-            return false;
-        }
-        out.append(tmp[..]);
-    }
-    return finish_crypto_out(out, start_len, input.len);
+    return chacha_append_inplace(input, out) { dst =>
+        bignum::chacha20_try_xor(key[..], counter, nonce12[..], dst)
+    };
 }
 
 // Defense(chacha-poly-boundary): Enforces 2^128 Poly1305 padding and AAD length binding across
@@ -73,34 +89,15 @@ fn xchacha20_poly1305_seal<B>(
     aad:            const u8[:],
     out_ciphertext: B&,
 ) -> u8[16], bool {
-    var empty_tag: u8[16] = [0; 16];
-    guard bignum::chacha20_fits(1, plaintext.len) && crypto_buf_has_room(out_ciphertext, plaintext.len) else {
-        return empty_tag, false;
-    }
-    defer secure_scrub_stack_bytes(1024);
-    let start_len = out_ciphertext.len;
     var tag: u8[16] = [0; 16];
-    if plaintext.len <= 2048 {
-        var tmp: u8[2048] = [0; 2048];
-        let s = tmp[..plaintext.len];
-        defer secure_zeroize_slice(s);
-        s.copy_from(plaintext);
-        tag = bignum::xchacha20_poly1305_encrypt(key[..], nonce24[..], aad, s);
-        out_ciphertext.append(s);
-    } else {
-        var tmp: u8[>..] = [];
-        tmp.resize(plaintext.len, 0);
-        defer secure_zeroize_slice(tmp[..]);
-        tmp[..].copy_from(plaintext);
-        tag = bignum::xchacha20_poly1305_encrypt(key[..], nonce24[..], aad, tmp[..]);
-        out_ciphertext.append(tmp[..]);
-    }
-    guard finish_crypto_out(out_ciphertext, start_len, plaintext.len) else {
-        out_ciphertext.resize(start_len);
-        secure_zeroize_16(tag);
-        return empty_tag, false;
-    }
-    return tag, true;
+    guard bignum::chacha20_fits(1, plaintext.len) else { return tag, false; }
+    defer secure_scrub_stack_bytes(1024);
+    let ok = chacha_append_inplace(plaintext, out_ciphertext) { dst =>
+        tag = bignum::xchacha20_poly1305_encrypt(key[..], nonce24[..], aad, dst);
+        true
+    };
+    if !ok { secure_zeroize_16(tag); }
+    return tag, ok;
 }
 
 fn xchacha20_poly1305_open<B>(
@@ -111,32 +108,10 @@ fn xchacha20_poly1305_open<B>(
     tag:           const u8[16]&,
     out_plaintext: B&,
 ) -> bool {
-    guard crypto_buf_has_room(out_plaintext, ciphertext.len) else {
-        return false;
-    }
     defer secure_scrub_stack_bytes(1024);
-    let start_len = out_plaintext.len;
-    if ciphertext.len <= 2048 {
-        var tmp: u8[2048] = [0; 2048];
-        let s = tmp[..ciphertext.len];
-        defer secure_zeroize_slice(s);
-        s.copy_from(ciphertext);
-        guard bignum::xchacha20_poly1305_decrypt(key[..], nonce24[..], aad, s, tag[..]) else {
-            return false;
-        }
-        out_plaintext.append(s);
-    } else {
-        var tmp: u8[>..] = [];
-        tmp.resize(ciphertext.len, 0);
-        defer secure_zeroize_slice(tmp[..]);
-        tmp[..].copy_from(ciphertext);
-        guard bignum::xchacha20_poly1305_decrypt(key[..], nonce24[..], aad, tmp[..], tag[..]) else {
-            out_plaintext.resize(start_len);
-            return false;
-        }
-        out_plaintext.append(tmp[..]);
-    }
-    return finish_crypto_out(out_plaintext, start_len, ciphertext.len);
+    return chacha_append_inplace(ciphertext, out_plaintext) { dst =>
+        bignum::xchacha20_poly1305_decrypt(key[..], nonce24[..], aad, dst, tag[..])
+    };
 }
 
 fn chacha20_poly1305_seal_pure(
@@ -240,28 +215,8 @@ fn chacha20_poly1305_open<B>(
     tag:           const u8[16]&,
     out_plaintext: B&,
 ) -> bool {
-    guard crypto_buf_has_room(out_plaintext, ciphertext.len) else {
-        return false;
-    }
     defer secure_scrub_stack_bytes(1024);
-    let start_len = out_plaintext.len;
-    if ciphertext.len <= 2048 {
-        var tmp: u8[2048] = [0; 2048];
-        let s = tmp[..ciphertext.len];
-        defer secure_zeroize_slice(s);
-        let _, ok = chacha20_poly1305_open_pure(key, nonce12, ciphertext, aad, tag, s);
-        guard ok else { return false; }
-        out_plaintext.append(s);
-    } else {
-        var tmp: u8[>..] = [];
-        tmp.resize(ciphertext.len, 0);
-        defer secure_zeroize_slice(tmp[..]);
-        let _, ok = chacha20_poly1305_open_pure(key, nonce12, ciphertext, aad, tag, tmp[..]);
-        guard ok else {
-            out_plaintext.resize(start_len);
-            return false;
-        }
-        out_plaintext.append(tmp[..]);
-    }
-    return finish_crypto_out(out_plaintext, start_len, ciphertext.len);
+    return chacha_append_inplace(ciphertext, out_plaintext) { dst =>
+        bignum::chacha20_poly1305_decrypt(key[..], nonce12[..], aad, dst, tag[..])
+    };
 }

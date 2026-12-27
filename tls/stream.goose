@@ -19,6 +19,7 @@ namespace wing_tls;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import .internal;
 import .session_net;
 import .session_net_internal;
 import core;
@@ -28,16 +29,106 @@ import .backend;
 
 namespace core = wing_core;
 namespace net = wing_net;
+namespace tls_internal = wing_tls_internal;
 
+const MAX_TLS_STREAM_WIRE_BUFS: i32 = 16384;
+
+// Lazy O(1)-pooled wire staging buffer allocated only on WantWrite or partial feed_wire.
+struct TlsStreamWireBuf {
+    pos:  i64         = 0,
+    data: u8[..16640] = [],
+}
+
+var g_tls_stream_wire_pool: core::NestSlot<TlsStreamWireBuf>[>..] = [];
+var g_tls_stream_wire_fs:   core::NestFreeState                   = core::NestFreeState { .. };
+
+// Compact non-blocking TLS stream handle (~72 B inline; backpressure buffers are pooled lazily).
 struct TlsStream {
-    fd:            i64         = -1,
-    ep:            TlsEndpoint = TlsEndpoint { .. },
-    tx_wire:       u8[..16640] = [],
-    tx_wire_pos:   i64         = 0,
-    rx_wire:       u8[..16640] = [],
-    rx_wire_pos:   i64         = 0,
-    rx_eof:        bool        = false,
-    shutdown_sent: bool        = false,
+    fd:            i64              = -1,
+    ep:            TlsEndpoint      = TlsEndpoint { .. },
+    tx_buf:        core::NestHandle = core::NestHandle { .. },
+    rx_buf:        core::NestHandle = core::NestHandle { .. },
+    rx_eof:        bool             = false,
+    shutdown_sent: bool             = false,
+}
+
+fn release_stream_wire_locked(h: core::NestHandle&) {
+    let cur = h;
+    h = core::NestHandle { .. };
+    guard cur.slot_idx >= 0 else { return; }
+    let _ = core::nest_release_with(g_tls_stream_wire_pool[..], g_tls_stream_wire_fs, cur) { b =>
+        core::secure_zeroize_slice(b.data[..]);
+        b.data.clear();
+        b.pos = 0;
+    };
+}
+
+fn release_stream_wires(tx: core::NestHandle&, rx: core::NestHandle&) {
+    guard tx.slot_idx >= 0 || rx.slot_idx >= 0 else { return; }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    release_stream_wire_locked(tx);
+    release_stream_wire_locked(rx);
+}
+
+fn stage_stream_wire(h: core::NestHandle&, wire: const u8[:]) -> bool {
+    guard wire.len > 0 && wire.len <= 16640 else { return false; }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    release_stream_wire_locked(h);
+    var ok_copy = false;
+    let nh, ok = core::nest_arena_acquire_with(g_tls_stream_wire_pool, g_tls_stream_wire_fs, MAX_TLS_STREAM_WIRE_BUFS) {
+        b =>
+        b.pos = 0;
+        ok_copy = b.data.try_set(wire);
+    };
+    guard ok && ok_copy else {
+        var drop_h = nh;
+        release_stream_wire_locked(drop_h);
+        return false;
+    }
+    h = nh;
+    return true;
+}
+
+fn drain_stream_wire<F>(h: core::NestHandle&, scratch: u8[:]) -> i64 {
+    guard h.slot_idx >= 0 else { return 0; }
+    var rem: i64 = 0;
+    block {
+        tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        let idx = core::nest_lookup(g_tls_stream_wire_pool[..], h);
+        guard idx >= 0 && idx < g_tls_stream_wire_pool.len else {
+            h = core::NestHandle { .. };
+            break;
+        }
+        let b .= g_tls_stream_wire_pool[idx].value;
+        let pos = b.pos;
+        let data = b.data[..];
+        let ncopy = data.len - pos;
+        guard pos >= 0 && pos < data.len && ncopy > 0 && ncopy <= scratch.len else {
+            release_stream_wire_locked(h);
+            break;
+        }
+        scratch[..ncopy].copy_from(data[pos..data.len]);
+        rem = ncopy;
+    };
+    guard rem > 0 && rem <= scratch.len else { return 0; }
+    let wire = scratch[..rem];
+    defer core::secure_zeroize_slice(wire);
+    let n = F(wire);
+    guard n > 0 else { return 0; }
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    defer tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    let idx2 = core::nest_lookup(g_tls_stream_wire_pool[..], h);
+    guard idx2 >= 0 && idx2 < g_tls_stream_wire_pool.len else {
+        h = core::NestHandle { .. };
+        return n;
+    }
+    let b2 .= g_tls_stream_wire_pool[idx2].value;
+    let next_pos = goose_core::add_sat_i64(b2.pos, n);
+    if next_pos >= b2.data.len { release_stream_wire_locked(h); } else { b2.pos = next_pos; }
+    return n;
 }
 
 // Opens a non-blocking TLS stream bound to an already-created socket or virtual pipe `fd`.
@@ -49,32 +140,7 @@ fn tls_stream_open(fd: i64, cfg: const TlsBackendConfig&) -> TlsStream, TlsBacke
     return TlsStream { fd: fd, ep: ep, .. }, TlsBackendStatus.Ok;
 }
 
-// Flushes staged `tx_wire` remainder to `s.fd`.
-fn tls_stream_flush_staged_tx(s: TlsStream&) -> i64, TlsBackendStatus {
-    let pos = s.tx_wire_pos;
-    let total = s.tx_wire.len;
-    guard pos >= 0 && pos < total && total <= s.tx_wire.cap else {
-        s.tx_wire.clear();
-        s.tx_wire_pos = 0;
-        return 0, TlsBackendStatus.Ok;
-    }
-    let sent = net::fd_send(s.fd, s.tx_wire[pos..total]);
-    if sent == -2 {
-        return 0, TlsBackendStatus.WantWrite;
-    }
-    guard sent > 0 else { return 0, TlsBackendStatus.Error; }
-    let next_pos = goose_core::add_sat_i64(pos, sent);
-    if next_pos >= total {
-        s.tx_wire.clear();
-        s.tx_wire_pos = 0;
-    } else {
-        s.tx_wire_pos = next_pos;
-        return sent, TlsBackendStatus.WantWrite;
-    }
-    return sent, TlsBackendStatus.Ok;
-}
-
-// Drains one ciphertext chunk from `s.ep` and sends it on `s.fd`, staging any unsent tail in `s.tx_wire`.
+// Drains one ciphertext chunk from `s.ep` and sends it on `s.fd`, lazily staging any unsent tail.
 fn tls_stream_send_one_chunk(s: TlsStream&, chunk: u8[:]) -> i64, bool, TlsBackendStatus {
     guard tls_endpoint_pending_wire(s.ep) > 0 else { return 0, false, TlsBackendStatus.Ok; }
     let drained, dst = tls_endpoint_drain_wire(s.ep, chunk);
@@ -83,33 +149,48 @@ fn tls_stream_send_one_chunk(s: TlsStream&, chunk: u8[:]) -> i64, bool, TlsBacke
 
     let sent = net::fd_send(s.fd, chunk[..drained]);
     if sent == -2 {
-        let _ = s.tx_wire.try_set(chunk[..drained]);
-        s.tx_wire_pos = 0;
-        return 0, false, TlsBackendStatus.WantWrite;
+        let ok_s = stage_stream_wire(s.tx_buf, chunk[..drained]);
+        return 0, false, if ok_s { TlsBackendStatus.WantWrite } else { TlsBackendStatus.Error };
     }
     guard sent > 0 else { return 0, false, TlsBackendStatus.Error; }
     if sent < drained && sent <= chunk.len {
-        let _ = s.tx_wire.try_set(chunk[sent..drained]);
-        s.tx_wire_pos = 0;
-        return sent, false, TlsBackendStatus.WantWrite;
+        let ok_s = stage_stream_wire(s.tx_buf, chunk[sent..drained]);
+        return sent, false, if ok_s { TlsBackendStatus.WantWrite } else { TlsBackendStatus.Error };
     }
     return sent, true, TlsBackendStatus.Ok;
+}
+
+fn tls_stream_send_staged(s: TlsStream&, chunk: u8[:]) -> i64, TlsBackendStatus {
+    var st = TlsBackendStatus.Ok;
+    let n = drain_stream_wire(s.tx_buf, chunk) { wire =>
+        let sent = net::fd_send(s.fd, wire);
+        if sent <= 0 {
+            st = if sent == -2 { TlsBackendStatus.WantWrite } else { TlsBackendStatus.Error };
+            0
+        } else {
+            st = if sent < wire.len { TlsBackendStatus.WantWrite } else { TlsBackendStatus.Ok };
+            sent
+        }
+    };
+    return n, st;
 }
 
 // Drains pending outbound ciphertext from `s.ep` to `s.fd` without blocking.
 // Preserves strict FIFO order across partial socket writes and `WouldBlock` (`WantWrite`).
 fn tls_stream_flush_wire(s: TlsStream&) -> i64, TlsBackendStatus {
     guard s.fd > 0 && !s.ep.closed else { return 0, TlsBackendStatus.Closed; }
-    var total_sent: i64 = 0;
+    guard s.tx_buf.slot_idx >= 0 || tls_endpoint_pending_wire(s.ep) > 0 else {
+        return 0, TlsBackendStatus.Ok;
+    }
+    var chunk:      u8[16640] = [0; 16640];
+    var total_sent: i64       = 0;
 
-    if s.tx_wire_pos < s.tx_wire.len {
-        let n0, st0 = tls_stream_flush_staged_tx(s);
+    if s.tx_buf.slot_idx >= 0 {
+        let n0, st0 = tls_stream_send_staged(s, chunk[..]);
         total_sent = goose_core::add_sat_i64(total_sent, n0);
         guard st0 == TlsBackendStatus.Ok else { return total_sent, st0; }
     }
 
-    guard tls_endpoint_pending_wire(s.ep) > 0 else { return total_sent, TlsBackendStatus.Ok; }
-    var chunk: u8[16640] = [0; 16640];
     for _ in 16 {
         let sent, more, st = tls_stream_send_one_chunk(s, chunk[..]);
         total_sent += sent;
@@ -118,55 +199,37 @@ fn tls_stream_flush_wire(s: TlsStream&) -> i64, TlsBackendStatus {
     return total_sent, TlsBackendStatus.Ok;
 }
 
-// Feeds staged `rx_wire` remainder into `s.ep` before reading more bytes from `s.fd`.
-fn tls_stream_feed_staged_rx(s: TlsStream&) -> i64, TlsBackendStatus {
-    let pos = s.rx_wire_pos;
-    let total = s.rx_wire.len;
-    guard pos >= 0 && pos < total && total <= s.rx_wire.cap else {
-        s.rx_wire.clear();
-        s.rx_wire_pos = 0;
-        return 0, TlsBackendStatus.Ok;
-    }
-    let fed, fst = tls_endpoint_feed_wire(s.ep, s.rx_wire[pos..total]);
-    if fed > 0 {
-        let next_pos = goose_core::add_sat_i64(pos, fed);
-        if next_pos >= total {
-            s.rx_wire.clear();
-            s.rx_wire_pos = 0;
-        } else {
-            s.rx_wire_pos = next_pos;
-        }
-    }
-    return fed, fst;
-}
-
 // Non-blockingly reads ciphertext from `s.fd` and feeds it into `s.ep` without dropping bytes.
+// RFC 8446 Section 6.1: Closure Alerts - transport EOF without close_notify yields UnexpectedEof.
 fn tls_stream_pump_rx(s: TlsStream&) -> i64, TlsBackendStatus {
     guard s.fd > 0 && !s.ep.closed else { return 0, TlsBackendStatus.Closed; }
-    if s.rx_wire_pos < s.rx_wire.len {
-        let fed0, fst0 = tls_stream_feed_staged_rx(s);
-        if s.rx_wire_pos < s.rx_wire.len {
-            return fed0, fst0;
-        }
-        if fed0 > 0 {
-            return fed0, TlsBackendStatus.Ok;
-        }
-    }
-    guard !s.rx_eof else { return 0, TlsBackendStatus.Error; }
-
     var rx_buf: u8[16640] = [0; 16640];
+    if s.rx_buf.slot_idx >= 0 {
+        var fst0 = TlsBackendStatus.Ok;
+        let fed0 = drain_stream_wire(s.rx_buf, rx_buf[..]) { wire =>
+            let f, fs = tls_endpoint_feed_wire(s.ep, wire);
+            fst0 = fs;
+            f
+        };
+        if s.rx_buf.slot_idx >= 0 { return fed0, fst0; }
+        if fed0 > 0 { return fed0, TlsBackendStatus.Ok; }
+    }
+    // Defense(tls-truncation): Surface raw TCP FIN without close_notify as UnexpectedEof, never Closed or Error.
+    guard !s.rx_eof else { return 0, TlsBackendStatus.UnexpectedEof; }
+
     let recvd = net::fd_recv(s.fd, rx_buf[..], 0);
     if recvd == -2 { return 0, TlsBackendStatus.WantRead; }
     if recvd == 0 {
         s.rx_eof = true;
-        return 0, TlsBackendStatus.Error;
+        return 0, TlsBackendStatus.UnexpectedEof;
     }
     guard recvd > 0 && recvd <= rx_buf.len else { return 0, TlsBackendStatus.Error; }
 
     let fed, fst = tls_endpoint_feed_wire(s.ep, rx_buf[..recvd]);
     if fed < recvd && fed >= 0 && fed <= rx_buf.len {
-        let _ = s.rx_wire.try_set(rx_buf[fed..recvd]);
-        s.rx_wire_pos = 0;
+        guard stage_stream_wire(s.rx_buf, rx_buf[fed..recvd]) else {
+            return fed, TlsBackendStatus.Error;
+        }
     }
     return fed, fst;
 }
@@ -175,23 +238,21 @@ fn tls_stream_pump_rx(s: TlsStream&) -> i64, TlsBackendStatus {
 fn tls_stream_handshake_turn(s: TlsStream&) -> bool, TlsBackendStatus {
     let _, fst0 = tls_stream_flush_wire(s);
     guard fst0 == TlsBackendStatus.Ok else { return false, fst0; }
-    if tls_endpoint_is_established(s.ep) {
-        return false, TlsBackendStatus.Ok;
-    }
+    if tls_endpoint_is_established(s.ep) { return false, TlsBackendStatus.Ok; }
 
     let hst = tls_endpoint_step_handshake(s.ep);
     let _, fst1 = tls_stream_flush_wire(s);
     guard fst1 == TlsBackendStatus.Ok || fst1 == TlsBackendStatus.WantWrite else {
         return false, fst1;
     }
-    if hst == TlsBackendStatus.Ok {
-        return false, fst1;
-    }
+    if hst == TlsBackendStatus.Ok { return false, fst1; }
     guard hst == TlsBackendStatus.WantRead else { return false, hst; }
 
     let fed, pst = tls_stream_pump_rx(s);
     if fed > 0 { return true, TlsBackendStatus.Ok; }
-    if pst == TlsBackendStatus.Closed || (pst == TlsBackendStatus.Error && s.rx_eof) {
+    if pst == TlsBackendStatus.Closed ||
+        pst == TlsBackendStatus.UnexpectedEof ||
+        (pst == TlsBackendStatus.Error && s.rx_eof) {
         return false, TlsBackendStatus.HandshakeError;
     }
     return false, if fst1 == TlsBackendStatus.WantWrite { TlsBackendStatus.WantWrite } else { pst };
@@ -220,13 +281,13 @@ fn tls_stream_write(s: TlsStream&, plaintext: const u8[:]) -> i64, TlsBackendSta
 
     let written, wst = tls_endpoint_write_app(s.ep, plaintext);
     guard written > 0 else { return 0, wst; }
-
     let _, fst1 = tls_stream_flush_wire(s);
     return written, fst1;
 }
 
 // Non-blockingly reads decrypted application bytes into `dst`, pumping `s.fd` as needed.
-// Returns `WantRead` immediately when no complete TLS record is available.
+// Returns `WantRead` immediately when no complete TLS record is available, `Closed` on a
+// verified `close_notify` alert, and `UnexpectedEof` on transport EOF without `close_notify`.
 fn tls_stream_read(s: TlsStream&, dst: u8[:]) -> i64, TlsBackendStatus {
     guard s.fd > 0 && !s.ep.closed else { return 0, TlsBackendStatus.Closed; }
     guard tls_endpoint_is_established(s.ep) else { return 0, TlsBackendStatus.HandshakeError; }
@@ -234,9 +295,7 @@ fn tls_stream_read(s: TlsStream&, dst: u8[:]) -> i64, TlsBackendStatus {
 
     for _ in 4 {
         let n, rst = tls_endpoint_read_app(s.ep, dst);
-        if n > 0 || rst != TlsBackendStatus.WantRead {
-            return n, rst;
-        }
+        if n > 0 || rst != TlsBackendStatus.WantRead { return n, rst; }
         let fed, pst = tls_stream_pump_rx(s);
         if fed > 0 { continue; }
         if pst == TlsBackendStatus.Closed { return 0, TlsBackendStatus.Error; }
@@ -248,7 +307,7 @@ fn tls_stream_read(s: TlsStream&, dst: u8[:]) -> i64, TlsBackendStatus {
 // Computes exact reactor interest bitmask (`EPOLL_READ`, plus `EPOLL_WRITE` when outbound wire data is queued).
 fn tls_stream_poll_events(s: const TlsStream&) -> u32 {
     var mask: u32 = net::EPOLL_READ;
-    if s.tx_wire_pos < s.tx_wire.len || tls_endpoint_pending_wire(s.ep) > 0 {
+    if s.tx_buf.slot_idx >= 0 || tls_endpoint_pending_wire(s.ep) > 0 {
         mask |= net::EPOLL_WRITE;
     }
     return mask;
@@ -266,18 +325,15 @@ fn tls_stream_shutdown(s: TlsStream&) -> TlsBackendStatus {
     return fst;
 }
 
-// Idempotently sends best-effort CloseNotify, wipes buffers, and closes the underlying TLS endpoint.
+// Idempotently sends best-effort CloseNotify, wipes pooled buffers, and closes the underlying TLS endpoint.
 // Does not close `s.fd`; the caller owns the socket descriptor lifecycle.
 fn tls_stream_close(s: TlsStream&) {
     if !s.ep.closed && s.fd > 0 && tls_endpoint_is_established(s.ep) {
         let _ = tls_stream_shutdown(s);
     }
     tls_endpoint_close(s.ep);
-    core::secure_zeroize_slice(s.tx_wire[..]);
-    core::secure_zeroize_slice(s.rx_wire[..]);
-    s.tx_wire.clear();
-    s.rx_wire.clear();
-    s.tx_wire_pos = 0;
-    s.rx_wire_pos = 0;
+    release_stream_wires(s.tx_buf, s.rx_buf);
+    s.rx_eof = false;
+    s.shutdown_sent = false;
     s.fd = -1;
 }

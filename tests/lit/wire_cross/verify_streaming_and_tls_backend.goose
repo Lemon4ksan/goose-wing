@@ -794,8 +794,8 @@ fn test_pluggable_tls_backends() {
 
     // SystemOnly must never silently fall back to PureGoose when Pure-only features are requested.
     var sys_pq_cfg = tls::TlsBackendConfig {
-        kind:             tls::TlsBackendKind.SystemOnly,
-        enable_pq_hybrid: true,
+        kind:       tls::TlsBackendKind.SystemOnly,
+        ech_grease: true,
         ..
     };
     var sys_pq_ep, sys_pq_st = tls::tls_endpoint_open(sys_pq_cfg);
