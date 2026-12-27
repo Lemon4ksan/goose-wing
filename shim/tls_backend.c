@@ -62,6 +62,7 @@
 #define WING_TLS_ST_HS_ERR 5
 #define WING_TLS_ST_VERIFY_ERR 6
 #define WING_TLS_ST_ERR 7
+#define WING_TLS_ST_UNEXPECTED_EOF 8
 
 #define WING_TLS_EPS_CHUNKS 64
 #define WING_TLS_EPS_CHUNK_SIZE 1024
@@ -264,6 +265,7 @@ static void tls_buf_free(tls_buf_t *b) {
 #define OSSL_CTRL_SET_TLSEXT_STATUS_REQ_CB 63
 #define OSSL_CTRL_SET_TLSEXT_STATUS_REQ_CB_ARG 64
 #define OSSL_CTRL_SET_TLSEXT_STATUS_REQ_OCSP_RESP 71
+#define OSSL_CTRL_CLEAR_EXTRA_CHAIN_CERTS 83
 #define OSSL_CTRL_SET_GROUPS_LIST 92
 #define WING_MAX_OCSP_STAPLE_LEN 4096
 #define OSSL_CTRL_SET_MIN_PROTO_VERSION 123
@@ -330,6 +332,8 @@ typedef struct {
     uint32_t (*SSL_CTX_set_mode)(void *, uint32_t);
     int (*SSL_CTX_set_session_cache_mode)(void *, int);
     int (*SSL_CTX_add_extra_chain_cert)(void *, void *);
+    int (*SSL_CTX_clear_extra_chain_certs)(void *);
+    void (*SSL_CTX_set1_cert_store)(void *, void *);
     int (*SSL_CTX_set_tlsext_ticket_keys)(void *, const void *, size_t);
     uint64_t (*SSL_CTX_set_options)(void *, uint64_t);
     uint64_t (*SSL_CTX_clear_options)(void *, uint64_t);
@@ -388,6 +392,7 @@ typedef struct {
     void *(*CRYPTO_malloc)(size_t, const char *, int);
     void (*CRYPTO_free)(void *, const char *, int);
     int (*X509_STORE_add_cert)(void *, void *);
+    int (*X509_check_private_key)(const void *, const void *);
     void (*X509_free)(void *);
     void *(*PEM_read_bio_X509)(void *, void **, void *, void *);
     void *(*PEM_read_bio_PrivateKey)(void *, void **, void *, void *);
@@ -640,6 +645,8 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_mode, dyn_sym(slib, "SSL_CTX_set_mode"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_session_cache_mode, dyn_sym(slib, "SSL_CTX_set_session_cache_mode"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_add_extra_chain_cert, dyn_sym(slib, "SSL_CTX_add_extra_chain_cert"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_clear_extra_chain_certs, dyn_sym(slib, "SSL_CTX_clear_extra_chain_certs"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set1_cert_store, dyn_sym(slib, "SSL_CTX_set1_cert_store"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_tlsext_ticket_keys, dyn_sym(slib, "SSL_CTX_set_tlsext_ticket_keys"));
     if (g_ossl.is_boringssl) {
         (void)load_fn_sym(&g_ossl.SSL_CTX_ctrl, dyn_sym(slib, "SSL_CTX_ctrl"));
@@ -722,6 +729,7 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.CRYPTO_malloc, dyn_sym(clib, "CRYPTO_malloc"));
     (void)load_fn_sym(&g_ossl.CRYPTO_free, dyn_sym(clib, "CRYPTO_free"));
     (void)load_fn_sym(&g_ossl.X509_STORE_add_cert, dyn_sym(clib, "X509_STORE_add_cert"));
+    (void)load_fn_sym(&g_ossl.X509_check_private_key, dyn_sym(clib, "X509_check_private_key"));
     (void)load_fn_sym(&g_ossl.X509_free, dyn_sym(clib, "X509_free"));
     (void)load_fn_sym(&g_ossl.PEM_read_bio_X509, dyn_sym(clib, "PEM_read_bio_X509"));
     (void)load_fn_sym(&g_ossl.PEM_read_bio_PrivateKey, dyn_sym(clib, "PEM_read_bio_PrivateKey"));
@@ -1725,6 +1733,8 @@ struct wing_ossl_cli_ctx {
     int enable_pq_hybrid;
     uint8_t alpn_wire[64];
     size_t alpn_wire_len;
+    char groups[128];
+    int keylog_cb_active;
     char *keylog_file;
     void *ssl_ctx;
     uint64_t sess_seq;
@@ -2014,6 +2024,28 @@ static int ossl_configure_ctx_common(void *ssl_ctx, int is_server, int min_versi
     return 1;
 }
 
+static void ossl_clear_extra_chain_certs(void *ssl_ctx) {
+    if (g_ossl.SSL_CTX_clear_extra_chain_certs != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+        (void)g_ossl.SSL_CTX_clear_extra_chain_certs(ssl_ctx);
+    } else if (g_ossl.SSL_CTX_ctrl != NULL) {
+        (void)g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_CLEAR_EXTRA_CHAIN_CERTS, 0, NULL);
+    }
+}
+
+static int ossl_verify_cert_key_pair(void *leaf, void *pkey) {
+    if (g_ossl.X509_check_private_key != NULL) {
+        return g_ossl.X509_check_private_key(leaf, pkey) == 1;
+    }
+    const void *meth = g_ossl.TLS_client_method != NULL ? g_ossl.TLS_client_method() : NULL;
+    void *tmp_ctx = (meth != NULL && g_ossl.SSL_CTX_new != NULL) ? g_ossl.SSL_CTX_new(meth) : NULL;
+    if (tmp_ctx == NULL) return 0;
+    int match_ok = (g_ossl.SSL_CTX_use_certificate(tmp_ctx, leaf) == 1) &&
+                   (g_ossl.SSL_CTX_use_PrivateKey(tmp_ctx, pkey) == 1) &&
+                   (g_ossl.SSL_CTX_check_private_key(tmp_ctx) == 1);
+    g_ossl.SSL_CTX_free(tmp_ctx);
+    return match_ok;
+}
+
 static int ossl_load_cert_key_pem(void *ssl_ctx, wing_tls_ro cert_pem, wing_tls_ro key_pem) {
     if (ssl_ctx == NULL || cert_pem.data == NULL || cert_pem.len <= 0 || cert_pem.len > 1024 * 1024 ||
         key_pem.data == NULL || key_pem.len <= 0 || key_pem.len > 256 * 1024) {
@@ -2027,44 +2059,55 @@ static int ossl_load_cert_key_pem(void *ssl_ctx, wing_tls_ro cert_pem, wing_tls_
     void *cbio = g_ossl.BIO_new_mem_buf(cert_pem.data, (int)cert_pem.len);
     if (cbio == NULL) return 0;
     void *leaf = g_ossl.PEM_read_bio_X509(cbio, NULL, NULL, NULL);
-    if (leaf == NULL || g_ossl.SSL_CTX_use_certificate(ssl_ctx, leaf) != 1) {
-        if (leaf != NULL) g_ossl.X509_free(leaf);
-        g_ossl.BIO_free(cbio);
-        if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
-        return 0;
-    }
-    g_ossl.X509_free(leaf);
-    for (int chain_i = 0; chain_i < 16; chain_i++) {
-        void *ca = g_ossl.PEM_read_bio_X509(cbio, NULL, NULL, NULL);
-        if (ca == NULL) {
-            if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
-            break;
-        }
-        int added = 0;
-        if (g_ossl.SSL_CTX_add_extra_chain_cert != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
-            added = (g_ossl.SSL_CTX_add_extra_chain_cert(ssl_ctx, ca) == 1);
-        } else if (g_ossl.SSL_CTX_ctrl != NULL) {
-            added = (g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_EXTRA_CHAIN_CERT, 0, ca) == 1);
-        }
-        if (!added) {
-            g_ossl.X509_free(ca);
-            g_ossl.BIO_free(cbio);
-            if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
-            return 0;
+    void *chain[16];
+    int chain_n = 0;
+    if (leaf != NULL) {
+        for (int chain_i = 0; chain_i < 16; chain_i++) {
+            void *ca = g_ossl.PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+            if (ca == NULL) {
+                if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+                break;
+            }
+            chain[chain_n++] = ca;
         }
     }
     g_ossl.BIO_free(cbio);
-
-    void *kbio = g_ossl.BIO_new_mem_buf(key_pem.data, (int)key_pem.len);
-    if (kbio == NULL) return 0;
-    void *pkey = g_ossl.PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL);
-    g_ossl.BIO_free(kbio);
-    if (pkey == NULL) {
+    if (leaf == NULL) {
         if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
         return 0;
     }
-    int ok = (g_ossl.SSL_CTX_use_PrivateKey(ssl_ctx, pkey) == 1) && (g_ossl.SSL_CTX_check_private_key(ssl_ctx) == 1);
-    g_ossl.EVP_PKEY_free(pkey);
+
+    void *kbio = g_ossl.BIO_new_mem_buf(key_pem.data, (int)key_pem.len);
+    void *pkey = (kbio != NULL) ? g_ossl.PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL) : NULL;
+    if (kbio != NULL) g_ossl.BIO_free(kbio);
+
+    /* Validate (leaf, pkey) before mutating ssl_ctx so a bad pair leaves ssl_ctx intact. */
+    int ok = (pkey != NULL) && ossl_verify_cert_key_pair(leaf, pkey);
+    if (ok) {
+        ok = (g_ossl.SSL_CTX_use_certificate(ssl_ctx, leaf) == 1) &&
+             (g_ossl.SSL_CTX_use_PrivateKey(ssl_ctx, pkey) == 1) && (g_ossl.SSL_CTX_check_private_key(ssl_ctx) == 1);
+    }
+    if (ok) {
+        ossl_clear_extra_chain_certs(ssl_ctx);
+        for (int i = 0; i < chain_n; i++) {
+            int added = 0;
+            if (g_ossl.SSL_CTX_add_extra_chain_cert != NULL && (g_ossl.is_boringssl || g_ossl.SSL_CTX_ctrl == NULL)) {
+                added = (g_ossl.SSL_CTX_add_extra_chain_cert(ssl_ctx, chain[i]) == 1);
+            } else if (g_ossl.SSL_CTX_ctrl != NULL) {
+                added = (g_ossl.SSL_CTX_ctrl(ssl_ctx, OSSL_CTRL_EXTRA_CHAIN_CERT, 0, chain[i]) == 1);
+            }
+            if (!added) {
+                ok = 0;
+                break;
+            }
+            chain[i] = NULL; /* Ownership transferred to ssl_ctx */
+        }
+    }
+    g_ossl.X509_free(leaf);
+    if (pkey != NULL) g_ossl.EVP_PKEY_free(pkey);
+    for (int i = 0; i < chain_n; i++) {
+        if (chain[i] != NULL) g_ossl.X509_free(chain[i]);
+    }
     if (!ok && g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
     return ok;
 }
@@ -2642,7 +2685,7 @@ static int32_t st_map_err(const wing_tls_ep_t *ep, st_osstatus_t st, int is_hs) 
         return (ep != NULL && ep->st_write_blocked) ? WING_TLS_ST_WANT_WRITE : WING_TLS_ST_WANT_READ;
     }
     if (st == ST_ERR_CLOSED_GRACEFUL) return WING_TLS_ST_CLOSED;
-    if (st == ST_ERR_CLOSED_NO_NOTIFY) return WING_TLS_ST_ERR;
+    if (st == ST_ERR_CLOSED_NO_NOTIFY) return WING_TLS_ST_UNEXPECTED_EOF;
     if (st == ST_ERR_XCERT_CHAIN_INVALID || st == ST_ERR_UNKNOWN_ROOT_CERT || st == ST_ERR_NO_ROOT_CERT ||
         st == ST_ERR_CERT_EXPIRED || st == ST_ERR_CERT_NOT_YET_VALID || st == ST_ERR_HOSTNAME_MISMATCH) {
         return WING_TLS_ST_VERIFY_ERR;
@@ -3345,7 +3388,11 @@ int32_t wing_tls_backend_set_keylog(int64_t handle, wing_tls_ro path) {
                     srv_edit_unlock(ep->shared_srv_ctx);
                 } else if (ep->shared_cli_ctx != NULL) {
                     cli_edit_lock(ep->shared_cli_ctx);
+                    ep->shared_cli_ctx->keylog_cb_active = 1;
                     g_ossl.SSL_CTX_set_keylog_callback(ep->ossl_ctx, ossl_keylog_cb);
+                    if (ep->shared_cli_ctx->ssl_ctx != NULL && ep->shared_cli_ctx->ssl_ctx != ep->ossl_ctx) {
+                        g_ossl.SSL_CTX_set_keylog_callback(ep->shared_cli_ctx->ssl_ctx, ossl_keylog_cb);
+                    }
                     cli_edit_unlock(ep->shared_cli_ctx);
                 } else {
                     g_ossl.SSL_CTX_set_keylog_callback(ep->ossl_ctx, ossl_keylog_cb);
@@ -5259,6 +5306,7 @@ int64_t wing_tls_client_ctx_create(int32_t min_version, int32_t flags, wing_tls_
         g_ossl.SSL_CTX_sess_set_new_cb(cctx->ssl_ctx, ossl_cli_new_sess_cb);
     }
     if (cctx->keylog_file != NULL && g_ossl.SSL_CTX_set_keylog_callback != NULL) {
+        cctx->keylog_cb_active = 1;
         g_ossl.SSL_CTX_set_keylog_callback(cctx->ssl_ctx, ossl_keylog_cb);
     }
 
@@ -5283,6 +5331,36 @@ int64_t wing_tls_client_ctx_create(int32_t min_version, int32_t flags, wing_tls_
     return -1;
 }
 
+static void *ossl_build_client_ssl_ctx_cow(const wing_ossl_cli_ctx_t *cctx, void *old_ctx) {
+    const void *meth = g_ossl.TLS_client_method();
+    if (meth == NULL) return NULL;
+    void *ctx = g_ossl.SSL_CTX_new(meth);
+    if (ctx == NULL) return NULL;
+    if (!ossl_configure_ctx_common(ctx, 0, cctx->min_version, !cctx->enable_session_cache, cctx->enable_pq_hybrid,
+                                   cctx->alpn_wire, cctx->alpn_wire_len)) {
+        g_ossl.SSL_CTX_free(ctx);
+        return NULL;
+    }
+    if (cctx->groups[0] != '\0' && !ossl_ctx_set_groups(ctx, cctx->groups)) {
+        if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+        g_ossl.SSL_CTX_free(ctx);
+        return NULL;
+    }
+    void *store = g_ossl.SSL_CTX_get_cert_store(old_ctx);
+    if (store != NULL) {
+        g_ossl.SSL_CTX_set1_cert_store(ctx, store);
+    }
+    g_ossl.SSL_CTX_set_verify(ctx, cctx->insecure_skip_verify ? OSSL_SSL_VERIFY_NONE : OSSL_SSL_VERIFY_PEER, NULL);
+    if (cctx->enable_session_cache && g_ossl.SSL_CTX_sess_set_new_cb != NULL) {
+        ossl_ctx_set_cache_mode(ctx, OSSL_SESS_CACHE_CLIENT | OSSL_SESS_CACHE_NO_INTERNAL);
+        g_ossl.SSL_CTX_sess_set_new_cb(ctx, ossl_cli_new_sess_cb);
+    }
+    if ((cctx->keylog_file != NULL || cctx->keylog_cb_active) && g_ossl.SSL_CTX_set_keylog_callback != NULL) {
+        g_ossl.SSL_CTX_set_keylog_callback(ctx, ossl_keylog_cb);
+    }
+    return ctx;
+}
+
 int32_t wing_tls_client_ctx_set_groups(int64_t ctx_handle, wing_tls_ro groups) {
     char gbuf[128];
     if (!copy_cstr_ro(gbuf, sizeof(gbuf), groups) || gbuf[0] == '\0') return WING_TLS_ST_ERR;
@@ -5290,7 +5368,11 @@ int32_t wing_tls_client_ctx_set_groups(int64_t ctx_handle, wing_tls_ro groups) {
     if (cctx == NULL) return WING_TLS_ST_CLOSED;
     cli_edit_lock(cctx);
     int ok = (cctx->ssl_ctx != NULL && ossl_ctx_set_groups(cctx->ssl_ctx, gbuf));
-    if (!ok && g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+    if (ok) {
+        memcpy(cctx->groups, gbuf, sizeof(cctx->groups));
+    } else if (g_ossl.ERR_clear_error != NULL) {
+        g_ossl.ERR_clear_error();
+    }
     cli_edit_unlock(cctx);
     ossl_cli_ctx_unref(cctx);
     return ok ? WING_TLS_ST_OK : WING_TLS_ST_ERR;
@@ -5309,11 +5391,31 @@ int32_t wing_tls_client_ctx_add_ca_pem(int64_t ctx_handle, wing_tls_ro ca_pem) {
 int32_t wing_tls_client_ctx_set_client_cert_pem(int64_t ctx_handle, wing_tls_ro cert_pem, wing_tls_ro key_pem) {
     wing_ossl_cli_ctx_t *cctx = acquire_cli_ctx(ctx_handle);
     if (cctx == NULL) return WING_TLS_ST_CLOSED;
+    int32_t st = WING_TLS_ST_HS_ERR;
+    void *old_ctx = NULL;
     cli_edit_lock(cctx);
-    int ok = ossl_load_cert_key_pem(cctx->ssl_ctx, cert_pem, key_pem);
+    if (cctx->ssl_ctx != NULL && g_ossl.SSL_CTX_get_cert_store != NULL && g_ossl.SSL_CTX_set1_cert_store != NULL) {
+        void *new_ctx = ossl_build_client_ssl_ctx_cow(cctx, cctx->ssl_ctx);
+        if (new_ctx == NULL) {
+            st = WING_TLS_ST_ERR;
+        } else if (!ossl_load_cert_key_pem(new_ctx, cert_pem, key_pem)) {
+            g_ossl.SSL_CTX_free(new_ctx);
+            st = WING_TLS_ST_HS_ERR;
+        } else {
+            old_ctx = cctx->ssl_ctx;
+            cctx->ssl_ctx = new_ctx;
+            st = WING_TLS_ST_OK;
+        }
+    } else if (ossl_load_cert_key_pem(cctx->ssl_ctx, cert_pem, key_pem)) {
+        st = WING_TLS_ST_OK;
+    }
     cli_edit_unlock(cctx);
+    if (old_ctx != NULL) {
+        /* Existing SSL* handles retain their own SSL_CTX refcount via SSL_new(). */
+        g_ossl.SSL_CTX_free(old_ctx);
+    }
     ossl_cli_ctx_unref(cctx);
-    return ok ? WING_TLS_ST_OK : WING_TLS_ST_HS_ERR;
+    return st;
 }
 
 int64_t wing_tls_client_ctx_open_endpoint(int64_t ctx_handle, wing_tls_ro server_name, int32_t is_ip_literal,

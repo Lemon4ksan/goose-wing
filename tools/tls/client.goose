@@ -119,6 +119,7 @@ fn status_name(st: tls::TlsBackendStatus) -> const u8[:] {
         WantWrite => "WantWrite",
         NeedSniCredentials => "NeedSniCredentials",
         Closed => "Closed",
+        UnexpectedEof => "UnexpectedEof",
         Unavailable => "Unavailable",
         HandshakeError => "HandshakeError",
         VerifyError => "VerifyError",

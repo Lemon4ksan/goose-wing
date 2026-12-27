@@ -23,6 +23,9 @@ namespace flight_crypto_auth;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import crypto.bignum.chacha20;
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "../../..";
 
 namespace auth = wing_auth;
@@ -475,11 +478,55 @@ fn test_cab_c2_04_jwe_and_device_grant() {
     print("CAB_C2_04: ", kdf_no_collision && !sealed_bad_hdr && !opened_bad_hdr && !ok_js_dev && !ok_dup_dev);
 }
 
+fn test_v08_chacha20_xor_inplace_and_append() {
+    let key:   u8[32] = [0x42; 32];
+    let nonce: u8[12] = [0x24; 12];
+    var src: u8[16384] = [0x5A; 16384];
+    for i in 16384 { src[i] = ((i * 13 + 7) & 0xFF) as u8; }
+
+    var ref_buf: u8[16384] = src;
+    assert(bignum::chacha20_try_xor(key[..], 7, nonce[..], ref_buf[..]));
+
+    // 1. chacha20_xor appends directly in tail of out (>2048 B) preserving any existing prefix.
+    var out: u8[>..] = [];
+    out.append("PRE:");
+    let ok_app = core::chacha20_xor(key, 7, nonce, src[..], out);
+    let prefix_ok = ok_app && out.len == 4 + 16384 && out[..4] == "PRE:";
+    let body_ok = prefix_ok && core::ct_eq_bytes(out[4..], ref_buf[..]);
+
+    // 2. Counter overflow and destination capacity overflow leave out untouched.
+    var bounded: u8[..80] = [];
+    bounded.append("keep");
+    let ok_ovf = core::chacha20_xor(key, 0xFFFFFFFF, nonce, src[..80], bounded);
+    let ovf_clean = !ok_ovf && bounded.len == 4 && bounded[..] == "keep";
+
+    var tiny: u8[..10] = [];
+    tiny.append("stay");
+    let ok_cap = core::chacha20_xor(key, 1, nonce, src[..80], tiny);
+    let cap_clean = !ok_cap && tiny.len == 4 && tiny[..] == "stay";
+
+    // 3. chacha20_xor_inplace matches reference and leaves buffer unchanged on counter wrap.
+    var inp: u8[16384] = src;
+    let ok_inp = core::chacha20_xor_inplace(key, 7, nonce, inp[..]);
+    let inp_match = ok_inp && core::ct_eq_bytes(inp[..], ref_buf[..]);
+    let ok_dec = core::chacha20_xor_inplace(key, 7, nonce, inp[..]);
+    let dec_match = ok_dec && core::ct_eq_bytes(inp[..], src[..]);
+
+    var wrap_buf: u8[80] = [0x33; 80];
+    let ok_wrap = core::chacha20_xor_inplace(key, 0xFFFFFFFF, nonce, wrap_buf[..]);
+    let wrap_clean = !ok_wrap && wrap_buf[0] == 0x33 && wrap_buf[79] == 0x33;
+
+    let ok = body_ok && ovf_clean && cap_clean && inp_match && dec_match && wrap_clean;
+    print("V08_CHACHA20_XOR: ", ok, "\n");
+    assert(ok);
+}
+
 fn run_cycle2() -> i32 {
     test_cab_c2_01_x509_chain_and_parser();
     test_cab_c2_02_cookie_samesite_and_psl();
     test_cab_c2_03_crypto_jar_and_cors();
     test_cab_c2_04_jwe_and_device_grant();
+    test_v08_chacha20_xor_inplace_and_append();
     return 0;
 }
 
