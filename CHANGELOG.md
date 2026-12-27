@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.7.0...v0.8.0) (2026-12-27)
+
+
+### Features
+
+* **net,core:** isolate accel ext gen, batch uring poller, add intrusive timer wheel, and expand uring datapath ([cea4d77](https://github.com/Lemon4ksan/goose-wing/commit/cea4d773231790fc1586af3c428fcd8590795fe2))
+* **net:** v0.8.0 OS networking primitives, fdtable reserve, dual-stack UDP, splice burst, and SCM_RIGHTS ([a215419](https://github.com/Lemon4ksan/goose-wing/commit/a215419421cda970d656f63445c0b25d3dc8960f))
+* **packaging,docs:** add wing_base dotted composition, zero-crypto wing_dns, wire/core relocations, and v0.8 migration tooling ([3e3d0b8](https://github.com/Lemon4ksan/goose-wing/commit/3e3d0b88964b1245e562192b57ebb3c37adced47))
+* **proto,dns:** implement v0.8.0 items 3, 4, 15, 17, 22, 23 ([be452d4](https://github.com/Lemon4ksan/goose-wing/commit/be452d4a164443a08b784413f25493b3fbeaf13a))
+* **tls,crypto:** atomic client cert rotation, OpenSSL PQ client, in-place ChaCha20, compact TlsStream ([0cd5fcc](https://github.com/Lemon4ksan/goose-wing/commit/0cd5fccc0e0aee0b1b61d13fb2084cf47a11b12d))
+
+
+### Bug Fixes
+
+* **net:** use COOP_TASKRUN+TASKRUN_FLAG for UringPoller, keep ensure_rx_scratch live, and update security_net_test ([6ca989c](https://github.com/Lemon4ksan/goose-wing/commit/6ca989c5259300641520e2521fdf6fa9cec7dfff))
+* **packaging:** restore wing_http2 clock/chacha imports, guard h1 method cap, and harden migration codemod ([9bb8a0c](https://github.com/Lemon4ksan/goose-wing/commit/9bb8a0cb56cadc090b4b03f8b8c8b9f541013060))
+* **tls:** unify peer close_notify state parity across OpenSSL, SecureTransport, and PureGoose ([1c60dee](https://github.com/Lemon4ksan/goose-wing/commit/1c60dee0545b39ae8f7df5222cfd3b05630fbb97))
+
 ## [0.7.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.6.0...v0.7.0) (2026-12-26)
 
 
