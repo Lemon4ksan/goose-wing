@@ -84,6 +84,10 @@ fn serve_workers(
     worker_srv.tcp_nodelay = cfg.tcp_nodelay;
     worker_srv.accel_mode = cfg.accel_mode;
 
+    let max_per_wk = max(0, cfg.max_connections_per_worker);
+    let want_fds = min(max(4096, goose_core::mul_sat_u64(eff_workers as u64, max_per_wk as u64) as i64), 65536);
+    let _ = net::fdtable_reserve(want_fds as i32);
+
     var ids: i64[>..] = [];
     for _ in eff_workers {
         ids.push(thread_spawn(reactor_reuseport_worker, worker_srv, cfg.max_connections_per_worker));

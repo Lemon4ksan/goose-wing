@@ -34,6 +34,112 @@ namespace rfc = wing_rfc;
 extern fn request_shutdown() = "wing_request_shutdown";
 extern fn reset_shutdown_signals() = "wing_reset_shutdown_signals";
 
+// Module-local OS syscall C shims (shim/tcp.c)
+extern fn native_nofile_limits(out_soft: i64&, out_hard: i64&) -> i32 = "wing_nofile_limits";
+extern fn native_fdtable_reserve(prealloc_fds: i32, raise_nofile_max: i64) -> i64 = "wing_fdtable_reserve";
+extern fn native_tcp_send_once(sock_fd: i64, data: const u8[:]) -> i32 = "wing_tcp_send_once";
+extern fn native_pipe_create_sized(
+    out_read_fd:  i64&,
+    out_write_fd: i64&,
+    size_bytes:   i32,
+) -> i32 = "wing_pipe_create_sized";
+extern fn native_tcp_splice_burst(
+    src_fd:      i64,
+    dst_fd:      i64,
+    pipe_r:      i64,
+    pipe_w:      i64,
+    max_bytes:   i64,
+    spill_dst:   u8[:],
+    out_moved:   i64&,
+    out_spilled: i64&,
+) -> i32 = "wing_tcp_splice_burst";
+extern fn native_tcp_connect_opts_begin_ex(
+    src_ip:          const u8[:],
+    dst_ip:          const u8[:],
+    dst_port:        u16,
+    so_mark:         u32,
+    ttl:             i32,
+    mss:             i32,
+    rcvbuf:          i32,
+    window_clamp:    i32,
+    notsent_lowat:   u32,
+    local_port_lo:   u16,
+    local_port_hi:   u16,
+    tcp_nodelay:     i32,
+    ka_idle:         i32,
+    ka_intvl:        i32,
+    ka_cnt:          i32,
+    user_timeout_ms: u32,
+    out_state:       i32&,
+    out_err:         i32&,
+) -> i64 = "wing_tcp_connect_opts_begin_ex";
+extern fn native_tcp_connect_bin(
+    src_ip16:        const u8[:],
+    src_family:      u8,
+    dst_ip16:        const u8[:],
+    dst_family:      u8,
+    dst_port:        u16,
+    so_mark:         u32,
+    ttl:             i32,
+    mss:             i32,
+    rcvbuf:          i32,
+    window_clamp:    i32,
+    notsent_lowat:   u32,
+    local_port_lo:   u16,
+    local_port_hi:   u16,
+    tcp_nodelay:     i32,
+    ka_idle:         i32,
+    ka_intvl:        i32,
+    ka_cnt:          i32,
+    user_timeout_ms: u32,
+    out_state:       i32&,
+    out_err:         i32&,
+) -> i64 = "wing_tcp_connect_bin";
+extern fn native_tcp_accept_bin(
+    listener_fd:     i64,
+    need_dst:        i32,
+    out_peer_ip16:   u8[:],
+    out_peer_family: u8&,
+    out_peer_port:   u16&,
+    out_dst_ip16:    u8[:],
+    out_dst_family:  u8&,
+    out_dst_port:    u16&,
+) -> i64 = "wing_tcp_accept_bin";
+extern fn native_tcp_accept_batch_bin(
+    listener_fd:    i64,
+    need_dst:       i32,
+    out_fds:        i64[:],
+    out_peer_ips:   u8[:],
+    out_peer_fams:  u8[:],
+    out_peer_ports: u16[:],
+    out_dst_ips:    u8[:],
+    out_dst_fams:   u8[:],
+    out_dst_ports:  u16[:],
+    out_stop_rc:    i32&,
+) -> i32 = "wing_tcp_accept_batch_bin";
+extern fn native_tcp_getsockname_bin(
+    sock_fd:    i64,
+    out_ip16:   u8[:],
+    out_family: u8&,
+    out_port:   u16&,
+) -> i32 = "wing_tcp_getsockname_bin";
+extern fn native_tcp_getpeername_bin(
+    sock_fd:    i64,
+    out_ip16:   u8[:],
+    out_family: u8&,
+    out_port:   u16&,
+) -> i32 = "wing_tcp_getpeername_bin";
+extern fn native_unix_seq_listen(path: const u8[:], backlog: i32) -> i64 = "wing_unix_seq_listen";
+extern fn native_unix_seq_accept_nb(lfd: i64, out_peer_uid: u32&) -> i64 = "wing_unix_seq_accept_nb";
+extern fn native_unix_seq_connect(path: const u8[:]) -> i64 = "wing_unix_seq_connect";
+extern fn native_scm_send_fds(ufd: i64, meta: const u8[:], fds: const i32[:]) -> i32 = "wing_scm_send_fds";
+extern fn native_scm_recv_fds(
+    ufd:          i64,
+    out_meta:     u8[:],
+    out_fds:      i32[:],
+    out_fd_count: i32&,
+) -> i32 = "wing_scm_recv_fds";
+
 // Parses an unsigned port in `1..65535` from `WING_PORT` (falling back to `GW_PORT`), or returns `default_port`.
 fn get_env_port(default_port: u16) -> u16 {
     var val_buf: u8[>..] = [];
@@ -67,8 +173,41 @@ const EPOLL_READ:         u32 = 1;
 const EPOLL_WRITE:        u32 = 4;
 const EPOLL_ERR:          u32 = 8;
 const EPOLL_HUP:          u32 = 16;
+const EPOLL_RDHUP:        u32 = 0x2000;
+const EPOLL_EXCLUSIVE:    u32 = 0x10000000;
 const EPOLL_ET:           u32 = 0x80000000;
 const EPOLL_LISTENER_TAG: u64 = 0xFFFFFFFFFFFFFFFF;
+
+// Dual-stack listener flags for `tcp_listen_dual`.
+const LISTEN_FLAG_TRANSPARENT:  i32 = 1;
+const LISTEN_FLAG_IPV6:         i32 = 2;
+const LISTEN_FLAG_V6ONLY:       i32 = 4;
+const LISTEN_FLAG_DEFER_ACCEPT: i32 = 8;
+const LISTEN_FLAG_NODELAY:      i32 = 16;
+
+// Dual-stack UDP flags for `udp_open_dual`.
+const UDP_FLAG_IPV6:     i32 = 2;
+const UDP_FLAG_FREEBIND: i32 = 4;
+const UDP_FLAG_ECN:      i32 = 8;
+const UDP_FLAG_PKTINFO:  i32 = 16;
+const UDP_FLAG_V6ONLY:   i32 = 32;
+
+// Queries current POSIX `RLIMIT_NOFILE` soft and hard descriptor limits.
+fn nofile_limits(out_soft: i64&, out_hard: i64&) -> bool {
+    out_soft = 0;
+    out_hard = 0;
+    guard !net_internal::g_is_wasm_target else { return false; }
+    return native_nofile_limits(out_soft, out_hard) == 0;
+}
+
+// Raises `RLIMIT_NOFILE` up to `raise_nofile_max` (clamped by hard limit) and pre-expands the kernel
+// fdtable to at least `prealloc_fds` before worker threads spawn, eliminating `synchronize_rcu()` accept stalls.
+// Returns the reserved descriptor table size (>= 0), or -1 on error.
+fn fdtable_reserve(prealloc_fds: i32, raise_nofile_max: i64 = 1048576) -> i64 {
+    guard prealloc_fds >= 0 && raise_nofile_max >= 0 else { return -1; }
+    if net_internal::g_is_wasm_target { return 0; }
+    return native_fdtable_reserve(prealloc_fds, raise_nofile_max);
+}
 
 // Initializes socket subsystem (WSAStartup on Windows, virtual loopback on WASM).
 fn tcp_init() -> bool {
@@ -338,6 +477,20 @@ fn tcp_send(fd: i64, data: const u8[:]) -> i32 {
         return net_internal::rio_hs_send(fd, data);
     }
     return net_internal::native_tcp_send(fd, data);
+}
+
+// Performs a single non-blocking TCP send syscall without looping after partial writes.
+// Returns bytes sent (> 0), 0 if `data` is empty, -2 on WouldBlock/EAGAIN, or -1 on error.
+fn tcp_send_once(fd: i64, data: const u8[:]) -> i32 {
+    guard data.len > 0 else { return 0; }
+    guard fd > 0 else { return -1; }
+    if net_internal::g_is_wasm_target {
+        return net_internal::wasm_tcp_send(fd, data);
+    }
+    if net_internal::rio_hs_is_active(fd) {
+        return net_internal::rio_hs_send(fd, data);
+    }
+    return native_tcp_send_once(fd, data);
 }
 
 // Sends two slices (e.g. HTTP headers and body) in a single syscall via vectored I/O (WSASend / writev).
@@ -866,9 +1019,10 @@ fn tcp_set_cork(fd: i64, enable: bool = true) -> bool {
 }
 
 // Accepts an incoming connection in non-blocking mode.
-// Returns socket handle (> 0), 0 if no connection pending (EAGAIN), or -1 on error.
+// Returns socket handle (> 0), -1 on EAGAIN, -3 on EMFILE/ENFILE/ENOBUFS/ENOMEM,
+// -4 on ECONNABORTED/EPROTO/EINTR, or -2 on other errors.
 fn tcp_accept_nonblocking(listener_fd: i64) -> i64 {
-    guard listener_fd > 0 else { return -1; }
+    guard listener_fd > 0 else { return -2; }
     if net_internal::g_is_wasm_target {
         return net_internal::wasm_tcp_accept(listener_fd);
     }
@@ -941,19 +1095,35 @@ fn epoll_del(epfd: i64, sock_fd: i64) -> bool {
 
 // Waits for I/O events on the epoll multiplexer.
 // Clears and populates out_fds and out_udata with ready event descriptors and udata tags.
+// Returns event count (>= 0), -4 on EINTR, or -1 on error (e.g. EBADF).
 fn epoll_wait<F, U>(epfd: i64, out_fds: F&, out_udata: U&, timeout_ms: i32 = -1) -> i32 {
-    guard epfd >= 0 else { return 0; }
+    guard epfd >= 0 else { return -1; }
     out_fds.clear();
     out_udata.clear();
     var raw_fds:   i64[256] = [0; 256];
     var raw_udata: u64[256] = [0; 256];
     let n = net_internal::epoll_wait_direct(epfd, raw_fds[..], raw_udata[..], timeout_ms);
-    guard n > 0 else { return 0; }
+    guard n > 0 else { return n; }
     let limit = min(min(n as i64, 256), min(out_fds.cap, out_udata.cap));
     guard limit > 0 && limit <= raw_fds.len else { return 0; }
     out_fds.append(raw_fds[..limit]);
     out_udata.append(raw_udata[..limit]);
     return limit as i32;
+}
+
+// Waits for up to 1024 epoll readiness events directly into caller slices without intermediate copies.
+// `out_events` receives normalized masks (`core::POLL_READ=1`, `POLL_WRITE=2`, `POLL_ERROR=4`, `POLL_HANGUP=8`).
+// Returns event count (>= 0), -4 on EINTR, or -1 on error (e.g. EBADF).
+fn epoll_wait_events(
+    epfd:       i64,
+    out_udata:  u64[:],
+    out_events: u32[:],
+    timeout_ms: i32 = -1,
+) -> i32 {
+    guard epfd >= 0 else { return -1; }
+    guard out_udata.len > 0 && out_events.len > 0 else { return 0; }
+    var empty_fds: i64[0] = [];
+    return net_internal::epoll_wait_events_direct(epfd, empty_fds[..], out_udata, out_events, timeout_ms);
 }
 
 // Closes epoll/reactor handle.
@@ -976,30 +1146,20 @@ fn calc_smt_physical_cpu(cpu_id: i64, total_cpus: i64) -> i64 {
     return target % total_cpus;
 }
 
-// Pins calling thread to specific CPU core ID.
+// Pins calling thread to the `(cpu_id % allowed_count)`-th CPU allowed by the current affinity mask.
+// Respects cgroup/`taskset` allowed CPUs via `sched_getaffinity` and `CPU_ALLOC` on Linux.
 fn set_cpu_affinity(cpu_id: i64) -> bool {
     guard cpu_id >= 0 else { return false; }
-    var target_cpu = cpu_id;
-    if net_internal::detect_target_platform() == net_internal::TargetPlatform.Linux {
-        let total = net_internal::native_online_cpu_count();
-        guard total > 0 else { return false; }
-        target_cpu = calc_smt_physical_cpu(cpu_id, total);
-    }
-    return net_internal::native_set_cpu_affinity(target_cpu) == 0;
+    return net_internal::native_set_cpu_affinity(cpu_id) == 0;
 }
 
-// Binds listener incoming socket queue to specific CPU core (SO_INCOMING_CPU).
+// Binds listener incoming socket queue to a specific CPU core ID (or `-1` to clear) via `SO_INCOMING_CPU`.
 fn tcp_set_incoming_cpu(sock_fd: i64, cpu_id: i64) -> bool {
-    guard sock_fd > 0 && cpu_id >= 0 else { return false; }
+    guard sock_fd > 0 && cpu_id >= -1 else { return false; }
     guard net_internal::detect_target_platform() == net_internal::TargetPlatform.Linux else {
         return true;
     }
-    var env_val: u8[>..] = [];
-    guard env("WING_INCOMING_CPU", env_val) else { return true; }
-    let total = net_internal::native_online_cpu_count();
-    guard total > 0 else { return false; }
-    let target_cpu = calc_smt_physical_cpu(cpu_id, total);
-    return net_internal::native_tcp_set_incoming_cpu(sock_fd, target_cpu) == 0;
+    return net_internal::native_tcp_set_incoming_cpu(sock_fd, cpu_id) == 0;
 }
 
 // Deterministic O(1) connection slot index allocator for reactor loops.
@@ -1091,7 +1251,14 @@ fn drain_backpressure(bp: BackpressureSlot&, sock_fd: i64) -> i64, bool {
 
 // ---- Dual-stack TCP/UDP, transparent proxy, kernel splice, and host utils --
 
-// Listens on an IPv4 or IPv6 address (flags: bit 0 = IP_TRANSPARENT, bit 1 = force IPv6).
+// Compact binary IPv4/IPv6 endpoint (16-byte network-order IP, host-order port, family 4 or 6).
+struct BinEndpoint {
+    ip:     u8[16] = [0; 16],
+    port:   u16    = 0,
+    family: u8     = 0,
+}
+
+// Listens on an IPv4 or IPv6 address (flags: LISTEN_FLAG_TRANSPARENT=1, IPV6=2, V6ONLY=4, DEFER_ACCEPT=8, NODELAY=16).
 fn tcp_listen_dual(
     host:    const u8[:],
     port:    u16,
@@ -1107,6 +1274,7 @@ fn tcp_listen_dual(
 
 // Non-blockingly accepts a connection and extracts peer and local/original-dst endpoints.
 // mode_flags: 0 = direct, 1 = tproxy, 2 = redirect (SO_ORIGINAL_DST / IP6T_SO_ORIGINAL_DST).
+// Returns fd (> 0), -1 EAGAIN, -3 EMFILE/ENFILE/ENOBUFS/ENOMEM, -4 ECONNABORTED/EPROTO/EINTR, -2 other.
 fn tcp_accept_info(
     listener_fd:     i64,
     mode_flags:      i32,
@@ -1117,7 +1285,7 @@ fn tcp_accept_info(
     out_dst_ip_len:  i32&,
     out_dst_port:    u16&,
 ) -> i64 {
-    guard listener_fd > 0 else { return -1; }
+    guard listener_fd > 0 else { return -2; }
     return net_internal::native_tcp_accept_info(
         listener_fd,
         mode_flags,
@@ -1130,8 +1298,105 @@ fn tcp_accept_info(
     );
 }
 
+// Non-blocking binary accept without inet_ntop or redundant fcntl syscalls.
+// `need_dst`: 0 = skip local/dst lookup, 1 = getsockname, 2 = SO_ORIGINAL_DST/IP6T_SO_ORIGINAL_DST.
+// Returns fd (> 0), -1 EAGAIN, -3 EMFILE/ENFILE/ENOBUFS/ENOMEM, -4 ECONNABORTED/EPROTO/EINTR, -2 other.
+fn tcp_accept_bin(
+    listener_fd: i64,
+    need_dst:    i32,
+    out_peer:    BinEndpoint&,
+    out_dst:     BinEndpoint&,
+) -> i64 {
+    out_peer = BinEndpoint { .. };
+    out_dst = BinEndpoint { .. };
+    guard listener_fd > 0 else { return -2; }
+    return native_tcp_accept_bin(
+        listener_fd,
+        need_dst,
+        out_peer.ip[..],
+        out_peer.family,
+        out_peer.port,
+        out_dst.ip[..],
+        out_dst.family,
+        out_dst.port,
+    );
+}
+
+// Non-blocking batched binary accept (up to 64 connections per call).
+// Returns accepted count (>= 0) and writes stopping return code into `out_stop_rc`.
+fn tcp_accept_batch_bin(
+    listener_fd: i64,
+    need_dst:    i32,
+    out_fds:     i64[:],
+    out_peers:   BinEndpoint[:],
+    out_dsts:    BinEndpoint[:],
+    out_stop_rc: i32&,
+) -> i32 {
+    out_stop_rc = 0;
+    guard listener_fd > 0 && out_fds.len > 0 && out_peers.len > 0 else {
+        out_stop_rc = -2;
+        return 0;
+    }
+    var lim = min(min(out_fds.len, out_peers.len), 64);
+    if need_dst != 0 {
+        guard out_dsts.len > 0 else {
+            out_stop_rc = -2;
+            return 0;
+        }
+        lim = min(lim, out_dsts.len);
+    }
+    var p_ips:   u8[1024] = [0; 1024];
+    var p_fams:  u8[64]   = [0; 64];
+    var p_ports: u16[64]  = [0; 64];
+    var d_ips:   u8[1024] = [0; 1024];
+    var d_fams:  u8[64]   = [0; 64];
+    var d_ports: u16[64]  = [0; 64];
+
+    let n = native_tcp_accept_batch_bin(
+        listener_fd,
+        need_dst,
+        out_fds[..lim],
+        p_ips[..],
+        p_fams[..lim],
+        p_ports[..lim],
+        d_ips[..],
+        d_fams[..lim],
+        d_ports[..lim],
+        out_stop_rc,
+    );
+    guard n > 0 else { return 0; }
+    let cnt = min(n as i64, lim);
+    for i in cnt {
+        let base = i * 16;
+        guard i >= 0 && i < 64 && i < out_peers.len && base + 16 <= 1024 else { break; }
+        out_peers[i].ip[..].copy_from(p_ips[base..base + 16]);
+        out_peers[i].family = p_fams[i];
+        out_peers[i].port = p_ports[i];
+        if need_dst != 0 && i < out_dsts.len {
+            out_dsts[i].ip[..].copy_from(d_ips[base..base + 16]);
+            out_dsts[i].family = d_fams[i];
+            out_dsts[i].port = d_ports[i];
+        }
+    }
+    return cnt as i32;
+}
+
+// Reads local socket endpoint into binary IPv4/IPv6 form without `inet_ntop`.
+fn tcp_getsockname_bin(sock_fd: i64, out_ep: BinEndpoint&) -> bool {
+    out_ep = BinEndpoint { .. };
+    guard sock_fd > 0 else { return false; }
+    return native_tcp_getsockname_bin(sock_fd, out_ep.ip[..], out_ep.family, out_ep.port) == 0;
+}
+
+// Reads connected peer endpoint into binary IPv4/IPv6 form without `inet_ntop`.
+fn tcp_getpeername_bin(sock_fd: i64, out_ep: BinEndpoint&) -> bool {
+    out_ep = BinEndpoint { .. };
+    guard sock_fd > 0 else { return false; }
+    return native_tcp_getpeername_bin(sock_fd, out_ep.ip[..], out_ep.family, out_ep.port) == 0;
+}
+
 // Pre-connect TCP socket options applied BEFORE connect() so the initial outbound SYN
-// carries the requested OS profile (TTL/hop-limit, MSS, RCVBUF, SO_MARK, source bind).
+// carries the requested OS profile (TTL/hop-limit, MSS, RCVBUF, WINDOW_CLAMP, SO_MARK, source bind).
 struct TcpConnectOptions {
     src_ip:              const u8[:] = "",
     dst_ip:              const u8[:] = "",
@@ -1140,6 +1405,10 @@ struct TcpConnectOptions {
     ttl:                 i32         = 0,
     mss:                 i32         = 0,
     rcvbuf:              i32         = 0,
+    window_clamp:        i32         = 0,
+    notsent_lowat:       u32         = 0,
+    local_port_lo:       u16         = 0,
+    local_port_hi:       u16         = 0,
     tcp_nodelay:         bool        = true,
     keepalive_idle_sec:  i32         = 30,
     keepalive_intvl_sec: i32         = 5,
@@ -1149,8 +1418,31 @@ struct TcpConnectOptions {
     local_bind_addr:     u8[..64]    = [],
 }
 
+// Binary-IP pre-connect TCP socket options avoiding `inet_pton` on hot connect paths.
+struct TcpConnectBinOptions {
+    src_ip:              u8[16] = [0; 16],
+    dst_ip:              u8[16] = [0; 16],
+    src_family:          u8     = 0,
+    dst_family:          u8     = 4,
+    dst_port:            u16    = 0,
+    so_mark:             u32    = 0,
+    ttl:                 i32    = 0,
+    mss:                 i32    = 0,
+    rcvbuf:              i32    = 0,
+    window_clamp:        i32    = 0,
+    notsent_lowat:       u32    = 0,
+    local_port_lo:       u16    = 0,
+    local_port_hi:       u16    = 0,
+    tcp_nodelay:         bool   = true,
+    keepalive_idle_sec:  i32    = 30,
+    keepalive_intvl_sec: i32    = 5,
+    keepalive_cnt:       i32    = 3,
+    user_timeout_ms:     u32    = 15000,
+}
+
 // Begins a non-blocking IPv4/IPv6 TCP connect with pre-connect SYN profile options.
-// Sets out_state (0 = connected, 1 = in progress, -1 = failed) and out_err (mapped errno).
+// Sets out_state (0 = connected, 1 = in progress, -1 = failed) and out_err
+// (0 = ok, 1 = refused, 2 = unreach, 3 = timeout, 4 = EADDRNOTAVAIL, 5 = EMFILE/ENFILE/ENOBUFS/ENOMEM).
 fn tcp_connect_with_options(
     opts:      const TcpConnectOptions&,
     out_state: i32&,
@@ -1171,7 +1463,7 @@ fn tcp_connect_with_options(
     }
     let eff_src = if opts.local_bind_addr.len > 0 { opts.local_bind_addr[..] } else { opts.src_ip };
     let _ = tcp_init();
-    return net_internal::native_tcp_connect_opts_begin(
+    return native_tcp_connect_opts_begin_ex(
         eff_src,
         opts.dst_ip,
         opts.dst_port,
@@ -1179,6 +1471,46 @@ fn tcp_connect_with_options(
         opts.ttl,
         opts.mss,
         opts.rcvbuf,
+        opts.window_clamp,
+        opts.notsent_lowat,
+        opts.local_port_lo,
+        opts.local_port_hi,
+        if opts.tcp_nodelay { 1 } else { 0 },
+        opts.keepalive_idle_sec,
+        opts.keepalive_intvl_sec,
+        opts.keepalive_cnt,
+        opts.user_timeout_ms,
+        out_state,
+        out_err,
+    );
+}
+
+// Begins a non-blocking TCP connect using raw 16-byte binary IPv4/IPv6 addresses without `inet_pton`.
+fn tcp_connect_bin(
+    opts:      const TcpConnectBinOptions&,
+    out_state: i32&,
+    out_err:   i32&,
+) -> i64 {
+    guard (opts.dst_family == 4 || opts.dst_family == 6) && opts.dst_port != 0 else {
+        out_state = -1;
+        out_err = 2;
+        return -1;
+    }
+    let _ = tcp_init();
+    return native_tcp_connect_bin(
+        opts.src_ip[..],
+        opts.src_family,
+        opts.dst_ip[..],
+        opts.dst_family,
+        opts.dst_port,
+        opts.so_mark,
+        opts.ttl,
+        opts.mss,
+        opts.rcvbuf,
+        opts.window_clamp,
+        opts.notsent_lowat,
+        opts.local_port_lo,
+        opts.local_port_hi,
         if opts.tcp_nodelay { 1 } else { 0 },
         opts.keepalive_idle_sec,
         opts.keepalive_intvl_sec,
@@ -1251,6 +1583,18 @@ fn pipe_create(out_read_fd: i64&, out_write_fd: i64&) -> bool {
     return net_internal::native_pipe_create(out_read_fd, out_write_fd) == 0;
 }
 
+// Creates a non-blocking kernel pipe pair sized to `size_bytes` (clamped by pipe-max-size on Linux).
+fn pipe_create_sized(
+    out_read_fd:  i64&,
+    out_write_fd: i64&,
+    size_bytes:   i32 = 1048576,
+) -> bool {
+    out_read_fd = -1;
+    out_write_fd = -1;
+    guard size_bytes > 0 && !net_internal::g_is_wasm_target else { return false; }
+    return native_pipe_create_sized(out_read_fd, out_write_fd, size_bytes) == 0;
+}
+
 // Closes a kernel pipe pair created by pipe_create.
 fn pipe_close(read_fd: i64, write_fd: i64) {
     guard read_fd >= 0 || write_fd >= 0 else { return; }
@@ -1271,6 +1615,78 @@ fn tcp_splice_chunk(
         return -1;
     }
     return net_internal::native_tcp_splice_chunk(src_fd, dst_fd, pipe_r, pipe_w, max_bytes, in_pipe_bytes);
+}
+
+// Splices up to `max_bytes` from `src_fd` to `dst_fd` through a shared worker pipe.
+// Always leaves the shared pipe empty (`FIONREAD == 0`) by spilling any EAGAIN tail into `spill_dst`.
+// Returns: 0 = Ok, 1 = Eof, 2 = WouldBlock, 3 = Spilled (`out_spilled` bytes in `spill_dst`), < 0 = Err.
+fn tcp_splice_burst(
+    src_fd:      i64,
+    dst_fd:      i64,
+    pipe_r:      i64,
+    pipe_w:      i64,
+    max_bytes:   i64,
+    spill_dst:   u8[:],
+    out_moved:   i64&,
+    out_spilled: i64&,
+) -> i32 {
+    out_moved = 0;
+    out_spilled = 0;
+    guard src_fd > 0 && dst_fd > 0 && pipe_r >= 0 && pipe_w >= 0 && max_bytes > 0 else {
+        return -1;
+    }
+    return native_tcp_splice_burst(
+        src_fd, dst_fd, pipe_r, pipe_w, max_bytes, spill_dst, out_moved, out_spilled,
+    );
+}
+
+// ---- AF_UNIX SOCK_SEQPACKET & SCM_RIGHTS FD Passing (Linux) ----------------
+
+// Listens on an `AF_UNIX` `SOCK_SEQPACKET` path (`lstat`-checked unlink before bind, `O_NONBLOCK | O_CLOEXEC`).
+fn unix_seq_listen(path: const u8[:], backlog: i32 = 16) -> i64 {
+    guard path.len > 0 && path.len < 108 else { return -1; }
+    let _ = tcp_init();
+    if net_internal::g_is_wasm_target { return -1; }
+    return native_unix_seq_listen(path, backlog);
+}
+
+// Non-blockingly accepts a `SOCK_SEQPACKET` peer and extracts its UID via `SO_PEERCRED`.
+// Returns fd (> 0), -1 EAGAIN, -3 EMFILE/ENOBUFS/ENOMEM, -4 ECONNABORTED/EINTR, -2 other.
+fn unix_seq_accept_nb(lfd: i64, out_peer_uid: u32&) -> i64 {
+    out_peer_uid = 0xFFFFFFFF;
+    guard lfd > 0 else { return -2; }
+    if net_internal::g_is_wasm_target { return -2; }
+    return native_unix_seq_accept_nb(lfd, out_peer_uid);
+}
+
+// Connects to an `AF_UNIX` `SOCK_SEQPACKET` listener (`SOCK_CLOEXEC`).
+fn unix_seq_connect(path: const u8[:]) -> i64 {
+    guard path.len > 0 && path.len < 108 else { return -1; }
+    let _ = tcp_init();
+    if net_internal::g_is_wasm_target { return -1; }
+    return native_unix_seq_connect(path);
+}
+
+// Sends a metadata message and up to 253 file descriptors over `AF_UNIX` via `SCM_RIGHTS`.
+// Returns metadata bytes sent (>= 0), -2 on WouldBlock, or -1 on error.
+fn scm_send_fds(ufd: i64, meta: const u8[:], fds: const i32[:]) -> i32 {
+    guard ufd > 0 && fds.len <= 253 else { return -1; }
+    if net_internal::g_is_wasm_target { return -1; }
+    return native_scm_send_fds(ufd, meta, fds);
+}
+
+// Receives a metadata message and `SCM_RIGHTS` descriptors (`MSG_CMSG_CLOEXEC`).
+// Closes all received FDs and returns -1 on `MSG_CTRUNC`, `MSG_TRUNC`, or `out_fds` overflow.
+fn scm_recv_fds(
+    ufd:          i64,
+    out_meta:     u8[:],
+    out_fds:      i32[:],
+    out_fd_count: i32&,
+) -> i32 {
+    out_fd_count = 0;
+    guard ufd > 0 else { return -1; }
+    if net_internal::g_is_wasm_target { return -1; }
+    return native_scm_recv_fds(ufd, out_meta, out_fds, out_fd_count);
 }
 
 // Writes newline-separated local host IPv4/IPv6 addresses into `out_buf`.
@@ -1343,8 +1759,7 @@ fn udp_exchange_dual(
         server_ip
     };
     let expected_addr, ok_expected = canonicalize_udp_peer_ip(send_ip);
-    guard ok_expected else { return -1; }
-    guard tcp_init() else { return -1; }
+    guard ok_expected && tcp_init() else { return -1; }
     let flags: i32 = if goose_core::contains_byte(send_ip, ':') { 2 } else { 0 };
     let sock_fd = udp_open_dual("", 0, flags);
     guard sock_fd > 0 else { return -1; }
@@ -1374,14 +1789,14 @@ fn udp_exchange_dual(
         let rem_ns = max(0, deadline_ns - now_ns);
         let rem_ms = min(rem_ns / 1000000, 0x7FFFFFFF) as i32;
         let ready = net_internal::epoll_wait_events_direct(ep, efds[..], eud[..], eev[..], rem_ms);
+        if ready == -4 { continue; }
         if ready < 0 { return -1; }
         if ready == 0 { return -2; }
 
         let got = udp_recvfrom_dual(sock_fd, out_resp, peer_ip[..], peer_len, peer_port);
-        if got == -2 { continue; }
-        if got < 0 { return -1; }
+        if got == -1 { return -1; }
         let plen: i64 = peer_len;
-        if got == 0 || peer_port != server_port || plen <= 0 || plen > peer_ip.len {
+        if got <= 0 || peer_port != server_port || plen <= 0 || plen > peer_ip.len {
             continue;
         }
         let actual_addr, ok_actual = canonicalize_udp_peer_ip(peer_ip[..plen]);

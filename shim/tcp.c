@@ -56,6 +56,7 @@ typedef int SOCKET;
 #include <ifaddrs.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/time.h>
 #include <signal.h>
 #include <errno.h>
@@ -64,6 +65,9 @@ typedef int SOCKET;
 #if defined(__linux__)
 #ifndef MSG_WAITFORONE
 #define MSG_WAITFORONE 0x10000
+#endif
+#ifndef MSG_CMSG_CLOEXEC
+#define MSG_CMSG_CLOEXEC 0x40000000
 #endif
 #ifndef SO_ORIGINAL_DST
 #define SO_ORIGINAL_DST 80
@@ -86,6 +90,15 @@ typedef int SOCKET;
 #ifndef IP_BIND_ADDRESS_NO_PORT
 #define IP_BIND_ADDRESS_NO_PORT 24
 #endif
+#ifndef IP_LOCAL_PORT_RANGE
+#define IP_LOCAL_PORT_RANGE 51
+#endif
+#ifndef TCP_WINDOW_CLAMP
+#define TCP_WINDOW_CLAMP 10
+#endif
+#ifndef TCP_NOTSENT_LOWAT
+#define TCP_NOTSENT_LOWAT 25
+#endif
 #ifndef SO_MARK
 #define SO_MARK 36
 #endif
@@ -97,6 +110,15 @@ typedef int SOCKET;
 #endif
 #ifndef SPLICE_F_NONBLOCK
 #define SPLICE_F_NONBLOCK 2
+#endif
+#ifndef SOL_UDP
+#define SOL_UDP 17
+#endif
+#ifndef UDP_SEGMENT
+#define UDP_SEGMENT 103
+#endif
+#ifndef UDP_GRO
+#define UDP_GRO 104
 #endif
 #endif
 typedef int SOCKET;
@@ -178,12 +200,12 @@ static int slice_to_cstr(wing_bytes_ro s, char *out, size_t max_out) {
     return 0;
 }
 
+#ifdef _WIN32
 static inline int wing_clamp_win_len(int64_t len) {
     if (len <= 0) return 0;
     return len > (int64_t)INT_MAX ? INT_MAX : (int)len;
 }
 
-#ifdef _WIN32
 static inline ULONG wing_clamp_win_ulong(int64_t len, ULONG max_len) {
     if (len <= 0) return 0;
     return len > (int64_t)max_len ? max_len : (ULONG)len;
@@ -689,6 +711,197 @@ uint16_t wing_tcp_get_peer_port(int64_t sock_fd) {
 int32_t wing_tcp_last_error(void) { return 0; }
 void wing_net_pool_lock(void) {}
 void wing_net_pool_unlock(void) {}
+int32_t wing_nofile_limits(int64_t *out_soft, int64_t *out_hard) {
+    if (out_soft) *out_soft = 0;
+    if (out_hard) *out_hard = 0;
+    return -38;
+}
+int64_t wing_fdtable_reserve(int32_t prealloc_fds, int64_t raise_nofile_max) {
+    (void)prealloc_fds;
+    (void)raise_nofile_max;
+    return 0;
+}
+int32_t wing_tcp_send_once(int64_t sock_fd, wing_bytes_ro data) {
+    (void)sock_fd;
+    (void)data;
+    return -38;
+}
+int32_t wing_pipe_create_sized(int64_t *out_read_fd, int64_t *out_write_fd, int32_t size_bytes) {
+    if (out_read_fd) *out_read_fd = -1;
+    if (out_write_fd) *out_write_fd = -1;
+    (void)size_bytes;
+    return -38;
+}
+int32_t wing_tcp_splice_burst(int64_t src_fd, int64_t dst_fd, int64_t pipe_r, int64_t pipe_w, int64_t max_bytes,
+                              wing_bytes_rw spill_dst, int64_t *out_moved, int64_t *out_spilled) {
+    (void)src_fd;
+    (void)dst_fd;
+    (void)pipe_r;
+    (void)pipe_w;
+    (void)max_bytes;
+    (void)spill_dst;
+    if (out_moved) *out_moved = 0;
+    if (out_spilled) *out_spilled = 0;
+    return -38;
+}
+int64_t wing_tcp_connect_opts_begin_ex(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, uint16_t dst_port, uint32_t so_mark,
+                                       int32_t ttl, int32_t mss, int32_t rcvbuf, int32_t window_clamp,
+                                       uint32_t notsent_lowat, uint16_t local_port_lo, uint16_t local_port_hi,
+                                       int32_t tcp_nodelay, int32_t ka_idle, int32_t ka_intvl, int32_t ka_cnt,
+                                       uint32_t user_timeout_ms, int32_t *out_state, int32_t *out_err) {
+    (void)src_ip;
+    (void)dst_ip;
+    (void)dst_port;
+    (void)so_mark;
+    (void)ttl;
+    (void)mss;
+    (void)rcvbuf;
+    (void)window_clamp;
+    (void)notsent_lowat;
+    (void)local_port_lo;
+    (void)local_port_hi;
+    (void)tcp_nodelay;
+    (void)ka_idle;
+    (void)ka_intvl;
+    (void)ka_cnt;
+    (void)user_timeout_ms;
+    if (out_state) *out_state = -1;
+    if (out_err) *out_err = -1;
+    return -38;
+}
+int64_t wing_tcp_connect_bin(wing_bytes_ro src_ip16, uint8_t src_family, wing_bytes_ro dst_ip16, uint8_t dst_family,
+                             uint16_t dst_port, uint32_t so_mark, int32_t ttl, int32_t mss, int32_t rcvbuf,
+                             int32_t window_clamp, uint32_t notsent_lowat, uint16_t local_port_lo,
+                             uint16_t local_port_hi, int32_t tcp_nodelay, int32_t ka_idle, int32_t ka_intvl,
+                             int32_t ka_cnt, uint32_t user_timeout_ms, int32_t *out_state, int32_t *out_err) {
+    (void)src_ip16;
+    (void)src_family;
+    (void)dst_ip16;
+    (void)dst_family;
+    (void)dst_port;
+    (void)so_mark;
+    (void)ttl;
+    (void)mss;
+    (void)rcvbuf;
+    (void)window_clamp;
+    (void)notsent_lowat;
+    (void)local_port_lo;
+    (void)local_port_hi;
+    (void)tcp_nodelay;
+    (void)ka_idle;
+    (void)ka_intvl;
+    (void)ka_cnt;
+    (void)user_timeout_ms;
+    if (out_state) *out_state = -1;
+    if (out_err) *out_err = -1;
+    return -38;
+}
+int64_t wing_tcp_accept_bin(int64_t listener_fd, int32_t need_dst, wing_bytes_rw out_peer_ip16,
+                            uint8_t *out_peer_family, uint16_t *out_peer_port, wing_bytes_rw out_dst_ip16,
+                            uint8_t *out_dst_family, uint16_t *out_dst_port) {
+    (void)listener_fd;
+    (void)need_dst;
+    (void)out_peer_ip16;
+    if (out_peer_family) *out_peer_family = 0;
+    if (out_peer_port) *out_peer_port = 0;
+    (void)out_dst_ip16;
+    if (out_dst_family) *out_dst_family = 0;
+    if (out_dst_port) *out_dst_port = 0;
+    return -38;
+}
+int32_t wing_tcp_accept_batch_bin(int64_t listener_fd, int32_t need_dst, wing_slice_i64 out_fds,
+                                  wing_bytes_rw out_peer_ips, wing_bytes_rw out_peer_fams,
+                                  wing_slice_u16 out_peer_ports, wing_bytes_rw out_dst_ips, wing_bytes_rw out_dst_fams,
+                                  wing_slice_u16 out_dst_ports, int32_t *out_stop_rc) {
+    (void)listener_fd;
+    (void)need_dst;
+    (void)out_fds;
+    (void)out_peer_ips;
+    (void)out_peer_fams;
+    (void)out_peer_ports;
+    (void)out_dst_ips;
+    (void)out_dst_fams;
+    (void)out_dst_ports;
+    if (out_stop_rc) *out_stop_rc = -2;
+    return 0;
+}
+int32_t wing_tcp_getsockname_bin(int64_t sock_fd, wing_bytes_rw out_ip16, uint8_t *out_family, uint16_t *out_port) {
+    (void)sock_fd;
+    (void)out_ip16;
+    if (out_family) *out_family = 0;
+    if (out_port) *out_port = 0;
+    return -38;
+}
+int32_t wing_tcp_getpeername_bin(int64_t sock_fd, wing_bytes_rw out_ip16, uint8_t *out_family, uint16_t *out_port) {
+    (void)sock_fd;
+    (void)out_ip16;
+    if (out_family) *out_family = 0;
+    if (out_port) *out_port = 0;
+    return -38;
+}
+int32_t wing_udp_sendmmsg_dual(int64_t sock_fd, wing_bytes_ro payloads, wing_slice_i32_ro offsets,
+                               wing_slice_i32_ro lengths, wing_bytes_ro ips_flat, wing_bytes_ro families,
+                               wing_slice_u16_ro ports, wing_slice_u16_ro gso_sizes, int32_t count) {
+    (void)sock_fd;
+    (void)payloads;
+    (void)offsets;
+    (void)lengths;
+    (void)ips_flat;
+    (void)families;
+    (void)ports;
+    (void)gso_sizes;
+    (void)count;
+    return -38;
+}
+int32_t wing_udp_recvmmsg_dual(int64_t sock_fd, wing_bytes_rw payloads, int32_t stride, wing_slice_i32 out_lengths,
+                               wing_bytes_rw out_ips_flat, wing_bytes_rw out_families, wing_slice_u16 out_ports,
+                               wing_slice_u16 out_gro_sizes, wing_slice_u32 out_flags, int32_t max_count,
+                               uint32_t timeout_ms) {
+    (void)sock_fd;
+    (void)payloads;
+    (void)stride;
+    (void)out_lengths;
+    (void)out_ips_flat;
+    (void)out_families;
+    (void)out_ports;
+    (void)out_gro_sizes;
+    (void)out_flags;
+    (void)max_count;
+    (void)timeout_ms;
+    return -38;
+}
+int32_t wing_udp_set_gro_batch(int64_t sock_fd, int32_t enable) {
+    (void)sock_fd;
+    (void)enable;
+    return -38;
+}
+int64_t wing_unix_seq_listen(wing_bytes_ro path, int32_t backlog) {
+    (void)path;
+    (void)backlog;
+    return -38;
+}
+int64_t wing_unix_seq_accept_nb(int64_t lfd, uint32_t *out_peer_uid) {
+    (void)lfd;
+    if (out_peer_uid) *out_peer_uid = UINT32_MAX;
+    return -38;
+}
+int64_t wing_unix_seq_connect(wing_bytes_ro path) {
+    (void)path;
+    return -38;
+}
+int32_t wing_scm_send_fds(int64_t ufd, wing_bytes_ro meta, wing_slice_i32_ro fds) {
+    (void)ufd;
+    (void)meta;
+    (void)fds;
+    return -38;
+}
+int32_t wing_scm_recv_fds(int64_t ufd, wing_bytes_rw out_meta, wing_slice_i32 out_fds, int32_t *out_fd_count) {
+    (void)ufd;
+    (void)out_meta;
+    (void)out_fds;
+    if (out_fd_count) *out_fd_count = 0;
+    return -38;
+}
 
 #else
 
@@ -792,6 +1005,7 @@ int32_t wing_tcp_set_nonblocking(int64_t sock_fd, int32_t nonblocking);
 static void wing_prepare_nonblocking_cloexec(SOCKET s);
 
 // Forward declarations for helpers defined later in file.
+static int wing_last_sock_err(void);
 static int wing_parse_ip_sockaddr(const char *ip_str, uint16_t port, int force_family, struct sockaddr_storage *out_ss,
                                   int *out_family, int *out_len);
 static int32_t wing_format_sockaddr_ip_port(const struct sockaddr_storage *ss, wing_bytes_rw out_ip,
@@ -1045,11 +1259,14 @@ int32_t wing_tcp_last_error(void) {
     if (e == 0) return 0;
     if (e == WSAEINTR) return 4;
     if (e == WSAEWOULDBLOCK || e == WSAEINPROGRESS) return 11;
-    if (e == WSAEMFILE || e == WSAENOBUFS || e == WSA_NOT_ENOUGH_MEMORY) return 12;
+    if (e == WSA_NOT_ENOUGH_MEMORY) return 12;
     if (e == WSAEACCES) return 13;
     if (e == WSAEINVAL || e == WSAEFAULT || e == WSAEBADF || e == WSAENOTSOCK || e == WSAEAFNOSUPPORT) return 22;
+    if (e == WSAEMFILE) return 24;
     if (e == WSAENETUNREACH || e == WSAEHOSTUNREACH) return 101;
-    if (e == WSAECONNRESET || e == WSAECONNABORTED || e == WSAESHUTDOWN || e == WSAENOTCONN) return 104;
+    if (e == WSAECONNABORTED) return 103;
+    if (e == WSAECONNRESET || e == WSAESHUTDOWN || e == WSAENOTCONN) return 104;
+    if (e == WSAENOBUFS) return 105;
     if (e == WSAETIMEDOUT) return 110;
     if (e == WSAECONNREFUSED) return 111;
     return e;
@@ -1058,15 +1275,50 @@ int32_t wing_tcp_last_error(void) {
     if (e == 0) return 0;
     if (e == EINTR) return 4;
     if (e == EAGAIN || e == EWOULDBLOCK || e == EINPROGRESS) return 11;
-    if (e == ENOMEM || e == ENOBUFS || e == EMFILE || e == ENFILE) return 12;
+    if (e == ENOMEM) return 12;
     if (e == EACCES || e == EPERM) return 13;
     if (e == EINVAL || e == EBADF || e == ENOTSOCK || e == EFAULT || e == EAFNOSUPPORT) return 22;
+    if (e == EMFILE || e == ENFILE) return 24;
     if (e == EPIPE) return 32;
     if (e == ENETUNREACH || e == EHOSTUNREACH) return 101;
-    if (e == ECONNRESET || e == ECONNABORTED || e == ESHUTDOWN || e == ENOTCONN) return 104;
+    if (e == ECONNABORTED) return 103;
+    if (e == ECONNRESET || e == ESHUTDOWN || e == ENOTCONN) return 104;
+    if (e == ENOBUFS) return 105;
     if (e == ETIMEDOUT) return 110;
     if (e == ECONNREFUSED) return 111;
     return e;
+#endif
+}
+
+static void wing_close_preserve_errno(SOCKET s) {
+#ifdef _WIN32
+    int saved = WSAGetLastError();
+    closesocket(s);
+    WSASetLastError(saved);
+#else
+    int saved = errno;
+    closesocket(s);
+    errno = saved;
+#endif
+}
+
+static int64_t wing_classify_accept_err(int err) {
+#ifdef _WIN32
+    if (err == WSAEWOULDBLOCK) return -1;
+    if (err == WSAEMFILE || err == WSAENOBUFS || err == WSA_NOT_ENOUGH_MEMORY) return -3;
+    if (err == WSAECONNABORTED || err == WSAEINTR) return -4;
+    return -2;
+#else
+    if (err == EAGAIN || err == EWOULDBLOCK) return -1;
+    if (err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM) return -3;
+    if (err == ECONNABORTED || err == EINTR
+#ifdef EPROTO
+        || err == EPROTO
+#endif
+    ) {
+        return -4;
+    }
+    return -2;
 #endif
 }
 
@@ -1541,6 +1793,30 @@ int32_t wing_tcp_send(int64_t sock_fd, wing_bytes_ro data) {
     }
     int64_t total_written = data.len - (int64_t)remaining;
     return total_written > (int64_t)INT32_MAX ? INT32_MAX : (int32_t)total_written;
+}
+
+// Performs a single non-blocking send syscall without looping after partial writes.
+int32_t wing_tcp_send_once(int64_t sock_fd, wing_bytes_ro data) {
+    if (data.data == NULL || data.len <= 0) return 0;
+    if (sock_fd <= 0) return -1;
+    SOCKET s = (SOCKET)sock_fd;
+#ifdef _WIN32
+    int sent = send(s, (const char *)data.data, wing_clamp_win_len(data.len), 0);
+    if (sent < 0) {
+        return (WSAGetLastError() == WSAEWOULDBLOCK) ? -2 : -1;
+    }
+    return (int32_t)sent;
+#else
+    size_t req_len = data.len > (int64_t)INT32_MAX ? (size_t)INT32_MAX : (size_t)data.len;
+    ssize_t sent = 0;
+    do {
+        sent = send((int)s, data.data, req_len, MSG_NOSIGNAL);
+    } while (sent < 0 && errno == EINTR);
+    if (sent < 0) {
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    }
+    return (int32_t)sent;
+#endif
 }
 
 // Receives bytes from socket into slice buffer.
@@ -2050,37 +2326,30 @@ int32_t wing_tcp_set_nonblocking(int64_t sock_fd, int32_t nonblocking) {
 }
 
 // Accepts an incoming connection immediately in non-blocking mode without timeout.
-// Returns socket fd (> 0), 0 if no pending connections (EAGAIN/EWOULDBLOCK), or -1 on error.
+// Returns socket fd (> 0), -1 on EAGAIN/EWOULDBLOCK, -3 on EMFILE/ENFILE/ENOBUFS/ENOMEM,
+// -4 on ECONNABORTED/EPROTO/EINTR, or -2 on other errors.
 int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
 #ifdef _WIN32
-    if (listener_fd <= 0) return -1;
+    if (listener_fd <= 0) return -2;
 #else
-    if (listener_fd < 0) return -1;
+    if (listener_fd < 0) return -2;
 #endif
     SOCKET l = (SOCKET)listener_fd;
     int ready = wing_wait_fd(l, 0, 0);
-    if (ready <= 0) {
-        return ready == 0 ? 0 : -1;
-    }
+    if (ready == 0) return -1;
+    if (ready < 0) return wing_classify_accept_err(wing_last_sock_err());
 
 #if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
     int client_sock = accept4((int)l, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (client_sock < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
-        return -1;
+        return wing_classify_accept_err(errno);
     }
     client_sock = wing_avoid_fd_zero(client_sock);
-    if (client_sock < 0) return -1;
+    if (client_sock < 0) return -2;
 #else
     SOCKET client_sock = accept(l, NULL, NULL);
     if (client_sock == INVALID_SOCKET) {
-#ifdef _WIN32
-        int err = WSAGetLastError();
-        if (err == WSAEWOULDBLOCK) return 0;
-#else
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
-#endif
-        return -1;
+        return wing_classify_accept_err(wing_last_sock_err());
     }
 #ifdef _WIN32
     SetHandleInformation((HANDLE)client_sock, HANDLE_FLAG_INHERIT, 0);
@@ -2088,10 +2357,10 @@ int64_t wing_tcp_accept_nonblocking(int64_t listener_fd) {
     ioctlsocket(client_sock, FIONBIO, &mode);
 #else
     client_sock = wing_avoid_fd_zero(client_sock);
-    if (client_sock == INVALID_SOCKET) return -1;
+    if (client_sock == INVALID_SOCKET) return -2;
     wing_set_cloexec(client_sock);
     int flags = fcntl(client_sock, F_GETFL, 0);
-    fcntl(client_sock, F_SETFL, flags | O_NONBLOCK);
+    if (flags >= 0) (void)fcntl(client_sock, F_SETFL, flags | O_NONBLOCK);
 #endif
 #endif
 
@@ -2163,7 +2432,8 @@ int32_t wing_epoll_del(int64_t epfd, int64_t sock_fd) {
 
 static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_slice_u64 out_udata,
                                     wing_slice_u32 out_events, int has_events, int32_t timeout_ms) {
-    if (epfd < 0 || out_udata.data == NULL || out_udata.len <= 0) return 0;
+    if (epfd < 0) return -1;
+    if (out_udata.data == NULL || out_udata.len <= 0) return 0;
     int64_t lim = out_udata.len;
     if (has_events) {
         if (out_events.data == NULL || out_events.len <= 0) return 0;
@@ -2172,7 +2442,8 @@ static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_s
     int max_ev = (int)(lim < 1024 ? lim : 1024);
     struct epoll_event evs[1024];
     int n = epoll_wait((int)epfd, evs, max_ev, timeout_ms);
-    if (n <= 0) return 0;
+    if (n < 0) return (errno == EINTR) ? -4 : -1;
+    if (n == 0) return 0;
     for (int i = 0; i < n; i++) {
         if (out_fds.data != NULL && i < out_fds.len) {
             out_fds.data[i] = -1;
@@ -2360,7 +2631,8 @@ int32_t wing_epoll_del(int64_t epfd, int64_t sock_fd) {
 
 static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_slice_u64 out_udata,
                                     wing_slice_u32 out_events, int has_events, int32_t timeout_ms) {
-    if (epfd < 0 || out_udata.data == NULL || out_udata.len <= 0) return 0;
+    if (epfd < 0) return -1;
+    if (out_udata.data == NULL || out_udata.len <= 0) return 0;
     int64_t lim = out_udata.len;
     if (has_events) {
         if (out_events.data == NULL || out_events.len <= 0) return 0;
@@ -2378,7 +2650,8 @@ static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_s
         pts = &ts;
     }
     int n = kevent((int)epfd, NULL, 0, kevs, max_ev, pts);
-    if (n <= 0) return 0;
+    if (n < 0) return (errno == EINTR) ? -4 : -1;
+    if (n == 0) return 0;
     for (int i = 0; i < n; i++) {
         if (out_fds.data != NULL && i < out_fds.len) {
             out_fds.data[i] = (int64_t)kevs[i].ident;
@@ -2540,7 +2813,7 @@ int32_t wing_epoll_del(int64_t epfd, int64_t sock_fd) {
 
 static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_slice_u64 out_udata,
                                     wing_slice_u32 out_events, int has_events, int32_t timeout_ms) {
-    if (epfd <= 0) return 0;
+    if (epfd <= 0) return -1;
     int limit = (out_udata.data != NULL && out_udata.len > 0) ? (int)out_udata.len : 0;
     if (has_events) {
         if (out_events.data == NULL || out_events.len <= 0) return 0;
@@ -2553,7 +2826,7 @@ static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_s
 
     wing_hslot_t *slot = NULL;
     wing_poll_ctx_t *ctx = (wing_poll_ctx_t *)wing_ht_acquire(&g_win_poll_table, (uint64_t)epfd, &slot);
-    if (!ctx) return 0;
+    if (!ctx) return -1;
 
     WSAPOLLFD small_pfd[64];
     uint64_t small_ud[64];
@@ -2592,7 +2865,13 @@ static int32_t wing_epoll_wait_impl(int64_t epfd, wing_slice_i64 out_fds, wing_s
     wing_ht_release(slot);
 
     int res = WSAPoll(pfd, (ULONG)count, timeout_ms);
-    if (res <= 0) {
+    if (res < 0) {
+        int err = WSAGetLastError();
+        free(heap_pfd);
+        free(heap_ud);
+        return (err == WSAEINTR) ? -4 : -1;
+    }
+    if (res == 0) {
         free(heap_pfd);
         free(heap_ud);
         return 0;
@@ -2652,16 +2931,77 @@ int64_t wing_online_cpu_count(void) {
 #endif
 }
 
-// Pins current calling thread to pre-computed CPU core ID (stride computed in Goose net::set_cpu_affinity).
+// Pins calling thread to the `(cpu_id % allowed_count)`-th allowed CPU in the current affinity mask.
+// Uses dynamic CPU_ALLOC/CPU_FREE on Linux so cgroup/taskset masks and >1024 CPU hosts are respected.
 int32_t wing_set_cpu_affinity(int64_t cpu_id) {
     if (cpu_id < 0) return -1;
 #if defined(__linux__)
-    if (cpu_id >= CPU_SETSIZE) return -1;
-    cpu_set_t cpuset;
-    CPU_ZERO(&cpuset);
-    CPU_SET((int)cpu_id, &cpuset);
-    return pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+    long conf = sysconf(_SC_NPROCESSORS_CONF);
+    if (conf <= 0) conf = sysconf(_SC_NPROCESSORS_ONLN);
+    size_t ncpus = (conf > 1024) ? (size_t)conf : 1024U;
+    cpu_set_t *allowed = NULL;
+    size_t sz = 0;
+    while (ncpus <= 65536U) {
+        allowed = CPU_ALLOC(ncpus);
+        if (!allowed) return -1;
+        sz = CPU_ALLOC_SIZE(ncpus);
+        CPU_ZERO_S(sz, allowed);
+        if (sched_getaffinity(0, sz, allowed) == 0) break;
+        int err = errno;
+        CPU_FREE(allowed);
+        allowed = NULL;
+        if (err != EINVAL) return -1;
+        ncpus *= 2U;
+    }
+    if (!allowed) return -1;
+
+    int allowed_count = CPU_COUNT_S(sz, allowed);
+    if (allowed_count <= 0) {
+        CPU_FREE(allowed);
+        return -1;
+    }
+    int pick_idx = (int)(cpu_id % (int64_t)allowed_count);
+    int chosen_cpu = -1;
+    int seen = 0;
+    for (size_t i = 0; i < ncpus; i++) {
+        if (CPU_ISSET_S(i, sz, allowed)) {
+            if (seen == pick_idx) {
+                chosen_cpu = (int)i;
+                break;
+            }
+            seen++;
+        }
+    }
+    CPU_FREE(allowed);
+    if (chosen_cpu < 0) return -1;
+
+    cpu_set_t *target = CPU_ALLOC(ncpus);
+    if (!target) return -1;
+    CPU_ZERO_S(sz, target);
+    CPU_SET_S((size_t)chosen_cpu, sz, target);
+    int rc = sched_setaffinity(0, sz, target);
+    CPU_FREE(target);
+    return rc == 0 ? 0 : -1;
 #elif defined(_WIN32)
+    DWORD_PTR proc_mask = 0;
+    DWORD_PTR sys_mask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) && proc_mask != 0) {
+        int allowed_count = 0;
+        for (int i = 0; i < 64; i++) {
+            if ((proc_mask & (((DWORD_PTR)1) << i)) != 0) allowed_count++;
+        }
+        int pick_idx = (int)(cpu_id % (int64_t)allowed_count);
+        int seen = 0;
+        for (int i = 0; i < 64; i++) {
+            if ((proc_mask & (((DWORD_PTR)1) << i)) != 0) {
+                if (seen == pick_idx) {
+                    DWORD_PTR mask = ((DWORD_PTR)1) << i;
+                    return SetThreadAffinityMask(GetCurrentThread(), mask) != 0 ? 0 : -1;
+                }
+                seen++;
+            }
+        }
+    }
     if (cpu_id >= 64) return -1;
     DWORD_PTR mask = ((DWORD_PTR)1) << cpu_id;
     return SetThreadAffinityMask(GetCurrentThread(), mask) != 0 ? 0 : -1;
@@ -2671,18 +3011,109 @@ int32_t wing_set_cpu_affinity(int64_t cpu_id) {
 #endif
 }
 
-// Binds listener socket incoming queue to pre-computed CPU core ID (SO_INCOMING_CPU on Linux).
+// Binds listener socket incoming queue to specific CPU core ID (or -1 to clear) via SO_INCOMING_CPU.
 int32_t wing_tcp_set_incoming_cpu(int64_t sock_fd, int64_t cpu_id) {
-    if (sock_fd <= 0 || cpu_id < 0) return -1;
+    if (sock_fd <= 0 || cpu_id < -1 || cpu_id > (int64_t)INT_MAX) return -1;
 #if defined(__linux__)
 #ifndef SO_INCOMING_CPU
 #define SO_INCOMING_CPU 49
 #endif
     int cpu = (int)cpu_id;
-    return setsockopt((int)sock_fd, SOL_SOCKET, SO_INCOMING_CPU, &cpu, sizeof(cpu));
+    return setsockopt((int)sock_fd, SOL_SOCKET, SO_INCOMING_CPU, &cpu, sizeof(cpu)) == 0 ? 0 : -1;
 #else
     (void)sock_fd;
     (void)cpu_id;
+    return 0;
+#endif
+}
+
+// Queries RLIMIT_NOFILE soft and hard limits on POSIX.
+int32_t wing_nofile_limits(int64_t *out_soft, int64_t *out_hard) {
+    if (out_soft) *out_soft = 0;
+    if (out_hard) *out_hard = 0;
+#if !defined(_WIN32)
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return -1;
+    if (out_soft) {
+        *out_soft = (rl.rlim_cur == RLIM_INFINITY || (uint64_t)rl.rlim_cur > (uint64_t)INT64_MAX)
+                        ? INT64_MAX
+                        : (int64_t)rl.rlim_cur;
+    }
+    if (out_hard) {
+        *out_hard = (rl.rlim_max == RLIM_INFINITY || (uint64_t)rl.rlim_max > (uint64_t)INT64_MAX)
+                        ? INT64_MAX
+                        : (int64_t)rl.rlim_max;
+    }
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+// Raises RLIMIT_NOFILE soft limit (up to raise_nofile_max and hard limit) and pre-expands the kernel
+// fdtable via F_DUPFD_CLOEXEC + close before worker threads spawn to avoid synchronize_rcu() accept stalls.
+int64_t wing_fdtable_reserve(int32_t prealloc_fds, int64_t raise_nofile_max) {
+#if !defined(_WIN32)
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return -1;
+
+    if (raise_nofile_max > 0) {
+        rlim_t want = (rlim_t)raise_nofile_max;
+        rlim_t target_soft = rl.rlim_cur;
+        if (rl.rlim_max == RLIM_INFINITY) {
+            if (want > target_soft) target_soft = want;
+        } else {
+            rlim_t capped = want < rl.rlim_max ? want : rl.rlim_max;
+            if (capped > target_soft) target_soft = capped;
+        }
+        if (target_soft > rl.rlim_cur) {
+            struct rlimit nr;
+            nr.rlim_cur = target_soft;
+            nr.rlim_max = rl.rlim_max;
+            if (setrlimit(RLIMIT_NOFILE, &nr) == 0) {
+                rl.rlim_cur = target_soft;
+            } else if (prealloc_fds > 0) {
+                rlim_t fb = (rlim_t)prealloc_fds + 64U;
+                if (rl.rlim_max != RLIM_INFINITY && fb > rl.rlim_max) fb = rl.rlim_max;
+                if (fb > rl.rlim_cur) {
+                    nr.rlim_cur = fb;
+                    if (setrlimit(RLIMIT_NOFILE, &nr) == 0) {
+                        rl.rlim_cur = fb;
+                    }
+                }
+            }
+        }
+    }
+
+    if (prealloc_fds <= 0) return 0;
+    int64_t soft = (rl.rlim_cur == RLIM_INFINITY || (uint64_t)rl.rlim_cur > (uint64_t)INT32_MAX) ? (int64_t)INT32_MAX
+                                                                                                 : (int64_t)rl.rlim_cur;
+    if (soft <= 1) return 0;
+    int64_t cap = (int64_t)prealloc_fds;
+    if (cap > soft - 1) cap = soft - 1;
+    int target_fd = (int)(cap - 1);
+
+    int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (devnull < 0) return -1;
+    int ok = 0;
+    if (fcntl(target_fd, F_GETFD) >= 0) {
+        ok = 1;
+    } else {
+#ifdef F_DUPFD_CLOEXEC
+        int high_fd = fcntl(devnull, F_DUPFD_CLOEXEC, target_fd);
+#else
+        int high_fd = fcntl(devnull, F_DUPFD, target_fd);
+#endif
+        if (high_fd >= 0) {
+            close(high_fd);
+            ok = 1;
+        }
+    }
+    close(devnull);
+    return ok ? cap : -1;
+#else
+    (void)prealloc_fds;
+    (void)raise_nofile_max;
     return 0;
 #endif
 }
@@ -2831,13 +3262,18 @@ int32_t wing_udp_sendto(int64_t sock_fd, wing_bytes_ro data, wing_bytes_ro host,
 
 #ifdef _WIN32
     int res = sendto(s, (const char *)data.data, wing_clamp_win_len(data.len), 0, (struct sockaddr *)&ss, ss_len);
+    return (int32_t)res;
 #else
-    int res = (int)sendto(s, data.data, (size_t)data.len, MSG_NOSIGNAL, (struct sockaddr *)&ss, (socklen_t)ss_len);
+    ssize_t res = 0;
+    do {
+        res = sendto(s, data.data, (size_t)data.len, MSG_NOSIGNAL, (struct sockaddr *)&ss, (socklen_t)ss_len);
+    } while (res < 0 && errno == EINTR);
+    return res > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)res;
 #endif
-    return res;
 }
 
-// Receives a UDP datagram (IPv4 or IPv6) with timeout. Returns bytes read, -2 on timeout, or -1 on error.
+// Receives a UDP datagram (IPv4 or IPv6) with timeout. Returns bytes read, -2 on timeout/WouldBlock, or -1 on error.
+// Writes `peer_ip4` in host byte order (e.g. 0x7F000001 for 127.0.0.1).
 int32_t wing_udp_recvfrom(int64_t sock_fd, wing_bytes_rw buf, uint32_t timeout_ms, uint32_t *peer_ip4,
                           uint16_t *peer_port) {
     if (sock_fd <= 0 || buf.data == NULL || buf.len <= 0) {
@@ -2859,30 +3295,39 @@ int32_t wing_udp_recvfrom(int64_t sock_fd, wing_bytes_rw buf, uint32_t timeout_m
     memset(&peer_ss, 0, sizeof(peer_ss));
 #ifdef _WIN32
     int addr_len = (int)sizeof(peer_ss);
+    int res = recvfrom(s, (char *)buf.data, wing_clamp_win_len(buf.len), 0, (struct sockaddr *)&peer_ss, &addr_len);
+    if (res < 0) {
+        return (WSAGetLastError() == WSAEWOULDBLOCK) ? -2 : -1;
+    }
 #else
     socklen_t addr_len = (socklen_t)sizeof(peer_ss);
+    ssize_t res = 0;
+    size_t req_len = buf.len > (int64_t)INT32_MAX ? (size_t)INT32_MAX : (size_t)buf.len;
+    do {
+        res = recvfrom(s, (char *)buf.data, req_len, 0, (struct sockaddr *)&peer_ss, &addr_len);
+    } while (res < 0 && errno == EINTR);
+    if (res < 0) {
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    }
 #endif
-    int res = recvfrom(s, (char *)buf.data, wing_clamp_win_len(buf.len), 0, (struct sockaddr *)&peer_ss, &addr_len);
-    if (res >= 0) {
-        if (peer_ss.ss_family == AF_INET) {
-            const struct sockaddr_in *s4 = (const struct sockaddr_in *)&peer_ss;
-            if (peer_port) *peer_port = ntohs(s4->sin_port);
-            if (peer_ip4) *peer_ip4 = s4->sin_addr.s_addr;
-        } else if (peer_ss.ss_family == AF_INET6) {
-            const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&peer_ss;
-            if (peer_port) *peer_port = ntohs(s6->sin6_port);
-            if (peer_ip4) {
-                if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
-                    uint32_t ip4 = 0;
-                    memcpy(&ip4, &s6->sin6_addr.s6_addr[12], 4);
-                    *peer_ip4 = ip4;
-                } else {
-                    *peer_ip4 = 0;
-                }
+    if (peer_ss.ss_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)&peer_ss;
+        if (peer_port) *peer_port = ntohs(s4->sin_port);
+        if (peer_ip4) *peer_ip4 = ntohl(s4->sin_addr.s_addr);
+    } else if (peer_ss.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&peer_ss;
+        if (peer_port) *peer_port = ntohs(s6->sin6_port);
+        if (peer_ip4) {
+            if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
+                uint32_t ip4_net = 0;
+                memcpy(&ip4_net, &s6->sin6_addr.s6_addr[12], 4);
+                *peer_ip4 = ntohl(ip4_net);
+            } else {
+                *peer_ip4 = 0;
             }
         }
     }
-    return res;
+    return (int32_t)res;
 }
 
 int32_t wing_udp_set_ecn(int64_t sock_fd, int32_t enable) {
@@ -2941,15 +3386,21 @@ int32_t wing_udp_set_gro(int64_t sock_fd, int32_t enable) {
     /* Single-datagram receive APIs cannot preserve UDP_GRO segment boundaries. */
     if (enable) return -38;
 #if defined(__linux__)
-#ifndef SOL_UDP
-#define SOL_UDP 17
-#endif
-#ifndef UDP_GRO
-#define UDP_GRO 104
-#endif
     int val = 0;
     return setsockopt((int)sock_fd, SOL_UDP, UDP_GRO, &val, sizeof(val)) == 0 ? 0 : -errno;
 #else
+    return -38;
+#endif
+}
+
+// Enables or disables Linux UDP_GRO for callers consuming UDP_GRO cmsg via wing_udp_recvmmsg_dual.
+int32_t wing_udp_set_gro_batch(int64_t sock_fd, int32_t enable) {
+    if (sock_fd <= 0) return -22;
+#if defined(__linux__)
+    int val = enable ? 1 : 0;
+    return setsockopt((int)sock_fd, SOL_UDP, UDP_GRO, &val, sizeof(val)) == 0 ? 0 : -errno;
+#else
+    (void)enable;
     return -38;
 #endif
 }
@@ -3067,7 +3518,7 @@ int32_t wing_udp_recvfrom_meta(int64_t sock_fd, wing_bytes_rw out_buf, wing_byte
 #endif
 }
 
-// Sends a UDP datagram directly to remote IPv4 (network byte order) and port.
+// Sends a UDP datagram directly to remote IPv4 (host byte order, e.g. 0x7F000001) and port.
 int32_t wing_udp_sendto_ip4(int64_t sock_fd, wing_bytes_ro data, uint32_t peer_ip4, uint16_t peer_port) {
     if (sock_fd <= 0 || data.data == NULL || data.len < 0) {
         return -1;
@@ -3078,15 +3529,26 @@ int32_t wing_udp_sendto_ip4(int64_t sock_fd, wing_bytes_ro data, uint32_t peer_i
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_port = htons(peer_port);
-    addr.sin_addr.s_addr = peer_ip4;
+    addr.sin_addr.s_addr = htonl(peer_ip4);
 
-    int res = sendto(s, (const char *)data.data, wing_clamp_win_len(data.len), MSG_NOSIGNAL, (struct sockaddr *)&addr,
-                     sizeof(addr));
-    return res;
+#ifdef _WIN32
+    int res = sendto(s, (const char *)data.data, wing_clamp_win_len(data.len), 0, (struct sockaddr *)&addr,
+                     (int)sizeof(addr));
+    if (res < 0 && WSAGetLastError() == WSAEWOULDBLOCK) return -2;
+    return (int32_t)res;
+#else
+    ssize_t res = 0;
+    do {
+        res = sendto(s, (const char *)data.data, (size_t)data.len, MSG_NOSIGNAL, (struct sockaddr *)&addr,
+                     (socklen_t)sizeof(addr));
+    } while (res < 0 && errno == EINTR);
+    if (res < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -2;
+    return res > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)res;
+#endif
 }
 
 // Batched UDP datagram transmission (sendmmsg on Linux, sendto loop fallback on Windows/POSIX).
-// Amortizes syscall transitions up to 32 packets per invocation.
+// Expects `ips` in host byte order (matching net/udp.goose). Amortizes up to 32 packets per call.
 int32_t wing_udp_sendmmsg(int64_t sock_fd, wing_bytes_ro payloads, wing_slice_i32_ro lengths, wing_slice_u32_ro ips,
                           wing_slice_u16_ro ports, int32_t count) {
     if (sock_fd < 0 || count <= 0 || count > 32) return -1;
@@ -3108,7 +3570,7 @@ int32_t wing_udp_sendmmsg(int64_t sock_fd, wing_bytes_ro payloads, wing_slice_i3
         if (pkt_len < 0 || pkt_len > 1472 || offset + pkt_len > payloads.len) return -1;
         addrs[i].sin_family = AF_INET;
         addrs[i].sin_port = htons(ports.data[i]);
-        addrs[i].sin_addr.s_addr = ips.data[i];
+        addrs[i].sin_addr.s_addr = htonl(ips.data[i]);
         iovecs[i].iov_base = (void *)(payloads.data + offset);
         iovecs[i].iov_len = (size_t)pkt_len;
         msgs[i].msg_hdr.msg_name = &addrs[i];
@@ -3116,7 +3578,10 @@ int32_t wing_udp_sendmmsg(int64_t sock_fd, wing_bytes_ro payloads, wing_slice_i3
         msgs[i].msg_hdr.msg_iov = &iovecs[i];
         msgs[i].msg_hdr.msg_iovlen = 1;
     }
-    int res = sendmmsg((int)sock_fd, msgs, (unsigned int)count, MSG_NOSIGNAL);
+    int res = 0;
+    do {
+        res = sendmmsg((int)sock_fd, msgs, (unsigned int)count, MSG_NOSIGNAL);
+    } while (res < 0 && errno == EINTR);
     return res >= 0 ? (int32_t)res : -1;
 #else
     (void)sock_fd;
@@ -3130,6 +3595,7 @@ int32_t wing_udp_sendmmsg(int64_t sock_fd, wing_bytes_ro payloads, wing_slice_i3
 }
 
 // Batched UDP datagram reception (recvmmsg on Linux; net/udp.goose handles non-Linux fallback).
+// Populates `ips` in host byte order (e.g. 0x7F000001).
 int32_t wing_udp_recvmmsg(int64_t sock_fd, wing_bytes_rw payloads, wing_slice_i32 lengths, wing_slice_u32 ips,
                           wing_slice_u16 ports, int32_t max_count, uint32_t timeout_ms) {
     if (sock_fd < 0 || max_count <= 0 || max_count > 32) return -1;
@@ -3178,13 +3644,261 @@ int32_t wing_udp_recvmmsg(int64_t sock_fd, wing_bytes_rw payloads, wing_slice_i3
     }
     for (int i = 0; i < res; i++) {
         lengths.data[i] = (int32_t)msgs[i].msg_len;
-        ips.data[i] = addrs[i].sin_addr.s_addr;
+        ips.data[i] = ntohl(addrs[i].sin_addr.s_addr);
         ports.data[i] = ntohs(addrs[i].sin_port);
     }
     return (int32_t)res;
 #else
     (void)timeout_ms;
     return -38;
+#endif
+}
+
+static int32_t wing_sockaddr_to_bin(const struct sockaddr_storage *ss, uint8_t out_ip[16], uint16_t *out_port);
+static int wing_bin_to_sockaddr(const uint8_t ip16[16], uint8_t family, uint16_t port, int sock_is_v6,
+                                struct sockaddr_storage *out_ss, int *out_family, int *out_len);
+
+// Caller-buffered dual-stack batched UDP send (sendmmsg + per-msg UDP_SEGMENT cmsg on Linux).
+int32_t wing_udp_sendmmsg_dual(int64_t sock_fd, wing_bytes_ro payloads, wing_slice_i32_ro offsets,
+                               wing_slice_i32_ro lengths, wing_bytes_ro ips_flat, wing_bytes_ro families,
+                               wing_slice_u16_ro ports, wing_slice_u16_ro gso_sizes, int32_t count) {
+    if (sock_fd <= 0 || count <= 0 || count > 64) return -1;
+    if (!payloads.data || !offsets.data || !lengths.data || !ips_flat.data || !families.data || !ports.data) {
+        return -1;
+    }
+    if (offsets.len < count || lengths.len < count || ips_flat.len < (int64_t)count * 16 || families.len < count ||
+        ports.len < count) {
+        return -1;
+    }
+    if (gso_sizes.data != NULL && gso_sizes.len < count) return -1;
+
+    int sock_is_v6 = wing_sock_is_af_inet6((SOCKET)sock_fd);
+#if defined(__linux__)
+    struct mmsghdr msgs[64];
+    struct iovec iovecs[64];
+    struct sockaddr_storage addrs[64];
+    union {
+        struct cmsghdr align;
+        unsigned char buf[CMSG_SPACE(sizeof(uint16_t))];
+    } ctrls[64];
+    memset(msgs, 0, (size_t)count * sizeof(msgs[0]));
+    memset(iovecs, 0, (size_t)count * sizeof(iovecs[0]));
+
+    for (int32_t i = 0; i < count; i++) {
+        int32_t off = offsets.data[i];
+        int32_t len = lengths.data[i];
+        if (off < 0 || len < 0 || (int64_t)off + (int64_t)len > payloads.len) return -1;
+        int fam = 0;
+        int alen = 0;
+        if (wing_bin_to_sockaddr(ips_flat.data + (int64_t)i * 16, families.data[i], ports.data[i], sock_is_v6,
+                                 &addrs[i], &fam, &alen) != 0) {
+            return -1;
+        }
+        iovecs[i].iov_base = (void *)(payloads.data + off);
+        iovecs[i].iov_len = (size_t)len;
+        msgs[i].msg_hdr.msg_name = &addrs[i];
+        msgs[i].msg_hdr.msg_namelen = (socklen_t)alen;
+        msgs[i].msg_hdr.msg_iov = &iovecs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1;
+        uint16_t gso = (gso_sizes.data != NULL) ? gso_sizes.data[i] : 0;
+        if (gso > 0) {
+            memset(ctrls[i].buf, 0, sizeof(ctrls[i].buf));
+            msgs[i].msg_hdr.msg_control = ctrls[i].buf;
+            msgs[i].msg_hdr.msg_controllen = CMSG_SPACE(sizeof(uint16_t));
+            struct cmsghdr *cm = CMSG_FIRSTHDR(&msgs[i].msg_hdr);
+            cm->cmsg_level = SOL_UDP;
+            cm->cmsg_type = UDP_SEGMENT;
+            cm->cmsg_len = CMSG_LEN(sizeof(uint16_t));
+            memcpy(CMSG_DATA(cm), &gso, sizeof(gso));
+        }
+    }
+    int res = 0;
+    do {
+        res = sendmmsg((int)sock_fd, msgs, (unsigned int)count, MSG_NOSIGNAL);
+    } while (res < 0 && errno == EINTR);
+    if (res < 0) {
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    }
+    return (int32_t)res;
+#else
+    int32_t sent_msgs = 0;
+    for (int32_t i = 0; i < count; i++) {
+        int32_t off = offsets.data[i];
+        int32_t len = lengths.data[i];
+        if (off < 0 || len < 0 || (int64_t)off + (int64_t)len > payloads.len) return sent_msgs > 0 ? sent_msgs : -1;
+        struct sockaddr_storage ss;
+        int fam = 0;
+        int alen = 0;
+        if (wing_bin_to_sockaddr(ips_flat.data + (int64_t)i * 16, families.data[i], ports.data[i], sock_is_v6, &ss,
+                                 &fam, &alen) != 0) {
+            return sent_msgs > 0 ? sent_msgs : -1;
+        }
+        uint16_t gso = (gso_sizes.data != NULL) ? gso_sizes.data[i] : 0;
+        int32_t pos = 0;
+        int32_t step = (gso > 0 && (int32_t)gso < len) ? (int32_t)gso : len;
+        do {
+            int32_t chunk = (len - pos > step) ? step : (len - pos);
+#ifdef _WIN32
+            int r = sendto((SOCKET)sock_fd, (const char *)(payloads.data + off + pos), chunk, 0, (struct sockaddr *)&ss,
+                           alen);
+            if (r < 0) {
+                if (WSAGetLastError() == WSAEWOULDBLOCK) return sent_msgs > 0 ? sent_msgs : -2;
+                return sent_msgs > 0 ? sent_msgs : -1;
+            }
+#else
+            ssize_t r = 0;
+            do {
+                r = sendto((int)sock_fd, payloads.data + off + pos, (size_t)chunk, MSG_NOSIGNAL, (struct sockaddr *)&ss,
+                           (socklen_t)alen);
+            } while (r < 0 && errno == EINTR);
+            if (r < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return sent_msgs > 0 ? sent_msgs : -2;
+                return sent_msgs > 0 ? sent_msgs : -1;
+            }
+#endif
+            pos += chunk;
+        } while (pos < len);
+        sent_msgs++;
+    }
+    return sent_msgs;
+#endif
+}
+
+// Caller-buffered dual-stack batched UDP receive (recvmmsg + MSG_TRUNC + UDP_GRO cmsg on Linux).
+// `out_flags[i]` bit 0 is set when the kernel flagged MSG_TRUNC.
+int32_t wing_udp_recvmmsg_dual(int64_t sock_fd, wing_bytes_rw payloads, int32_t stride, wing_slice_i32 out_lengths,
+                               wing_bytes_rw out_ips_flat, wing_bytes_rw out_families, wing_slice_u16 out_ports,
+                               wing_slice_u16 out_gro_sizes, wing_slice_u32 out_flags, int32_t max_count,
+                               uint32_t timeout_ms) {
+    if (sock_fd <= 0 || stride <= 0 || max_count <= 0 || max_count > 64) return -1;
+    if (!payloads.data || !out_lengths.data || !out_ips_flat.data || !out_families.data || !out_ports.data ||
+        !out_gro_sizes.data || !out_flags.data) {
+        return -1;
+    }
+    if ((int64_t)max_count * (int64_t)stride > payloads.len || out_lengths.len < max_count ||
+        out_ips_flat.len < (int64_t)max_count * 16 || out_families.len < max_count || out_ports.len < max_count ||
+        out_gro_sizes.len < max_count || out_flags.len < max_count) {
+        return -1;
+    }
+
+#if defined(__linux__)
+    if (timeout_ms > 0) {
+        int ms = timeout_ms > 2147483647U ? 2147483647 : (int)timeout_ms;
+        struct pollfd pfd;
+        pfd.fd = (int)sock_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = 0;
+        do {
+            pr = poll(&pfd, 1, ms);
+        } while (pr < 0 && errno == EINTR && !g_wing_stop_requested);
+        if (pr == 0 || (pr < 0 && errno == EINTR)) return 0;
+        if (pr < 0) return -1;
+    }
+
+    struct mmsghdr msgs[64];
+    struct iovec iovecs[64];
+    struct sockaddr_storage addrs[64];
+    union {
+        struct cmsghdr align;
+        unsigned char buf[CMSG_SPACE(sizeof(uint16_t)) + 32];
+    } ctrls[64];
+    memset(msgs, 0, (size_t)max_count * sizeof(msgs[0]));
+    memset(iovecs, 0, (size_t)max_count * sizeof(iovecs[0]));
+
+    for (int32_t i = 0; i < max_count; i++) {
+        iovecs[i].iov_base = (void *)(payloads.data + (int64_t)i * (int64_t)stride);
+        iovecs[i].iov_len = (size_t)stride;
+        msgs[i].msg_hdr.msg_name = &addrs[i];
+        msgs[i].msg_hdr.msg_namelen = (socklen_t)sizeof(addrs[i]);
+        msgs[i].msg_hdr.msg_iov = &iovecs[i];
+        msgs[i].msg_hdr.msg_iovlen = 1;
+        msgs[i].msg_hdr.msg_control = ctrls[i].buf;
+        msgs[i].msg_hdr.msg_controllen = sizeof(ctrls[i].buf);
+    }
+
+    int res = 0;
+    do {
+        res = recvmmsg((int)sock_fd, msgs, (unsigned int)max_count, MSG_DONTWAIT | MSG_TRUNC, NULL);
+    } while (res < 0 && errno == EINTR && !g_wing_stop_requested);
+    if (res < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
+        return -1;
+    }
+
+    for (int i = 0; i < res; i++) {
+        out_lengths.data[i] = (int32_t)msgs[i].msg_len;
+        out_flags.data[i] = (msgs[i].msg_hdr.msg_flags & MSG_TRUNC) ? 1U : 0U;
+        out_gro_sizes.data[i] = 0;
+        uint16_t pport = 0;
+        int32_t fam = wing_sockaddr_to_bin(&addrs[i], out_ips_flat.data + (int64_t)i * 16, &pport);
+        out_families.data[i] = fam > 0 ? (uint8_t)fam : 0;
+        out_ports.data[i] = pport;
+        for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msgs[i].msg_hdr); cm != NULL; cm = CMSG_NXTHDR(&msgs[i].msg_hdr, cm)) {
+            if (cm->cmsg_level == SOL_UDP && cm->cmsg_type == UDP_GRO && cm->cmsg_len >= CMSG_LEN(sizeof(uint16_t))) {
+                uint16_t gro_seg = 0;
+                memcpy(&gro_seg, CMSG_DATA(cm), sizeof(gro_seg));
+                out_gro_sizes.data[i] = gro_seg;
+            }
+        }
+    }
+    return (int32_t)res;
+#else
+    if (timeout_ms > 0) {
+        int sel = wing_wait_fd((SOCKET)sock_fd, 0, timeout_ms);
+        if (sel == 0) return 0;
+        if (sel < 0) return -1;
+    }
+    int32_t got_msgs = 0;
+    for (int32_t i = 0; i < max_count; i++) {
+        struct sockaddr_storage ss;
+        memset(&ss, 0, sizeof(ss));
+        out_gro_sizes.data[i] = 0;
+        out_flags.data[i] = 0;
+#ifdef _WIN32
+        int slen = (int)sizeof(ss);
+        int r = recvfrom((SOCKET)sock_fd, (char *)(payloads.data + (int64_t)i * (int64_t)stride), stride, 0,
+                         (struct sockaddr *)&ss, &slen);
+        if (r < 0) {
+            int err = WSAGetLastError();
+            if (err == WSAEWOULDBLOCK) break;
+            if (err == WSAEMSGSIZE) {
+                out_lengths.data[i] = stride;
+                out_flags.data[i] = 1U;
+            } else {
+                return got_msgs > 0 ? got_msgs : -1;
+            }
+        } else {
+            out_lengths.data[i] = (int32_t)r;
+        }
+#else
+        struct iovec iov;
+        iov.iov_base = (void *)(payloads.data + (int64_t)i * (int64_t)stride);
+        iov.iov_len = (size_t)stride;
+        struct msghdr msg;
+        memset(&msg, 0, sizeof(msg));
+        msg.msg_name = &ss;
+        msg.msg_namelen = (socklen_t)sizeof(ss);
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        ssize_t r = 0;
+        do {
+            r = recvmsg((int)sock_fd, &msg, MSG_DONTWAIT);
+        } while (r < 0 && errno == EINTR);
+        if (r < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            return got_msgs > 0 ? got_msgs : -1;
+        }
+        out_lengths.data[i] = r > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)r;
+        if ((msg.msg_flags & MSG_TRUNC) != 0) out_flags.data[i] = 1U;
+#endif
+        uint16_t pport = 0;
+        int32_t fam = wing_sockaddr_to_bin(&ss, out_ips_flat.data + (int64_t)i * 16, &pport);
+        out_families.data[i] = fam > 0 ? (uint8_t)fam : 0;
+        out_ports.data[i] = pport;
+        got_msgs++;
+    }
+    return got_msgs;
 #endif
 }
 
@@ -3293,16 +4007,77 @@ static int wing_last_sock_err(void) {
 #endif
 }
 
+static int32_t wing_sockaddr_to_bin(const struct sockaddr_storage *ss, uint8_t out_ip[16], uint16_t *out_port) {
+    memset(out_ip, 0, 16);
+    if (ss->ss_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)ss;
+        memcpy(out_ip, &s4->sin_addr, 4);
+        if (out_port) *out_port = ntohs(s4->sin_port);
+        return 4;
+    }
+    if (ss->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)ss;
+        if (out_port) *out_port = ntohs(s6->sin6_port);
+        if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
+            memcpy(out_ip, &s6->sin6_addr.s6_addr[12], 4);
+            return 4;
+        }
+        memcpy(out_ip, &s6->sin6_addr, 16);
+        return 6;
+    }
+    return -1;
+}
+
+static int wing_bin_to_sockaddr(const uint8_t ip16[16], uint8_t family, uint16_t port, int sock_is_v6,
+                                struct sockaddr_storage *out_ss, int *out_family, int *out_len) {
+    memset(out_ss, 0, sizeof(*out_ss));
+    if (family == 4) {
+        if (sock_is_v6) {
+            struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)out_ss;
+            s6->sin6_family = AF_INET6;
+            s6->sin6_port = htons(port);
+            s6->sin6_addr.s6_addr[10] = 0xFF;
+            s6->sin6_addr.s6_addr[11] = 0xFF;
+            memcpy(&s6->sin6_addr.s6_addr[12], ip16, 4);
+            *out_family = AF_INET6;
+            *out_len = (int)sizeof(*s6);
+            return 0;
+        }
+        struct sockaddr_in *s4 = (struct sockaddr_in *)out_ss;
+        s4->sin_family = AF_INET;
+        s4->sin_port = htons(port);
+        memcpy(&s4->sin_addr, ip16, 4);
+        *out_family = AF_INET;
+        *out_len = (int)sizeof(*s4);
+        return 0;
+    }
+    if (family == 6) {
+        if (!sock_is_v6) return -1;
+        struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)out_ss;
+        s6->sin6_family = AF_INET6;
+        s6->sin6_port = htons(port);
+        memcpy(&s6->sin6_addr, ip16, 16);
+        *out_family = AF_INET6;
+        *out_len = (int)sizeof(*s6);
+        return 0;
+    }
+    return -1;
+}
+
 static int32_t wing_map_connect_errno(int err) {
     if (err == 0) return 0;
 #ifdef _WIN32
     if (err == WSAECONNREFUSED) return 1;
     if (err == WSAENETUNREACH || err == WSAEHOSTUNREACH) return 2;
     if (err == WSAETIMEDOUT) return 3;
+    if (err == WSAEADDRNOTAVAIL) return 4;
+    if (err == WSAEMFILE || err == WSAENOBUFS || err == WSA_NOT_ENOUGH_MEMORY) return 5;
 #else
     if (err == ECONNREFUSED) return 1;
     if (err == ENETUNREACH || err == EHOSTUNREACH) return 2;
     if (err == ETIMEDOUT) return 3;
+    if (err == EADDRNOTAVAIL) return 4;
+    if (err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM) return 5;
 #endif
     return -1;
 }
@@ -3315,7 +4090,7 @@ int64_t wing_tcp_listen_dual(wing_bytes_ro host, uint16_t port, int32_t backlog,
         return -1;
     }
 
-    int force_family = (flags & 2) ? AF_INET6 : 0;
+    int force_family = ((flags & 2) != 0 || (flags & 4) != 0) ? AF_INET6 : 0;
     if (host_str[0] != '\0') {
         force_family = (strchr(host_str, ':') != NULL) ? AF_INET6 : AF_INET;
     }
@@ -3325,14 +4100,20 @@ int64_t wing_tcp_listen_dual(wing_bytes_ro host, uint16_t port, int32_t backlog,
     int addr_len = 0;
     if (wing_parse_ip_sockaddr(host_str, port, force_family, &ss, &family, &addr_len) != 0) return -1;
 
+#if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+    SOCKET s = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#else
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
 #if !defined(_WIN32)
     s = wing_avoid_fd_zero(s);
     if (s == INVALID_SOCKET) return -1;
 #endif
-
     wing_prepare_nonblocking_cloexec(s);
+#endif
 
     int opt = 1;
 #ifdef _WIN32
@@ -3347,17 +4128,29 @@ int64_t wing_tcp_listen_dual(wing_bytes_ro host, uint16_t port, int32_t backlog,
     if (family == AF_INET6) {
         const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
         int is_wildcard_v6 = IN6_IS_ADDR_UNSPECIFIED(&s6->sin6_addr) != 0;
-        int v6only = is_wildcard_v6 ? 0 : 1;
-        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only));
+        int v6only = ((flags & 4) != 0 || !is_wildcard_v6) ? 1 : 0;
+        if (setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only)) == SOCKET_ERROR) {
+            wing_close_preserve_errno(s);
+            return -1;
+        }
     }
 
+    if ((flags & 16) != 0) {
+        (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&opt, sizeof(opt));
+    }
 #ifdef __linux__
+    if ((flags & 8) != 0) {
+#ifdef TCP_DEFER_ACCEPT
+        int def_sec = 1;
+        (void)setsockopt(s, IPPROTO_TCP, TCP_DEFER_ACCEPT, &def_sec, sizeof(def_sec));
+#endif
+    }
     if (flags & 1) {
         int transp = 1;
         int rc_t = (family == AF_INET6) ? setsockopt(s, IPPROTO_IPV6, IPV6_TRANSPARENT, &transp, sizeof(transp))
                                         : setsockopt(s, IPPROTO_IP, IP_TRANSPARENT, &transp, sizeof(transp));
         if (rc_t != 0) {
-            closesocket(s);
+            wing_close_preserve_errno(s);
             return -1;
         }
     }
@@ -3368,22 +4161,44 @@ int64_t wing_tcp_listen_dual(wing_bytes_ro host, uint16_t port, int32_t backlog,
 #else
     if (bind(s, (struct sockaddr *)&ss, (socklen_t)addr_len) != 0) {
 #endif
-        closesocket(s);
+        wing_close_preserve_errno(s);
         return -1;
     }
 
     if (listen(s, backlog > 0 ? backlog : 512) != 0) {
-        closesocket(s);
+        wing_close_preserve_errno(s);
         return -1;
     }
 
     return (int64_t)s;
 }
 
+static int wing_fetch_accepted_dst(SOCKET c, int peer_family, int32_t mode_flags, struct sockaddr_storage *dst_ss) {
+    memset(dst_ss, 0, sizeof(*dst_ss));
+#ifdef __linux__
+    if (mode_flags == 2) {
+        socklen_t dlen = (socklen_t)sizeof(*dst_ss);
+        if (peer_family == AF_INET6) {
+            return getsockopt(c, IPPROTO_IPV6, IP6T_SO_ORIGINAL_DST, dst_ss, &dlen) == 0 ? 0 : -1;
+        }
+        return getsockopt(c, IPPROTO_IP, SO_ORIGINAL_DST, dst_ss, &dlen) == 0 ? 0 : -1;
+    }
+#else
+    (void)peer_family;
+    (void)mode_flags;
+#endif
+#ifdef _WIN32
+    int dlen = (int)sizeof(*dst_ss);
+#else
+    socklen_t dlen = (socklen_t)sizeof(*dst_ss);
+#endif
+    return getsockname(c, (struct sockaddr *)dst_ss, &dlen) == 0 ? 0 : -1;
+}
+
 int64_t wing_tcp_accept_info(int64_t listener_fd, int32_t mode_flags, wing_bytes_rw out_peer_ip,
                              int32_t *out_peer_ip_len, uint16_t *out_peer_port, wing_bytes_rw out_dst_ip,
                              int32_t *out_dst_ip_len, uint16_t *out_dst_port) {
-    if (listener_fd <= 0) return -1;
+    if (listener_fd <= 0) return -2;
     if (out_peer_ip_len) *out_peer_ip_len = 0;
     if (out_dst_ip_len) *out_dst_ip_len = 0;
     if (out_peer_port) *out_peer_port = 0;
@@ -3395,74 +4210,206 @@ int64_t wing_tcp_accept_info(int64_t listener_fd, int32_t mode_flags, wing_bytes
     int peer_len = (int)sizeof(peer_ss);
     SOCKET c = accept((SOCKET)listener_fd, (struct sockaddr *)&peer_ss, &peer_len);
     if (c == INVALID_SOCKET) {
-        return (WSAGetLastError() == WSAEWOULDBLOCK) ? 0 : -1;
+        return wing_classify_accept_err(WSAGetLastError());
     }
+    wing_prepare_nonblocking_cloexec(c);
 #else
     socklen_t peer_len = (socklen_t)sizeof(peer_ss);
 #if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
     SOCKET c = accept4((int)listener_fd, (struct sockaddr *)&peer_ss, &peer_len, SOCK_NONBLOCK | SOCK_CLOEXEC);
-#else
-    SOCKET c = accept((int)listener_fd, (struct sockaddr *)&peer_ss, &peer_len);
-#endif
     if (c == INVALID_SOCKET) {
-        return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+        return wing_classify_accept_err(errno);
     }
     c = wing_avoid_fd_zero(c);
-    if (c == INVALID_SOCKET) return -1;
+    if (c == INVALID_SOCKET) return -2;
+#else
+    SOCKET c = accept((int)listener_fd, (struct sockaddr *)&peer_ss, &peer_len);
+    if (c == INVALID_SOCKET) {
+        return wing_classify_accept_err(errno);
+    }
+    c = wing_avoid_fd_zero(c);
+    if (c == INVALID_SOCKET) return -2;
+    wing_prepare_nonblocking_cloexec(c);
+#endif
 #endif
 
-    wing_prepare_nonblocking_cloexec(c);
     int nodelay = 1;
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
 
     int32_t plen = wing_format_sockaddr_ip_port(&peer_ss, out_peer_ip, out_peer_port);
     if (plen < 0) {
-        closesocket(c);
-        return -1;
+        wing_close_preserve_errno(c);
+        return -2;
     }
     if (out_peer_ip_len) *out_peer_ip_len = plen;
 
     struct sockaddr_storage dst_ss;
-    memset(&dst_ss, 0, sizeof(dst_ss));
-    int dst_ok = 0;
-
-#ifdef __linux__
-    if (mode_flags == 2) {
-        socklen_t dlen = (socklen_t)sizeof(dst_ss);
-        if (peer_ss.ss_family == AF_INET6) {
-            if (getsockopt(c, IPPROTO_IPV6, IP6T_SO_ORIGINAL_DST, &dst_ss, &dlen) == 0) dst_ok = 1;
-        } else {
-            if (getsockopt(c, IPPROTO_IP, SO_ORIGINAL_DST, &dst_ss, &dlen) == 0) dst_ok = 1;
-        }
-        if (!dst_ok) {
-            closesocket(c);
-            return -1;
-        }
-    }
-#else
-    (void)mode_flags;
-#endif
-
-    if (!dst_ok) {
-#ifdef _WIN32
-        int dlen = (int)sizeof(dst_ss);
-#else
-        socklen_t dlen = (socklen_t)sizeof(dst_ss);
-#endif
-        if (getsockname(c, (struct sockaddr *)&dst_ss, &dlen) != 0) {
-            closesocket(c);
-            return -1;
-        }
+    if (wing_fetch_accepted_dst(c, peer_ss.ss_family, mode_flags, &dst_ss) != 0) {
+        wing_close_preserve_errno(c);
+        return -2;
     }
 
     int32_t dlen_str = wing_format_sockaddr_ip_port(&dst_ss, out_dst_ip, out_dst_port);
     if (dlen_str < 0) {
-        closesocket(c);
-        return -1;
+        wing_close_preserve_errno(c);
+        return -2;
     }
     if (out_dst_ip_len) *out_dst_ip_len = dlen_str;
 
     return (int64_t)c;
+}
+
+static int64_t wing_tcp_accept_one_bin(int64_t listener_fd, int32_t need_dst, uint8_t peer_ip16[16],
+                                       uint8_t *peer_family, uint16_t *peer_port, uint8_t dst_ip16[16],
+                                       uint8_t *dst_family, uint16_t *dst_port) {
+    struct sockaddr_storage peer_ss;
+    memset(&peer_ss, 0, sizeof(peer_ss));
+#ifdef _WIN32
+    int peer_len = (int)sizeof(peer_ss);
+    SOCKET c = accept((SOCKET)listener_fd, (struct sockaddr *)&peer_ss, &peer_len);
+    if (c == INVALID_SOCKET) {
+        return wing_classify_accept_err(WSAGetLastError());
+    }
+    wing_prepare_nonblocking_cloexec(c);
+#else
+    socklen_t peer_len = (socklen_t)sizeof(peer_ss);
+#if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+    SOCKET c = accept4((int)listener_fd, (struct sockaddr *)&peer_ss, &peer_len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (c == INVALID_SOCKET) {
+        return wing_classify_accept_err(errno);
+    }
+    c = wing_avoid_fd_zero(c);
+    if (c == INVALID_SOCKET) return -2;
+#else
+    SOCKET c = accept((int)listener_fd, (struct sockaddr *)&peer_ss, &peer_len);
+    if (c == INVALID_SOCKET) {
+        return wing_classify_accept_err(errno);
+    }
+    c = wing_avoid_fd_zero(c);
+    if (c == INVALID_SOCKET) return -2;
+    wing_prepare_nonblocking_cloexec(c);
+#endif
+#endif
+
+    uint16_t pport = 0;
+    int32_t pfam = wing_sockaddr_to_bin(&peer_ss, peer_ip16, &pport);
+    if (pfam < 0) {
+        wing_close_preserve_errno(c);
+        return -2;
+    }
+    if (peer_family) *peer_family = (uint8_t)pfam;
+    if (peer_port) *peer_port = pport;
+
+    if (need_dst != 0 && dst_ip16 != NULL) {
+        struct sockaddr_storage dst_ss;
+        if (wing_fetch_accepted_dst(c, peer_ss.ss_family, need_dst, &dst_ss) != 0) {
+            wing_close_preserve_errno(c);
+            return -2;
+        }
+        uint16_t dport = 0;
+        int32_t dfam = wing_sockaddr_to_bin(&dst_ss, dst_ip16, &dport);
+        if (dfam < 0) {
+            wing_close_preserve_errno(c);
+            return -2;
+        }
+        if (dst_family) *dst_family = (uint8_t)dfam;
+        if (dst_port) *dst_port = dport;
+    } else {
+        if (dst_ip16) memset(dst_ip16, 0, 16);
+        if (dst_family) *dst_family = 0;
+        if (dst_port) *dst_port = 0;
+    }
+    return (int64_t)c;
+}
+
+int64_t wing_tcp_accept_bin(int64_t listener_fd, int32_t need_dst, wing_bytes_rw out_peer_ip16,
+                            uint8_t *out_peer_family, uint16_t *out_peer_port, wing_bytes_rw out_dst_ip16,
+                            uint8_t *out_dst_family, uint16_t *out_dst_port) {
+    if (out_peer_family) *out_peer_family = 0;
+    if (out_peer_port) *out_peer_port = 0;
+    if (out_dst_family) *out_dst_family = 0;
+    if (out_dst_port) *out_dst_port = 0;
+    if (listener_fd <= 0 || out_peer_ip16.data == NULL || out_peer_ip16.len < 16) return -2;
+    if (need_dst != 0 && (out_dst_ip16.data == NULL || out_dst_ip16.len < 16)) return -2;
+    return wing_tcp_accept_one_bin(listener_fd, need_dst, out_peer_ip16.data, out_peer_family, out_peer_port,
+                                   need_dst != 0 ? out_dst_ip16.data : NULL, out_dst_family, out_dst_port);
+}
+
+int32_t wing_tcp_accept_batch_bin(int64_t listener_fd, int32_t need_dst, wing_slice_i64 out_fds,
+                                  wing_bytes_rw out_peer_ips, wing_bytes_rw out_peer_fams,
+                                  wing_slice_u16 out_peer_ports, wing_bytes_rw out_dst_ips, wing_bytes_rw out_dst_fams,
+                                  wing_slice_u16 out_dst_ports, int32_t *out_stop_rc) {
+    if (out_stop_rc) *out_stop_rc = 0;
+    if (listener_fd <= 0 || !out_fds.data || out_fds.len <= 0 || !out_peer_ips.data || !out_peer_fams.data ||
+        !out_peer_ports.data) {
+        if (out_stop_rc) *out_stop_rc = -2;
+        return 0;
+    }
+    int64_t max_n = out_fds.len;
+    if (out_peer_fams.len < max_n) max_n = out_peer_fams.len;
+    if (out_peer_ports.len < max_n) max_n = out_peer_ports.len;
+    if (out_peer_ips.len / 16 < max_n) max_n = out_peer_ips.len / 16;
+    if (need_dst != 0) {
+        if (!out_dst_ips.data || !out_dst_fams.data || !out_dst_ports.data) {
+            if (out_stop_rc) *out_stop_rc = -2;
+            return 0;
+        }
+        if (out_dst_fams.len < max_n) max_n = out_dst_fams.len;
+        if (out_dst_ports.len < max_n) max_n = out_dst_ports.len;
+        if (out_dst_ips.len / 16 < max_n) max_n = out_dst_ips.len / 16;
+    }
+    if (max_n > 64) max_n = 64;
+
+    int32_t count = 0;
+    for (int64_t i = 0; i < max_n; i++) {
+        int64_t rc = wing_tcp_accept_one_bin(
+            listener_fd, need_dst, out_peer_ips.data + i * 16, &out_peer_fams.data[i], &out_peer_ports.data[i],
+            need_dst != 0 ? (out_dst_ips.data + i * 16) : NULL, need_dst != 0 ? &out_dst_fams.data[i] : NULL,
+            need_dst != 0 ? &out_dst_ports.data[i] : NULL);
+        if (rc <= 0) {
+            if (out_stop_rc) *out_stop_rc = (int32_t)rc;
+            break;
+        }
+        out_fds.data[i] = rc;
+        count++;
+    }
+    return count;
+}
+
+int32_t wing_tcp_getsockname_bin(int64_t sock_fd, wing_bytes_rw out_ip16, uint8_t *out_family, uint16_t *out_port) {
+    if (out_family) *out_family = 0;
+    if (out_port) *out_port = 0;
+    if (sock_fd <= 0 || out_ip16.data == NULL || out_ip16.len < 16) return -1;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+#ifdef _WIN32
+    int len = (int)sizeof(ss);
+#else
+    socklen_t len = (socklen_t)sizeof(ss);
+#endif
+    if (getsockname((SOCKET)sock_fd, (struct sockaddr *)&ss, &len) != 0) return -1;
+    int32_t fam = wing_sockaddr_to_bin(&ss, out_ip16.data, out_port);
+    if (fam < 0) return -1;
+    if (out_family) *out_family = (uint8_t)fam;
+    return 0;
+}
+
+int32_t wing_tcp_getpeername_bin(int64_t sock_fd, wing_bytes_rw out_ip16, uint8_t *out_family, uint16_t *out_port) {
+    if (out_family) *out_family = 0;
+    if (out_port) *out_port = 0;
+    if (sock_fd <= 0 || out_ip16.data == NULL || out_ip16.len < 16) return -1;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+#ifdef _WIN32
+    int len = (int)sizeof(ss);
+#else
+    socklen_t len = (socklen_t)sizeof(ss);
+#endif
+    if (getpeername((SOCKET)sock_fd, (struct sockaddr *)&ss, &len) != 0) return -1;
+    int32_t fam = wing_sockaddr_to_bin(&ss, out_ip16.data, out_port);
+    if (fam < 0) return -1;
+    if (out_family) *out_family = (uint8_t)fam;
+    return 0;
 }
 
 int32_t wing_tcp_set_mss(int64_t sock_fd, int32_t mss) {
@@ -3515,34 +4462,40 @@ int32_t wing_tcp_set_skip_iocp_on_success(int64_t sock_fd, int32_t enable) {
 #endif
 }
 
-int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, uint16_t dst_port, uint32_t so_mark,
-                                    int32_t ttl, int32_t mss, int32_t rcvbuf, int32_t tcp_nodelay, int32_t ka_idle,
-                                    int32_t ka_intvl, int32_t ka_cnt, uint32_t user_timeout_ms, int32_t *out_state,
-                                    int32_t *out_err) {
-    if (out_state) *out_state = -1;
-    if (out_err) *out_err = -1;
-    if (dst_ip.data == NULL || dst_ip.len <= 0 || dst_ip.len >= 128 || dst_port == 0) return -1;
-    if (wing_tcp_init() != 0) return -1;
-
-    char dst_str[128];
-    if (slice_to_cstr(dst_ip, dst_str, sizeof(dst_str)) != 0) return -1;
-
-    struct sockaddr_storage dst_ss;
-    int family = AF_INET;
-    int dst_len = 0;
-    if (wing_parse_ip_sockaddr(dst_str, dst_port, 0, &dst_ss, &family, &dst_len) != 0) {
-        if (out_err) *out_err = 2;
+static int64_t wing_tcp_connect_sockaddr_opts(const struct sockaddr_storage *src_ss, int src_len,
+                                              const struct sockaddr_storage *dst_ss, int family, int dst_len,
+                                              uint32_t so_mark, int32_t ttl, int32_t mss, int32_t rcvbuf,
+                                              int32_t window_clamp, uint32_t notsent_lowat, uint16_t local_port_lo,
+                                              uint16_t local_port_hi, int32_t tcp_nodelay, int32_t ka_idle,
+                                              int32_t ka_intvl, int32_t ka_cnt, uint32_t user_timeout_ms,
+                                              int32_t *out_state, int32_t *out_err) {
+#if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+    SOCKET s = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        if (out_err) *out_err = wing_map_connect_errno(errno);
         return -1;
     }
-
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) {
+        if (out_err) *out_err = wing_map_connect_errno(errno);
+        return -1;
+    }
+#else
     SOCKET s = socket(family, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return -1;
+    if (s == INVALID_SOCKET) {
+        if (out_err) *out_err = wing_map_connect_errno(wing_last_sock_err());
+        return -1;
+    }
 #if !defined(_WIN32)
     s = wing_avoid_fd_zero(s);
-    if (s == INVALID_SOCKET) return -1;
+    if (s == INVALID_SOCKET) {
+        if (out_err) *out_err = wing_map_connect_errno(errno);
+        return -1;
+    }
+#endif
+    wing_prepare_nonblocking_cloexec(s);
 #endif
 
-    wing_prepare_nonblocking_cloexec(s);
     int opt = 1;
 #ifdef _WIN32
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
@@ -3556,21 +4509,41 @@ int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, 
     if (so_mark != 0) {
         uint32_t mk = so_mark;
         if (setsockopt(s, SOL_SOCKET, SO_MARK, &mk, sizeof(mk)) != 0) {
-            closesocket(s);
+            if (out_err) *out_err = wing_map_connect_errno(errno);
+            wing_close_preserve_errno(s);
             return -1;
         }
     }
-    if (src_ip.data != NULL && src_ip.len > 0) {
+    if (src_ss != NULL && src_len > 0) {
         int fb = 1;
         if (family == AF_INET6) {
-            setsockopt(s, IPPROTO_IPV6, IPV6_FREEBIND, &fb, sizeof(fb));
+            (void)setsockopt(s, IPPROTO_IPV6, IPV6_FREEBIND, &fb, sizeof(fb));
         } else {
-            setsockopt(s, IPPROTO_IP, IP_FREEBIND, &fb, sizeof(fb));
-            setsockopt(s, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, &fb, sizeof(fb));
+            (void)setsockopt(s, IPPROTO_IP, IP_FREEBIND, &fb, sizeof(fb));
         }
+        (void)setsockopt(s, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, &fb, sizeof(fb));
+    }
+    if (window_clamp > 0) {
+        int wc = (int)window_clamp;
+        (void)setsockopt(s, IPPROTO_TCP, TCP_WINDOW_CLAMP, &wc, sizeof(wc));
+    }
+    if (local_port_lo > 0 && local_port_hi >= local_port_lo) {
+        uint32_t range = ((uint32_t)local_port_hi << 16) | (uint32_t)local_port_lo;
+        (void)setsockopt(s, IPPROTO_IP, IP_LOCAL_PORT_RANGE, &range, sizeof(range));
     }
 #else
     (void)so_mark;
+    (void)window_clamp;
+    (void)local_port_lo;
+    (void)local_port_hi;
+#endif
+#if defined(TCP_NOTSENT_LOWAT) && !defined(_WIN32)
+    if (notsent_lowat > 0) {
+        unsigned int nl = (unsigned int)notsent_lowat;
+        (void)setsockopt(s, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &nl, sizeof(nl));
+    }
+#else
+    (void)notsent_lowat;
 #endif
 
     // Apply pre-connect SYN profile options (TTL/hop-limit, MSS, RCVBUF) BEFORE connect().
@@ -3589,26 +4562,14 @@ int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, 
         (void)wing_tcp_set_rcvbuf((int64_t)s, rcvbuf);
     }
 
-    if (src_ip.data != NULL && src_ip.len > 0) {
-        char src_str[128];
-        if (slice_to_cstr(src_ip, src_str, sizeof(src_str)) != 0) {
-            closesocket(s);
-            return -1;
-        }
-        struct sockaddr_storage src_ss;
-        int src_family = 0;
-        int src_len = 0;
-        if (wing_parse_ip_sockaddr(src_str, 0, family, &src_ss, &src_family, &src_len) != 0) {
-            if (out_err) *out_err = 2;
-            closesocket(s);
-            return -1;
-        }
+    if (src_ss != NULL && src_len > 0) {
 #ifdef _WIN32
-        if (bind(s, (struct sockaddr *)&src_ss, src_len) != 0) {
+        if (bind(s, (const struct sockaddr *)src_ss, src_len) != 0) {
 #else
-        if (bind(s, (struct sockaddr *)&src_ss, (socklen_t)src_len) != 0) {
+        if (bind(s, (const struct sockaddr *)src_ss, (socklen_t)src_len) != 0) {
 #endif
-            closesocket(s);
+            if (out_err) *out_err = wing_map_connect_errno(wing_last_sock_err());
+            wing_close_preserve_errno(s);
             return -1;
         }
     }
@@ -3623,9 +4584,9 @@ int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, 
     }
 
 #ifdef _WIN32
-    int rc = connect(s, (struct sockaddr *)&dst_ss, dst_len);
+    int rc = connect(s, (const struct sockaddr *)dst_ss, dst_len);
 #else
-    int rc = connect(s, (struct sockaddr *)&dst_ss, (socklen_t)dst_len);
+    int rc = connect(s, (const struct sockaddr *)dst_ss, (socklen_t)dst_len);
 #endif
     if (rc == 0) {
         if (out_state) *out_state = 0;
@@ -3645,8 +4606,100 @@ int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, 
     }
 
     if (out_err) *out_err = wing_map_connect_errno(err);
-    closesocket(s);
+    wing_close_preserve_errno(s);
     return -1;
+}
+
+int64_t wing_tcp_connect_opts_begin_ex(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, uint16_t dst_port, uint32_t so_mark,
+                                       int32_t ttl, int32_t mss, int32_t rcvbuf, int32_t window_clamp,
+                                       uint32_t notsent_lowat, uint16_t local_port_lo, uint16_t local_port_hi,
+                                       int32_t tcp_nodelay, int32_t ka_idle, int32_t ka_intvl, int32_t ka_cnt,
+                                       uint32_t user_timeout_ms, int32_t *out_state, int32_t *out_err) {
+    if (out_state) *out_state = -1;
+    if (out_err) *out_err = -1;
+    if (dst_ip.data == NULL || dst_ip.len <= 0 || dst_ip.len >= 128 || dst_port == 0) return -1;
+    if (wing_tcp_init() != 0) return -1;
+
+    char dst_str[128];
+    if (slice_to_cstr(dst_ip, dst_str, sizeof(dst_str)) != 0) return -1;
+
+    struct sockaddr_storage dst_ss;
+    int family = AF_INET;
+    int dst_len = 0;
+    if (wing_parse_ip_sockaddr(dst_str, dst_port, 0, &dst_ss, &family, &dst_len) != 0) {
+        if (out_err) *out_err = 2;
+        return -1;
+    }
+
+    struct sockaddr_storage src_ss;
+    int src_len = 0;
+    const struct sockaddr_storage *src_ptr = NULL;
+    if (src_ip.data != NULL && src_ip.len > 0) {
+        char src_str[128];
+        if (slice_to_cstr(src_ip, src_str, sizeof(src_str)) != 0) return -1;
+        int src_family = 0;
+        if (wing_parse_ip_sockaddr(src_str, 0, family, &src_ss, &src_family, &src_len) != 0) {
+            if (out_err) *out_err = 2;
+            return -1;
+        }
+        src_ptr = &src_ss;
+    }
+
+    return wing_tcp_connect_sockaddr_opts(src_ptr, src_len, &dst_ss, family, dst_len, so_mark, ttl, mss, rcvbuf,
+                                          window_clamp, notsent_lowat, local_port_lo, local_port_hi, tcp_nodelay,
+                                          ka_idle, ka_intvl, ka_cnt, user_timeout_ms, out_state, out_err);
+}
+
+int64_t wing_tcp_connect_opts_begin(wing_bytes_ro src_ip, wing_bytes_ro dst_ip, uint16_t dst_port, uint32_t so_mark,
+                                    int32_t ttl, int32_t mss, int32_t rcvbuf, int32_t tcp_nodelay, int32_t ka_idle,
+                                    int32_t ka_intvl, int32_t ka_cnt, uint32_t user_timeout_ms, int32_t *out_state,
+                                    int32_t *out_err) {
+    return wing_tcp_connect_opts_begin_ex(src_ip, dst_ip, dst_port, so_mark, ttl, mss, rcvbuf, 0, 0, 0, 0, tcp_nodelay,
+                                          ka_idle, ka_intvl, ka_cnt, user_timeout_ms, out_state, out_err);
+}
+
+int64_t wing_tcp_connect_bin(wing_bytes_ro src_ip16, uint8_t src_family, wing_bytes_ro dst_ip16, uint8_t dst_family,
+                             uint16_t dst_port, uint32_t so_mark, int32_t ttl, int32_t mss, int32_t rcvbuf,
+                             int32_t window_clamp, uint32_t notsent_lowat, uint16_t local_port_lo,
+                             uint16_t local_port_hi, int32_t tcp_nodelay, int32_t ka_idle, int32_t ka_intvl,
+                             int32_t ka_cnt, uint32_t user_timeout_ms, int32_t *out_state, int32_t *out_err) {
+    if (out_state) *out_state = -1;
+    if (out_err) *out_err = -1;
+    if (dst_ip16.data == NULL || dst_ip16.len < 16 || dst_port == 0 || (dst_family != 4 && dst_family != 6)) {
+        if (out_err) *out_err = 2;
+        return -1;
+    }
+    if (wing_tcp_init() != 0) return -1;
+
+    struct sockaddr_storage dst_ss;
+    int family = AF_INET;
+    int dst_len = 0;
+    if (wing_bin_to_sockaddr(dst_ip16.data, dst_family, dst_port, dst_family == 6 ? 1 : 0, &dst_ss, &family,
+                             &dst_len) != 0) {
+        if (out_err) *out_err = 2;
+        return -1;
+    }
+
+    struct sockaddr_storage src_ss;
+    int src_len = 0;
+    const struct sockaddr_storage *src_ptr = NULL;
+    if (src_family != 0) {
+        if (src_family != dst_family || src_ip16.data == NULL || src_ip16.len < 16) {
+            if (out_err) *out_err = 2;
+            return -1;
+        }
+        int src_fam_out = 0;
+        if (wing_bin_to_sockaddr(src_ip16.data, src_family, 0, dst_family == 6 ? 1 : 0, &src_ss, &src_fam_out,
+                                 &src_len) != 0) {
+            if (out_err) *out_err = 2;
+            return -1;
+        }
+        src_ptr = &src_ss;
+    }
+
+    return wing_tcp_connect_sockaddr_opts(src_ptr, src_len, &dst_ss, family, dst_len, so_mark, ttl, mss, rcvbuf,
+                                          window_clamp, notsent_lowat, local_port_lo, local_port_hi, tcp_nodelay,
+                                          ka_idle, ka_intvl, ka_cnt, user_timeout_ms, out_state, out_err);
 }
 
 int32_t wing_tcp_connect_status(int64_t sock_fd) {
@@ -3697,19 +4750,50 @@ int32_t wing_tcp_set_ttl(int64_t sock_fd, int32_t ttl, int32_t is_ipv6) {
     return setsockopt(s, IPPROTO_IP, IP_TTL, (const char *)&ttl, sizeof(ttl)) == 0 ? 0 : -1;
 }
 
-int32_t wing_pipe_create(int64_t *out_read_fd, int64_t *out_write_fd) {
+int32_t wing_pipe_create_sized(int64_t *out_read_fd, int64_t *out_write_fd, int32_t size_bytes) {
     if (out_read_fd) *out_read_fd = -1;
     if (out_write_fd) *out_write_fd = -1;
 #ifdef __linux__
     int fds[2] = {-1, -1};
     if (pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) return -1;
-    (void)fcntl(fds[1], F_SETPIPE_SZ, 65536);
+    fds[0] = wing_avoid_fd_zero(fds[0]);
+    if (fds[0] < 0) {
+        close(fds[1]);
+        return -1;
+    }
+    if (size_bytes > 0) {
+        int req = (int)size_bytes;
+        if (fcntl(fds[1], F_SETPIPE_SZ, req) < 0) {
+            int pfd = open("/proc/sys/fs/pipe-max-size", O_RDONLY | O_CLOEXEC);
+            if (pfd >= 0) {
+                char buf[32];
+                ssize_t n = read(pfd, buf, sizeof(buf) - 1);
+                close(pfd);
+                if (n > 0) {
+                    buf[n] = '\0';
+                    long pmax = strtol(buf, NULL, 10);
+                    if (pmax > 0 && pmax < (long)req) {
+                        req = (int)pmax;
+                        (void)fcntl(fds[1], F_SETPIPE_SZ, req);
+                    }
+                }
+            }
+            while (req > 65536 && fcntl(fds[1], F_SETPIPE_SZ, req) < 0) {
+                req /= 2;
+            }
+        }
+    }
     if (out_read_fd) *out_read_fd = (int64_t)fds[0];
     if (out_write_fd) *out_write_fd = (int64_t)fds[1];
     return 0;
 #else
+    (void)size_bytes;
     return -1;
 #endif
+}
+
+int32_t wing_pipe_create(int64_t *out_read_fd, int64_t *out_write_fd) {
+    return wing_pipe_create_sized(out_read_fd, out_write_fd, 65536);
 }
 
 void wing_pipe_close(int64_t read_fd, int64_t write_fd) {
@@ -3719,6 +4803,98 @@ void wing_pipe_close(int64_t read_fd, int64_t write_fd) {
 #else
     (void)read_fd;
     (void)write_fd;
+#endif
+}
+
+// Splices up to `max_bytes` from `src_fd` to `dst_fd` via a shared worker pipe.
+// Always drains the pipe completely before returning (FIONREAD == 0 invariant).
+// Returns: 0=Ok, 1=Eof, 2=WouldBlock, 3=Spilled (tail saved in spill_dst), <0=Err.
+int32_t wing_tcp_splice_burst(int64_t src_fd, int64_t dst_fd, int64_t pipe_r, int64_t pipe_w, int64_t max_bytes,
+                              wing_bytes_rw spill_dst, int64_t *out_moved, int64_t *out_spilled) {
+    if (out_moved) *out_moved = 0;
+    if (out_spilled) *out_spilled = 0;
+#ifdef __linux__
+    if (src_fd <= 0 || src_fd > (int64_t)INT_MAX || dst_fd <= 0 || dst_fd > (int64_t)INT_MAX || pipe_r < 0 ||
+        pipe_r > (int64_t)INT_MAX || pipe_w < 0 || pipe_w > (int64_t)INT_MAX || max_bytes <= 0) {
+        return -1;
+    }
+    int64_t chunk = max_bytes > 1048576 ? 1048576 : max_bytes;
+    if (spill_dst.data != NULL && spill_dst.len > 0 && chunk > spill_dst.len) {
+        chunk = spill_dst.len;
+    }
+
+    ssize_t pulled = 0;
+    do {
+        pulled = splice((int)src_fd, NULL, (int)pipe_w, NULL, (size_t)chunk, SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+    } while (pulled < 0 && errno == EINTR);
+    if (pulled == 0) return 1;
+    if (pulled < 0) {
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? 2 : -1;
+    }
+
+    int64_t in_pipe = (int64_t)pulled;
+    int64_t moved = 0;
+    int dst_eagain = 0;
+    int dst_err = 0;
+    while (in_pipe > 0) {
+        ssize_t pushed = 0;
+        do {
+            pushed = splice((int)pipe_r, NULL, (int)dst_fd, NULL, (size_t)in_pipe, SPLICE_F_MOVE | SPLICE_F_NONBLOCK);
+        } while (pushed < 0 && errno == EINTR);
+        if (pushed > 0) {
+            in_pipe -= (int64_t)pushed;
+            moved += (int64_t)pushed;
+            continue;
+        }
+        if (pushed < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            dst_eagain = 1;
+            break;
+        }
+        dst_err = 1;
+        break;
+    }
+    if (out_moved) *out_moved = moved;
+    if (in_pipe == 0) return 0;
+
+    if (dst_eagain && spill_dst.data != NULL && spill_dst.len >= in_pipe) {
+        int64_t spilled = 0;
+        while (spilled < in_pipe) {
+            ssize_t r = 0;
+            do {
+                r = read((int)pipe_r, spill_dst.data + spilled, (size_t)(in_pipe - spilled));
+            } while (r < 0 && errno == EINTR);
+            if (r <= 0) {
+                dst_err = 1;
+                break;
+            }
+            spilled += (int64_t)r;
+        }
+        if (!dst_err && spilled == in_pipe) {
+            if (out_spilled) *out_spilled = spilled;
+            return 3;
+        }
+        in_pipe -= spilled;
+    }
+
+    uint8_t trash[4096];
+    while (in_pipe > 0) {
+        size_t req = in_pipe < (int64_t)sizeof(trash) ? (size_t)in_pipe : sizeof(trash);
+        ssize_t r = 0;
+        do {
+            r = read((int)pipe_r, trash, req);
+        } while (r < 0 && errno == EINTR);
+        if (r <= 0) break;
+        in_pipe -= (int64_t)r;
+    }
+    return -1;
+#else
+    (void)src_fd;
+    (void)dst_fd;
+    (void)pipe_r;
+    (void)pipe_w;
+    (void)max_bytes;
+    (void)spill_dst;
+    return -1;
 #endif
 }
 
@@ -3849,7 +5025,7 @@ int64_t wing_udp_open_dual(wing_bytes_ro bind_ip, uint16_t bind_port, int32_t fl
     char bind_str[128];
     if (slice_to_cstr(bind_ip, bind_str, sizeof(bind_str)) != 0) return -1;
 
-    int force_family = (flags & 2) ? AF_INET6 : AF_INET;
+    int force_family = ((flags & 2) != 0 || (flags & 32) != 0) ? AF_INET6 : AF_INET;
     if (bind_str[0] != '\0') {
         force_family = (strchr(bind_str, ':') != NULL) ? AF_INET6 : AF_INET;
     }
@@ -3859,14 +5035,20 @@ int64_t wing_udp_open_dual(wing_bytes_ro bind_ip, uint16_t bind_port, int32_t fl
     int ss_len = 0;
     if (wing_parse_ip_sockaddr(bind_str, bind_port, force_family, &ss, &family, &ss_len) != 0) return -1;
 
+#if defined(__linux__) && defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+    SOCKET s = socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return -1;
+    s = wing_avoid_fd_zero(s);
+    if (s == INVALID_SOCKET) return -1;
+#else
     SOCKET s = socket(family, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return -1;
 #if !defined(_WIN32)
     s = wing_avoid_fd_zero(s);
     if (s == INVALID_SOCKET) return -1;
 #endif
-
     wing_prepare_nonblocking_cloexec(s);
+#endif
     int opt = 1;
 #ifdef _WIN32
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
@@ -3879,9 +5061,9 @@ int64_t wing_udp_open_dual(wing_bytes_ro bind_ip, uint16_t bind_port, int32_t fl
     if (family == AF_INET6) {
         const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
         int is_wildcard_v6 = IN6_IS_ADDR_UNSPECIFIED(&s6->sin6_addr) != 0;
-        int v6only = is_wildcard_v6 ? 0 : 1;
+        int v6only = ((flags & 32) != 0 || !is_wildcard_v6) ? 1 : 0;
         if (setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof(v6only)) == SOCKET_ERROR) {
-            closesocket(s);
+            wing_close_preserve_errno(s);
             return -1;
         }
     }
@@ -3974,18 +5156,19 @@ int32_t wing_udp_sendto_dual(int64_t sock_fd, wing_bytes_ro data, wing_bytes_ro 
 #ifdef _WIN32
     int sent = sendto((SOCKET)sock_fd, (const char *)data.data, wing_clamp_win_len(data.len), 0, (struct sockaddr *)&ss,
                       ss_len);
-#else
-    int sent =
-        (int)sendto((int)sock_fd, data.data, (size_t)data.len, MSG_NOSIGNAL, (struct sockaddr *)&ss, (socklen_t)ss_len);
-#endif
     if (sent >= 0) return (int32_t)sent;
-    int err = wing_last_sock_err();
-#ifdef _WIN32
-    if (err == WSAEWOULDBLOCK) return -2;
-#else
-    if (err == EAGAIN || err == EWOULDBLOCK) return -2;
-#endif
+    if (WSAGetLastError() == WSAEWOULDBLOCK) return -2;
     return -1;
+#else
+    ssize_t sent = 0;
+    do {
+        sent =
+            sendto((int)sock_fd, data.data, (size_t)data.len, MSG_NOSIGNAL, (struct sockaddr *)&ss, (socklen_t)ss_len);
+    } while (sent < 0 && errno == EINTR);
+    if (sent >= 0) return sent > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)sent;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+    return -1;
+#endif
 }
 
 int32_t wing_udp_recvfrom_dual(int64_t sock_fd, wing_bytes_rw out_buf, wing_bytes_rw out_peer_ip,
@@ -3998,25 +5181,255 @@ int32_t wing_udp_recvfrom_dual(int64_t sock_fd, wing_bytes_rw out_buf, wing_byte
     memset(&peer_ss, 0, sizeof(peer_ss));
 #ifdef _WIN32
     int addr_len = (int)sizeof(peer_ss);
-#else
-    socklen_t addr_len = (socklen_t)sizeof(peer_ss);
-#endif
     int got = recvfrom((SOCKET)sock_fd, (char *)out_buf.data, wing_clamp_win_len(out_buf.len), 0,
                        (struct sockaddr *)&peer_ss, &addr_len);
     if (got < 0) {
-        int err = wing_last_sock_err();
-#ifdef _WIN32
-        if (err == WSAEWOULDBLOCK) return -2;
-#else
-        if (err == EAGAIN || err == EWOULDBLOCK) return -2;
-#endif
+        if (WSAGetLastError() == WSAEWOULDBLOCK) return -2;
         return -1;
     }
+#else
+    socklen_t addr_len = (socklen_t)sizeof(peer_ss);
+    ssize_t got = 0;
+    size_t req_len = out_buf.len > (int64_t)INT32_MAX ? (size_t)INT32_MAX : (size_t)out_buf.len;
+    do {
+        got = recvfrom((int)sock_fd, (char *)out_buf.data, req_len, 0, (struct sockaddr *)&peer_ss, &addr_len);
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return -2;
+        return -1;
+    }
+#endif
     if (out_peer_ip.data != NULL && out_peer_ip.len > 0) {
         int32_t plen = wing_format_sockaddr_ip_port(&peer_ss, out_peer_ip, out_peer_port);
         if (out_peer_ip_len && plen > 0) *out_peer_ip_len = plen;
     }
     return (int32_t)got;
+}
+
+// ---- AF_UNIX SOCK_SEQPACKET + SCM_RIGHTS + SO_PEERCRED (Linux) --------------
+
+int64_t wing_unix_seq_listen(wing_bytes_ro path, int32_t backlog) {
+#if defined(__linux__)
+    wing_tcp_init();
+    struct sockaddr_un addr;
+    char path_str[128];
+    if (path.data == NULL || path.len <= 0 || (size_t)path.len >= sizeof(addr.sun_path) ||
+        slice_to_cstr(path, path_str, sizeof(path_str)) != 0 || path_str[0] == '\0') {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path_str, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) {
+            errno = EEXIST;
+            return -1;
+        }
+        if (unlink(path_str) != 0) return -1;
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+    int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    s = wing_avoid_fd_zero(s);
+    if (s < 0) return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path_str, (size_t)path.len);
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(s, backlog > 0 ? backlog : 16) != 0) {
+        wing_close_preserve_errno(s);
+        return -1;
+    }
+    return (int64_t)s;
+#else
+    (void)path;
+    (void)backlog;
+    return -38;
+#endif
+}
+
+int64_t wing_unix_seq_accept_nb(int64_t lfd, uint32_t *out_peer_uid) {
+    if (out_peer_uid) *out_peer_uid = UINT32_MAX;
+#if defined(__linux__)
+    if (lfd <= 0 || lfd > (int64_t)INT_MAX) return -2;
+    int c = accept4((int)lfd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (c < 0) return wing_classify_accept_err(errno);
+    c = wing_avoid_fd_zero(c);
+    if (c < 0) return -2;
+    struct ucred cred;
+    socklen_t clen = (socklen_t)sizeof(cred);
+    if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0) {
+        wing_close_preserve_errno(c);
+        return -2;
+    }
+    if (out_peer_uid) *out_peer_uid = (uint32_t)cred.uid;
+    return (int64_t)c;
+#else
+    (void)lfd;
+    return -38;
+#endif
+}
+
+int64_t wing_unix_seq_connect(wing_bytes_ro path) {
+#if defined(__linux__)
+    wing_tcp_init();
+    struct sockaddr_un addr;
+    char path_str[128];
+    if (path.data == NULL || path.len <= 0 || (size_t)path.len >= sizeof(addr.sun_path) ||
+        slice_to_cstr(path, path_str, sizeof(path_str)) != 0 || path_str[0] == '\0') {
+        return -1;
+    }
+    int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    s = wing_avoid_fd_zero(s);
+    if (s < 0) return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, path_str, (size_t)path.len);
+    int rc = 0;
+    do {
+        rc = connect(s, (struct sockaddr *)&addr, sizeof(addr));
+    } while (rc < 0 && errno == EINTR);
+    if (rc != 0) {
+        wing_close_preserve_errno(s);
+        return -1;
+    }
+    return (int64_t)s;
+#else
+    (void)path;
+    return -38;
+#endif
+}
+
+int32_t wing_scm_send_fds(int64_t ufd, wing_bytes_ro meta, wing_slice_i32_ro fds) {
+#if defined(__linux__)
+    if (ufd <= 0 || ufd > (int64_t)INT_MAX) return -1;
+    if (meta.len < 0 || (meta.len > 0 && meta.data == NULL)) return -1;
+    if (fds.len < 0 || fds.len > 253 || (fds.len > 0 && fds.data == NULL)) return -1;
+
+    uint8_t dummy = 0;
+    struct iovec iov;
+    iov.iov_base = (meta.len > 0) ? (void *)meta.data : (void *)&dummy;
+    iov.iov_len = (size_t)meta.len;
+
+    union {
+        struct cmsghdr align;
+        unsigned char buf[CMSG_SPACE(253U * sizeof(int))];
+    } cbuf;
+
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+
+    if (fds.len > 0) {
+        for (int64_t i = 0; i < fds.len; i++) {
+            if (fds.data[i] < 0) return -1;
+        }
+        size_t fd_bytes = (size_t)fds.len * sizeof(int);
+        memset(&cbuf, 0, CMSG_SPACE(fd_bytes));
+        msg.msg_control = cbuf.buf;
+        msg.msg_controllen = CMSG_SPACE(fd_bytes);
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN(fd_bytes);
+        int *dst_fds = (int *)CMSG_DATA(cm);
+        for (int64_t i = 0; i < fds.len; i++) {
+            dst_fds[i] = (int)fds.data[i];
+        }
+    }
+
+    ssize_t sent = 0;
+    do {
+        sent = sendmsg((int)ufd, &msg, MSG_NOSIGNAL);
+    } while (sent < 0 && errno == EINTR);
+    if (sent < 0) {
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    }
+    return sent > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)sent;
+#else
+    (void)ufd;
+    (void)meta;
+    (void)fds;
+    return -38;
+#endif
+}
+
+int32_t wing_scm_recv_fds(int64_t ufd, wing_bytes_rw out_meta, wing_slice_i32 out_fds, int32_t *out_fd_count) {
+    if (out_fd_count) *out_fd_count = 0;
+#if defined(__linux__)
+    if (ufd <= 0 || ufd > (int64_t)INT_MAX) return -1;
+    if (out_meta.len < 0 || (out_meta.len > 0 && out_meta.data == NULL)) return -1;
+    if (out_fds.len < 0 || (out_fds.len > 0 && out_fds.data == NULL)) return -1;
+
+    uint8_t dummy = 0;
+    struct iovec iov;
+    iov.iov_base = (out_meta.len > 0) ? (void *)out_meta.data : (void *)&dummy;
+    iov.iov_len = (size_t)out_meta.len;
+
+    union {
+        struct cmsghdr align;
+        unsigned char buf[CMSG_SPACE(253U * sizeof(int))];
+    } cbuf;
+    memset(&cbuf, 0, sizeof(cbuf));
+
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf.buf;
+    msg.msg_controllen = sizeof(cbuf.buf);
+
+    ssize_t got = 0;
+    do {
+        got = recvmsg((int)ufd, &msg, MSG_CMSG_CLOEXEC);
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) {
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    }
+
+    int received_fds[253];
+    int total_fds = 0;
+    int overflow = 0;
+    for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm != NULL; cm = CMSG_NXTHDR(&msg, cm)) {
+        if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS) {
+            size_t data_bytes = (cm->cmsg_len > CMSG_LEN(0)) ? (size_t)(cm->cmsg_len - CMSG_LEN(0)) : 0U;
+            size_t n_fds = data_bytes / sizeof(int);
+            const int *src_fds = (const int *)CMSG_DATA(cm);
+            for (size_t i = 0; i < n_fds; i++) {
+                int fd = src_fds[i];
+                if (total_fds < 253) {
+                    received_fds[total_fds++] = fd;
+                } else {
+                    if (fd >= 0) close(fd);
+                    overflow = 1;
+                }
+            }
+        }
+    }
+
+    int ctrunc = (msg.msg_flags & MSG_CTRUNC) != 0;
+    int mtrunc = (msg.msg_flags & MSG_TRUNC) != 0;
+    if (ctrunc || mtrunc || overflow || (int64_t)total_fds > out_fds.len) {
+        for (int i = 0; i < total_fds; i++) {
+            if (received_fds[i] >= 0) close(received_fds[i]);
+        }
+        return -1;
+    }
+    if (got == 0 && total_fds == 0) {
+        return 0;
+    }
+
+    for (int i = 0; i < total_fds; i++) {
+        out_fds.data[i] = (int32_t)received_fds[i];
+    }
+    if (out_fd_count) *out_fd_count = (int32_t)total_fds;
+    return got > (ssize_t)INT32_MAX ? INT32_MAX : (int32_t)got;
+#else
+    (void)ufd;
+    (void)out_meta;
+    (void)out_fds;
+    return -38;
+#endif
 }
 
 int32_t wing_fs_disk_usage_percent(wing_bytes_ro path) {

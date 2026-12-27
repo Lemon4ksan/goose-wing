@@ -411,13 +411,13 @@ fn verify_udp_batch_engine() {
     print("WING_UDP_BATCH_INITIALIZED: capacity=", net::UDP_BATCH_CAPACITY, "\n");
 
     let payload = "QUIC-SHORT-HEADER-FRAME-PAYLOAD-1200";
-    let dgram, build_ok = net::build_udp_datagram(payload, 0x0100007F, 4433, 1200);
+    let dgram, build_ok = net::build_udp_datagram(payload, 0x7F000001, 4433, 1200);
     assert(build_ok);
     assert(dgram.gso_size == 1200);
 
     // Negative test: oversize UDP datagram (> 1472 bytes) must be rejected (Invariant 13)
     var oversize_buf: u8[1500] = [0x41; 1500];
-    let _, ovf_ok = net::build_udp_datagram(oversize_buf[..], 0x0100007F, 4433, 0);
+    let _, ovf_ok = net::build_udp_datagram(oversize_buf[..], 0x7F000001, 4433, 0);
     if ovf_ok {
         print("WING_BUFFER_OVERFLOW_SILENT_DROP\n");
     }

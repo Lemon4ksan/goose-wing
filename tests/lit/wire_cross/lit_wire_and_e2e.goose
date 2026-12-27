@@ -1618,7 +1618,7 @@ fn test_h2_client_sliced_stream_recv_seam() {
     }
 
     var conn = net::PooledConnection {
-        transport: net::Transport.Udp { fd: cli_fd, peer_ip4: 0x0100007F, peer_port: srv_port },
+        transport: net::Transport.Udp { fd: cli_fd, peer_ip4: 0x7F000001, peer_port: srv_port },
         ..
     };
     defer net::release_hpack_slot(conn);
