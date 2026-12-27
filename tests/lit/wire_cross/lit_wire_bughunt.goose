@@ -226,8 +226,9 @@ fn test_stream_trace_and_alert_edges() {
     var hdrs = http::HeaderMap { .. };
     assert(wire::decode_hpack_to_map(dt, upd_oversize[..], pseudo, hdrs, 8192, true) == rfc::H2_ERR_COMPRESSION_ERROR);
 
-    // ENHANCE_YOUR_CALM early abort: field 1 (3 + 50 + 32 = 85 > 80) trips calm limit;
-    // field 2 MUST NOT be decoded or inserted into calm_dt.
+    // ENHANCE_YOUR_CALM early abort before end of src: field 1 (3 + 50 + 32 = 85 > 80) trips calm
+    // limit; field 2 MUST NOT be decoded or inserted into calm_dt, and RFC 9113 Section 4.3 requires
+    // COMPRESSION_ERROR when aborting mid-block to avoid silent dynamic-table desynchronization.
     var calm_dt = http2::new_dynamic_table(4096);
     var calm_blk: u8[..256] = [];
     assert(calm_blk.try_push(0x40));
@@ -239,7 +240,7 @@ fn test_stream_trace_and_alert_edges() {
     var calm_pseudo = http2::PseudoHeaders { .. };
     var calm_hdrs = http::HeaderMap { .. };
     let calm_err = wire::decode_hpack_to_map(calm_dt, calm_blk[..], calm_pseudo, calm_hdrs, 80, true);
-    assert(calm_err == rfc::H2_ERR_ENHANCE_YOUR_CALM);
+    assert(calm_err == rfc::H2_ERR_COMPRESSION_ERROR);
     assert(calm_dt.count == 1);
     assert(calm_hdrs.entries.len == 0);
 

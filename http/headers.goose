@@ -76,6 +76,100 @@ checkfree inline fn val_slice(s: HeaderSpan, raw: const u8[:]) -> const u8[:] {
     return raw[start..end];
 }
 
+checkfree fn scan_span_field_value_end(raw: const u8[:], start: i64) -> i64, HeaderParseError {
+    let n = raw.len;
+    var i = start;
+    while i >= 0 && i <= n - 8 {
+        let w = goose_core::read_le_u64(raw, i);
+        if goose_core::swar_has_ctl_or_del(w) { break; }
+        i += 8;
+    }
+    while i >= 0 && i < n {
+        let b = raw[i];
+        if b == '\r' {
+            let next = i + 1;
+            if next < n && raw[next] == '\n' { return i, HeaderParseError.None; }
+            return i, HeaderParseError.InvalidHeaderValue;
+        }
+        if b == 0 { return i, HeaderParseError.EmbeddedNull; }
+        if (b < 0x20 && b != '\t') || b == 0x7F { return i, HeaderParseError.InvalidHeaderValue; }
+        i += 1;
+    }
+    return n, HeaderParseError.InvalidHeaderValue;
+}
+
+// Zero-copy HTTP/1.x header block scanner writing validated (name, value) spans into `out`
+// without allocating or copying bytes (RFC 9110 Section 5.5, RFC 9112 Section 5).
+// Stops on an empty CRLF terminator line or end of `raw`; resets `out_count = 0` on error.
+//
+// Example:
+//   raw = "Host: example.com:443\r\nProxy-Connection: Keep-Alive\r\n"
+//   returns: HeaderParseError.None, out_count = 2
+checkfree fn parse_header_spans(
+    raw:       const u8[:],
+    out:       HeaderSpan[:],
+    out_count: i64&,
+) -> HeaderParseError {
+    out_count = 0;
+    let n = raw.len;
+    guard n > 0 else { return HeaderParseError.EmptyInput; }
+    guard n <= 65535 else { return HeaderParseError.CapacityExceeded; }
+
+    var pos:   i64 = 0;
+    var count: i64 = 0;
+    while pos >= 0 && pos < n {
+        let b0 = raw[pos];
+        if b0 == '\r' {
+            let next = pos + 1;
+            guard next < n && raw[next] == '\n' else { return HeaderParseError.InvalidHeaderValue; }
+            break;
+        }
+        if b0 == '\n' { return HeaderParseError.InvalidHeaderValue; }
+        if b0 == ' ' || b0 == '\t' {
+            return if count == 0 {
+                HeaderParseError.LeadingWhitespaceOnFirstHeader
+            } else {
+                HeaderParseError.ObsFoldForbidden
+            };
+        }
+
+        let name_len = scan_tchar_prefix_len(raw[pos..]);
+        let col = pos + name_len;
+        guard name_len > 0 && col >= pos && col < n && raw[col] == ':' else {
+            return if col >= pos && col < n && raw[col] == 0 {
+                HeaderParseError.EmbeddedNull
+            } else {
+                HeaderParseError.InvalidHeaderName
+            };
+        }
+
+        var v_start = col + 1;
+        while v_start >= 0 && v_start < n && (raw[v_start] == ' ' || raw[v_start] == '\t') {
+            v_start += 1;
+        }
+        let line_end, val_err = scan_span_field_value_end(raw, v_start);
+        guard val_err == HeaderParseError.None && line_end >= v_start && line_end + 1 < n else {
+            return val_err;
+        }
+        var v_end = line_end;
+        while v_end > v_start && v_end <= n && (raw[v_end - 1] == ' ' || raw[v_end - 1] == '\t') {
+            v_end -= 1;
+        }
+        guard count >= 0 && count < out.len else { return HeaderParseError.CapacityExceeded; }
+        out[count] = HeaderSpan {
+            name_pos: pos as u16,
+            name_len: name_len as u16,
+            val_pos:  v_start as u16,
+            val_len:  (v_end - v_start) as u16,
+            id:       0,
+        };
+        count += 1;
+        pos = line_end + 2;
+    }
+    out_count = count;
+    return HeaderParseError.None;
+}
+
 // Whether name is a credential or session header that should be stripped on
 // cross-origin redirects or scheme downgrades.
 fn is_heuristic_sensitive_header(name: const u8[:]) -> bool {

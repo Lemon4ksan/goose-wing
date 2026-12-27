@@ -56,15 +56,24 @@ namespace wire = wing_wire;
 
 // ---- gRPC Request & Response Models -------------------------------------
 
+struct ClientKeepaliveConfig {
+    ping_interval_ms: i64 = 0,
+    ping_timeout_ms:  i64 = 0,
+}
+
+const DEFAULT_KEEPALIVE_PING_TIMEOUT_MS: i64 = 20000;
+const SEND_WINDOW_STALL_TIMEOUT_NS:      u64 = 300000000000;
+
 struct CallConfig {
-    service:              u8[..128]      = [],
-    method:               u8[..128]      = [],
-    timeout_ms:           u64            = 0,
-    is_web:               bool           = false,
-    is_web_text:          bool           = false,
-    use_compression:      bool           = false,
-    compression_encoding: u8[..16]       = [],
-    metadata:             Metadata[..16] = [],
+    service:              u8[..128]             = [],
+    method:               u8[..128]             = [],
+    timeout_ms:           u64                   = 0,
+    is_web:               bool                  = false,
+    is_web_text:          bool                  = false,
+    use_compression:      bool                  = false,
+    compression_encoding: u8[..16]              = [],
+    metadata:             Metadata[..16]        = [],
+    keepalive:            ClientKeepaliveConfig = ClientKeepaliveConfig { .. },
 }
 
 fn new_call_config(service: const u8[:], method: const u8[:]) -> CallConfig {
@@ -434,46 +443,54 @@ fn unary_call(
 // ---- Streaming RPC Client Session (Bidi & Server Streaming) --------------
 
 struct ClientStreamOptions {
-    is_web:               bool     = false,
-    use_compression:      bool     = false,
-    compression_encoding: u8[..16] = [],
-    recv_encoding:        u8[..32] = [],
-    max_message_size:     u32      = rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE,
-    timeout_ms:           u64      = 0,
+    is_web:               bool                  = false,
+    use_compression:      bool                  = false,
+    compression_encoding: u8[..16]              = [],
+    recv_encoding:        u8[..32]              = [],
+    max_message_size:     u32                   = rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE,
+    timeout_ms:           u64                   = 0,
+    keepalive:            ClientKeepaliveConfig = ClientKeepaliveConfig { .. },
 }
 
 struct ClientStream {
-    stream_id:            u32                = 0,
-    is_active:            bool               = true,
-    is_web:               bool               = false,
-    use_compression:      bool               = false,
-    compression_encoding: u8[..16]           = [],
-    recv_encoding:        u8[..32]           = [],
-    conn_id:              i32                = -1,
-    hpack_idx:            i32                = -1,
-    deadline_mono_ns:     u64                = 0,
-    timeout_ms:           u64                = 0,
-    max_frame_size:       u32                = rfc::H2_DEFAULT_MAX_FRAME_SIZE,
-    stream_send_window:   i64                = rfc::H2_DEFAULT_WINDOW_SIZE,
-    pending_conn_wu:      u32                = 0,
-    pending_stream_wu:    u32                = 0,
-    send_closed:          bool               = false,
-    recv_closed:          bool               = false,
-    got_headers:          bool               = false,
-    got_wire_status:      bool               = false,
-    cancelled:            bool               = false,
-    rst_sent:             bool               = false,
-    retire_conn:          bool               = false,
-    await_cont:           bool               = false,
-    cont_hdr:             http2::FrameHeader = http2::FrameHeader { .. },
-    cont_buf:             u8[..65536]        = [],
-    rx_buf:               u8[..65536]        = [],
-    response_headers:     http::HeaderMap    = http::HeaderMap { .. },
-    trailers:             http::HeaderMap    = http::HeaderMap { .. },
-    status:               StatusCode         = StatusCode.Ok,
-    status_message:       u8[..256]          = [],
-    details:              ErrorDetail[..4]   = [],
-    parser:               StreamParser       = StreamParser { .. },
+    stream_id:             u32                   = 0,
+    is_active:             bool                  = true,
+    is_web:                bool                  = false,
+    use_compression:       bool                  = false,
+    compression_encoding:  u8[..16]              = [],
+    recv_encoding:         u8[..32]              = [],
+    conn_id:               i32                   = -1,
+    hpack_idx:             i32                   = -1,
+    deadline_mono_ns:      u64                   = 0,
+    timeout_ms:            u64                   = 0,
+    keepalive:             ClientKeepaliveConfig = ClientKeepaliveConfig { .. },
+    last_rx_mono_ns:       u64                   = 0,
+    ping_sent_mono_ns:     u64                   = 0,
+    ping_deadline_mono_ns: u64                   = 0,
+    ping_in_flight:        bool                  = false,
+    ping_opaque:           u8[8]                 = [0; 8],
+    ping_seq:              u64                   = 0,
+    max_frame_size:        u32                   = rfc::H2_DEFAULT_MAX_FRAME_SIZE,
+    stream_send_window:    i64                   = rfc::H2_DEFAULT_WINDOW_SIZE,
+    pending_conn_wu:       u32                   = 0,
+    pending_stream_wu:     u32                   = 0,
+    send_closed:           bool                  = false,
+    recv_closed:           bool                  = false,
+    got_headers:           bool                  = false,
+    got_wire_status:       bool                  = false,
+    cancelled:             bool                  = false,
+    rst_sent:              bool                  = false,
+    retire_conn:           bool                  = false,
+    await_cont:            bool                  = false,
+    cont_hdr:              http2::FrameHeader    = http2::FrameHeader { .. },
+    cont_buf:              u8[..65536]           = [],
+    rx_buf:                u8[..65536]           = [],
+    response_headers:      http::HeaderMap       = http::HeaderMap { .. },
+    trailers:              http::HeaderMap       = http::HeaderMap { .. },
+    status:                StatusCode            = StatusCode.Ok,
+    status_message:        u8[..256]             = [],
+    details:               ErrorDetail[..4]      = [],
+    parser:                StreamParser          = StreamParser { .. },
 }
 
 fn new_client_stream(
@@ -487,8 +504,10 @@ fn new_client_stream(
         use_compression:      opts.use_compression,
         compression_encoding: opts.compression_encoding,
         recv_encoding:        opts.recv_encoding,
-        parser:               new_stream_parser(opts.max_message_size),
         timeout_ms:           opts.timeout_ms,
+        keepalive:            opts.keepalive,
+        last_rx_mono_ns:      core::as_nanos(core::monotonic_now()),
+        parser:               new_stream_parser(opts.max_message_size),
         ..
     };
     let enc, is_comp = resolve_client_compression(opts.use_compression, opts.compression_encoding[..]);
@@ -567,10 +586,16 @@ enum ClientReadStepStatus {
 const MAX_GRPC_CLI_MUX_DECODED_HDRS: i64 = 128;
 
 struct GrpcClientMuxHeaderAsm {
-    await_cont:     bool        = false,
-    cont_stream_id: u32         = 0,
-    cont_flags:     u8          = 0,
-    cont_buf:       u8[..65536] = [],
+    await_cont:            bool        = false,
+    cont_stream_id:        u32         = 0,
+    cont_flags:            u8          = 0,
+    cont_buf:              u8[..65536] = [],
+    last_rx_mono_ns:       u64         = 0,
+    ping_sent_mono_ns:     u64         = 0,
+    ping_deadline_mono_ns: u64         = 0,
+    ping_in_flight:        bool        = false,
+    ping_opaque:           u8[8]       = [0; 8],
+    ping_seq:              u64         = 0,
 }
 
 struct GrpcClientMuxDecodedHdr {
@@ -583,6 +608,10 @@ struct GrpcClientMuxDecodedHdr {
 
 var g_grpc_cli_mux_hdr_asm: GrpcClientMuxHeaderAsm[>..]  = [];
 var g_grpc_cli_mux_decoded: GrpcClientMuxDecodedHdr[>..] = [];
+
+inline fn cli_mux_hdr_slot_idle(asm: const GrpcClientMuxHeaderAsm&) -> bool {
+    return !asm.await_cont && !asm.ping_in_flight;
+}
 
 // Compacts free entries in g_grpc_cli_mux_decoded and shrinks trailing idle header assembly slots.
 fn trim_cli_mux_headers() {
@@ -602,7 +631,7 @@ fn trim_cli_mux_headers() {
         g_grpc_cli_mux_decoded.resize(w);
     }
     var asm_len = g_grpc_cli_mux_hdr_asm.len;
-    while asm_len > 0 && !g_grpc_cli_mux_hdr_asm[asm_len - 1].await_cont {
+    while asm_len > 0 && cli_mux_hdr_slot_idle(g_grpc_cli_mux_hdr_asm[asm_len - 1]) {
         asm_len -= 1;
     }
     if asm_len == 0 {
@@ -621,12 +650,19 @@ inline fn ensure_cli_mux_hdr_slot(hpack_idx: i32) -> i64 {
 }
 
 inline fn reset_cli_mux_hpack_headers(hpack_idx: i32, stream_id: u32 = 0) {
-    if stream_id == 0 && hpack_idx >= 0 && hpack_idx < g_grpc_cli_mux_hdr_asm.len {
-        let asm .= g_grpc_cli_mux_hdr_asm[hpack_idx as i64];
+    let slot_i: i64 = hpack_idx;
+    if stream_id == 0 && slot_i >= 0 && slot_i < g_grpc_cli_mux_hdr_asm.len {
+        let asm .= g_grpc_cli_mux_hdr_asm[slot_i];
         asm.await_cont = false;
         asm.cont_stream_id = 0;
         asm.cont_flags = 0;
         asm.cont_buf.clear();
+        asm.last_rx_mono_ns = 0;
+        asm.ping_sent_mono_ns = 0;
+        asm.ping_deadline_mono_ns = 0;
+        asm.ping_in_flight = false;
+        asm.ping_opaque = [0; 8];
+        asm.ping_seq = 0;
     }
     for &entry in g_grpc_cli_mux_decoded {
         guard entry.hpack_idx >= 0 else { continue; }
@@ -843,6 +879,25 @@ inline fn apply_client_stream_server_settings(
     return wire::encode_frame_header(ack, ctrl);
 }
 
+inline fn ack_client_keepalive_ping(stream: ClientStream&, payload: const u8[:]) {
+    if stream.hpack_idx >= 0 {
+        let slot_i = ensure_cli_mux_hdr_slot(stream.hpack_idx);
+        if slot_i >= 0 && slot_i < g_grpc_cli_mux_hdr_asm.len {
+            let asm .= g_grpc_cli_mux_hdr_asm[slot_i];
+            if asm.ping_in_flight && payload == asm.ping_opaque[..] {
+                asm.ping_in_flight = false;
+                asm.ping_sent_mono_ns = 0;
+                asm.ping_deadline_mono_ns = 0;
+            }
+        }
+    }
+    if stream.ping_in_flight && payload == stream.ping_opaque[..] {
+        stream.ping_in_flight = false;
+        stream.ping_sent_mono_ns = 0;
+        stream.ping_deadline_mono_ns = 0;
+    }
+}
+
 inline fn handle_client_h2_ctrl_frame(
     hdr:     const http2::FrameHeader&,
     payload: const u8[:],
@@ -851,9 +906,7 @@ inline fn handle_client_h2_ctrl_frame(
     stream:  ClientStream&,
 ) -> bool {
     if hdr.frame_type == rfc::H2_FRAME_SETTINGS {
-        if (hdr.flags & rfc::H2_FLAG_ACK) != 0 {
-            return hdr.length == 0;
-        }
+        if (hdr.flags & rfc::H2_FLAG_ACK) != 0 { return hdr.length == 0; }
         var ctrl: u8[..128] = [];
         guard apply_client_stream_server_settings(payload, conn, enc_dt, stream, ctrl) else { return false; }
         return grpc_internal::send_transport_all(conn.transport, ctrl[..]);
@@ -867,6 +920,7 @@ inline fn handle_client_h2_ctrl_frame(
             guard wire::encode_ping_frame(ping_data, true, ctrl) else { return false; }
             return grpc_internal::send_transport_all(conn.transport, ctrl[..]);
         }
+        ack_client_keepalive_ping(stream, payload);
         return true;
     }
     if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
@@ -997,7 +1051,8 @@ inline fn dispatch_assembled_client_h2_headers(
     dec_dt:     http2::DynamicTable&,
     stream:     ClientStream&,
 ) -> bool {
-    var pseudo = http2::PseudoHeaders { .. };
+    let is_trailer_block = target_sid == stream.stream_id && stream.got_headers;
+    var pseudo = http2::PseudoHeaders { is_trailer: is_trailer_block, .. };
     var hdrs = http::HeaderMap { .. };
     let derr = wire::decode_hpack_to_map(dec_dt, frag, pseudo, hdrs, 65535, true);
     guard derr == rfc::H2_ERR_NO_ERROR else {
@@ -1162,6 +1217,140 @@ fn drain_buffered_client_h2_frames(
     return true, stream.recv_closed;
 }
 
+inline fn client_keepalive_timeout_ns(stream: const ClientStream&) -> u64 {
+    let tmo_ms = if stream.keepalive.ping_timeout_ms > 0 {
+        stream.keepalive.ping_timeout_ms
+    } else {
+        DEFAULT_KEEPALIVE_PING_TIMEOUT_MS
+    };
+    return goose_core::mul_sat_u64(tmo_ms as u64, 1000000);
+}
+
+fn client_keepalive_effective_state(stream: const ClientStream&) -> bool, u64, u64 {
+    let fallback_dl = goose_core::add_sat_u64(stream.ping_sent_mono_ns, client_keepalive_timeout_ns(stream));
+    var in_fl = stream.ping_in_flight;
+    var ping_dl = if stream.ping_deadline_mono_ns > 0 { stream.ping_deadline_mono_ns } else { fallback_dl };
+    var last_rx = stream.last_rx_mono_ns;
+    let slot_i: i64 = stream.hpack_idx;
+    if slot_i >= 0 && slot_i < g_grpc_cli_mux_hdr_asm.len {
+        let asm .= g_grpc_cli_mux_hdr_asm[slot_i];
+        last_rx = max(asm.last_rx_mono_ns, last_rx);
+        if asm.ping_in_flight {
+            in_fl = true;
+            ping_dl = if asm.ping_deadline_mono_ns > 0 {
+                asm.ping_deadline_mono_ns
+            } else {
+                goose_core::add_sat_u64(asm.ping_sent_mono_ns, client_keepalive_timeout_ns(stream))
+            };
+        }
+    }
+    return in_fl, ping_dl, last_rx;
+}
+
+inline fn client_keepalive_record_rx(stream: ClientStream&, now_ns: u64) {
+    stream.last_rx_mono_ns = now_ns;
+    if stream.hpack_idx >= 0 {
+        let slot_i = ensure_cli_mux_hdr_slot(stream.hpack_idx);
+        if slot_i >= 0 && slot_i < g_grpc_cli_mux_hdr_asm.len {
+            g_grpc_cli_mux_hdr_asm[slot_i].last_rx_mono_ns = now_ns;
+        }
+    }
+}
+
+inline fn is_client_keepalive_ping_expired(stream: const ClientStream&) -> bool {
+    let in_fl, ping_dl, _ = client_keepalive_effective_state(stream);
+    return in_fl && core::as_nanos(core::monotonic_now()) >= ping_dl;
+}
+
+inline fn client_stream_keepalive_timeout_ms(
+    stream:      const ClientStream&,
+    fallback_ms: u32,
+) -> u32 {
+    let cap_ms = max(1, fallback_ms as u64);
+    let interval_ms = stream.keepalive.ping_interval_ms;
+    guard interval_ms > 0 else { return cap_ms as u32; }
+    let now_ns = core::as_nanos(core::monotonic_now());
+    let in_fl, ping_dl, last_rx = client_keepalive_effective_state(stream);
+    if in_fl {
+        // Defense(grpc-ka-nonblocking-poll): Never return 0 to recv_slice because blocking TCP
+        // sockets treat timeout_ms == 0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
+        guard now_ns < ping_dl else { return 1; }
+        let rem_ms = max(1, (ping_dl - now_ns + 999999) / 1000000);
+        return min(rem_ms, cap_ms) as u32;
+    }
+    let int_ns = goose_core::mul_sat_u64(interval_ms as u64, 1000000);
+    let next_ping = goose_core::add_sat_u64(last_rx, int_ns);
+    if now_ns >= next_ping { return 1; }
+    let rem_ms = max(1, (next_ping - now_ns + 999999) / 1000000);
+    return min(rem_ms, cap_ms) as u32;
+}
+
+inline fn maybe_send_client_keepalive_ping(
+    conn:   net::PooledConnection&,
+    stream: ClientStream&,
+) -> bool {
+    let interval_ms = stream.keepalive.ping_interval_ms;
+    guard interval_ms > 0 else { return true; }
+    let now_ns = core::as_nanos(core::monotonic_now());
+    let in_fl, ping_dl, last_rx = client_keepalive_effective_state(stream);
+    if in_fl {
+        return now_ns < ping_dl;
+    }
+    let int_ns = goose_core::mul_sat_u64(interval_ms as u64, 1000000);
+    let next_ping = goose_core::add_sat_u64(last_rx, int_ns);
+    guard now_ns >= next_ping else { return true; }
+
+    var seq = goose_core::add_sat_u64(stream.ping_seq, 1);
+    let slot_i = if stream.hpack_idx >= 0 { ensure_cli_mux_hdr_slot(stream.hpack_idx) } else { -1 };
+    if slot_i >= 0 && slot_i < g_grpc_cli_mux_hdr_asm.len {
+        seq = goose_core::add_sat_u64(max(g_grpc_cli_mux_hdr_asm[slot_i].ping_seq, stream.ping_seq), 1);
+    }
+    var ping_data: u8[8] = [0; 8];
+    for i in 8 {
+        ping_data[7 - i] = ((seq >> ((i as u64) * 8)) & 0xFF) as u8;
+    }
+    var ctrl: u8[..32] = [];
+    guard wire::encode_ping_frame(ping_data, false, ctrl)
+        && grpc_internal::send_transport_all(conn.transport, ctrl[..], stream.deadline_mono_ns) else {
+        return false;
+    }
+    let next_ping_dl = goose_core::add_sat_u64(now_ns, client_keepalive_timeout_ns(stream));
+    stream.ping_seq = seq;
+    stream.ping_opaque = ping_data;
+    stream.ping_sent_mono_ns = now_ns;
+    stream.ping_deadline_mono_ns = next_ping_dl;
+    stream.ping_in_flight = true;
+    if slot_i >= 0 && slot_i < g_grpc_cli_mux_hdr_asm.len {
+        let asm .= g_grpc_cli_mux_hdr_asm[slot_i];
+        asm.ping_seq = seq;
+        asm.ping_opaque = ping_data;
+        asm.ping_sent_mono_ns = now_ns;
+        asm.ping_deadline_mono_ns = next_ping_dl;
+        asm.ping_in_flight = true;
+    }
+    return true;
+}
+
+fn drain_expired_keepalive_ack(
+    conn:   net::PooledConnection&,
+    enc_dt: http2::DynamicTable&,
+    dec_dt: http2::DynamicTable&,
+    stream: ClientStream&,
+) -> bool {
+    guard !stream.recv_closed && is_client_keepalive_ping_expired(stream) else { return true; }
+    var scratch: u8[4096] = [0; 4096];
+    for _ in 4 {
+        let n = conn.transport.recv_slice(scratch[..], 1);
+        guard n > 0 && n <= scratch.len && stream.rx_buf.try_append(scratch[..n]) else { break; }
+        client_keepalive_record_rx(stream, core::as_nanos(core::monotonic_now()));
+        let ok_d, _ = drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, stream);
+        guard ok_d else { return false; }
+        if stream.recv_closed || !is_client_keepalive_ping_expired(stream) { return true; }
+    }
+    stream.status = StatusCode.Unavailable;
+    return false;
+}
+
 inline fn read_client_h2_step(
     conn:        net::PooledConnection&,
     enc_dt:      http2::DynamicTable&,
@@ -1169,7 +1358,8 @@ inline fn read_client_h2_step(
     stream:      ClientStream&,
     fallback_ms: u32 = 5000,
 ) -> ClientReadStepStatus {
-    let rem_ms, ok_dl = calc_stream_step_timeout_ms(stream, fallback_ms);
+    let ka_ms = client_stream_keepalive_timeout_ms(stream, fallback_ms);
+    let rem_ms, ok_dl = calc_stream_step_timeout_ms(stream, ka_ms);
     if !ok_dl {
         stream.status = StatusCode.DeadlineExceeded;
         return ClientReadStepStatus.Error;
@@ -1181,13 +1371,13 @@ inline fn read_client_h2_step(
             stream.status = StatusCode.DeadlineExceeded;
             return ClientReadStepStatus.Error;
         }
-        if stream.deadline_mono_ns > 0 {
-            return ClientReadStepStatus.IdleTimeout;
-        }
-        if stream.status == StatusCode.Ok && !stream.recv_closed {
+        if !maybe_send_client_keepalive_ping(conn, stream) {
             stream.status = StatusCode.Unavailable;
+            return ClientReadStepStatus.Error;
         }
-        return ClientReadStepStatus.Error;
+        // Invariant(grpc-idle-keepalive): Return IdleTimeout even when deadline_mono_ns == 0 so
+        // long-lived streams without a deadline stay open across idle read slices.
+        return ClientReadStepStatus.IdleTimeout;
     }
     guard n > 0 && n <= scratch.len && stream.rx_buf.try_append(scratch[..n]) else {
         if is_client_stream_deadline_exceeded(stream) {
@@ -1197,8 +1387,12 @@ inline fn read_client_h2_step(
         }
         return ClientReadStepStatus.Error;
     }
+    client_keepalive_record_rx(stream, core::as_nanos(core::monotonic_now()));
     let ok_drain, _ = drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, stream);
-    return if ok_drain { ClientReadStepStatus.Ok } else { ClientReadStepStatus.Error };
+    guard ok_drain && drain_expired_keepalive_ack(conn, enc_dt, dec_dt, stream) else {
+        return ClientReadStepStatus.Error;
+    }
+    return ClientReadStepStatus.Ok;
 }
 
 inline fn clamp_session_budget_to_rem(cur_ms: i64, rem_ms: u32) -> i64 {
@@ -1234,6 +1428,7 @@ fn open_client_stream(
         use_compression:      cfg.use_compression,
         compression_encoding: cfg.compression_encoding,
         metadata:             cfg.metadata,
+        keepalive:            cfg.keepalive,
     };
     var probe_req = http::new_request("POST", "");
     guard tmp_cfg.try_build_http_request(base_url, "", probe_req) else { return false; }
@@ -1322,6 +1517,7 @@ fn open_client_stream(
         use_compression:      cfg.use_compression,
         compression_encoding: cfg.compression_encoding,
         timeout_ms:           cfg.timeout_ms,
+        keepalive:            cfg.keepalive,
         ..
     });
     out_stream.conn_id = conn_id;
@@ -1378,19 +1574,24 @@ fn cancel_stream(
     return ok_tx;
 }
 
+inline fn send_window_wait_deadline_ns(stream: const ClientStream&) -> u64 {
+    if stream.deadline_mono_ns > 0 { return stream.deadline_mono_ns; }
+    return goose_core::add_sat_u64(core::as_nanos(core::monotonic_now()), SEND_WINDOW_STALL_TIMEOUT_NS);
+}
+
 inline fn wait_for_client_send_window(
     conn:   net::PooledConnection&,
     enc_dt: http2::DynamicTable&,
     dec_dt: http2::DynamicTable&,
     stream: ClientStream&,
 ) -> bool {
-    for _ in 256 {
-        if is_client_stream_deadline_exceeded(stream) {
+    let stall_dl = send_window_wait_deadline_ns(stream);
+    loop {
+        if is_deadline_ns_exceeded(stall_dl) {
             stream.status = StatusCode.DeadlineExceeded;
             return false;
         }
-        let avail = min(stream.stream_send_window, conn.h2_peer_conn_send_window);
-        if avail > 0 { return true; }
+        if min(stream.stream_send_window, conn.h2_peer_conn_send_window) > 0 { return true; }
         let step = read_client_h2_step(conn, enc_dt, dec_dt, stream, 5000);
         if step == ClientReadStepStatus.Error {
             mark_client_stream_recv_failed(conn, stream);
@@ -1398,7 +1599,6 @@ inline fn wait_for_client_send_window(
         }
         if stream.recv_closed { return false; }
     }
-    return false;
 }
 
 inline fn send_client_stream_lpm_chunks(
@@ -1547,7 +1747,7 @@ fn recv_stream_message<B>(
     if read_stream_message(stream, out, out_compressed) { return true; }
     guard !stream.parser.has_error && !stream.recv_closed else { return false; }
 
-    for _ in 2048 {
+    loop {
         if is_client_stream_deadline_exceeded(stream) {
             let _ = cancel_stream(session, stream, rfc::H2_ERR_CANCEL);
             stream.status = StatusCode.DeadlineExceeded;
@@ -1566,7 +1766,6 @@ fn recv_stream_message<B>(
         if read_stream_message(stream, out, out_compressed) { return true; }
         guard !stream.parser.has_error && !stream.recv_closed else { return false; }
     }
-    return false;
 }
 
 // Idempotently closes a live HTTP/2 client stream and returns or closes its pooled connection.

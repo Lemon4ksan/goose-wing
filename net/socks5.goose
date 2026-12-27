@@ -406,6 +406,33 @@ fn encode_socks5_method_selection(method: u8) -> u8[2] {
     return [rfc::SOCKS5_VER, method];
 }
 
+// Parses an RFC 1929 SOCKS5 username/password subnegotiation packet (`0x01 ULEN UNAME PLEN PASSWD`)
+// into zero-copy slices without copying credentials onto the stack (RFC 1929 Section 2).
+//
+// Example:
+//   buf = [0x01, 0x04, 'u', 's', 'e', 'r', 0x04, 'p', 'a', 's', 's']
+//   returns: "user", "pass", 11, SocksParseStatus.Ok
+checkfree fn parse_socks5_userpass_slices(
+    buf: const u8[:],
+) -> const u8[:], const u8[:], i64, SocksParseStatus {
+    guard buf.len >= 2 else { return "", "", 0, SocksParseStatus.NeedMore; }
+    guard buf[0] == rfc::SOCKS5_RFC1929_VER else { return "", "", 0, SocksParseStatus.Invalid; }
+
+    let ulen = buf[1] as i64;
+    guard ulen >= 1 else { return "", "", 0, SocksParseStatus.Invalid; }
+    let p_len_off = 2 + ulen;
+    let min_hdr = p_len_off + 1;
+    guard buf.len >= min_hdr else { return "", "", 0, SocksParseStatus.NeedMore; }
+
+    let plen = buf[p_len_off] as i64;
+    guard plen >= 1 else { return "", "", 0, SocksParseStatus.Invalid; }
+    let p_start = p_len_off + 1;
+    let total = p_start + plen;
+    guard buf.len >= total else { return "", "", 0, SocksParseStatus.NeedMore; }
+
+    return buf[2..p_len_off], buf[p_start..total], total, SocksParseStatus.Ok;
+}
+
 // Parses an RFC 1929 SOCKS5 username/password subnegotiation packet (`0x01 ULEN UNAME PLEN PASSWD`).
 //
 // Example:
@@ -413,26 +440,13 @@ fn encode_socks5_method_selection(method: u8) -> u8[2] {
 //   returns: Socks5UserPassCreds { username: "user", password: "pass", consumed: 11 }, SocksParseStatus.Ok
 fn parse_socks5_userpass_request(buf: const u8[:]) -> Socks5UserPassCreds, SocksParseStatus {
     var out = Socks5UserPassCreds { .. };
-    guard buf.len >= 2 else { return out, SocksParseStatus.NeedMore; }
-    guard buf[0] == rfc::SOCKS5_RFC1929_VER else { return out, SocksParseStatus.Invalid; }
-
-    let ulen = buf[1] as i64;
-    guard ulen >= 1 else { return out, SocksParseStatus.Invalid; }
-    let p_len_off = 2 + ulen;
-    let min_hdr = p_len_off + 1;
-    guard buf.len >= min_hdr else { return out, SocksParseStatus.NeedMore; }
-
-    let plen = buf[p_len_off] as i64;
-    guard plen >= 1 else { return out, SocksParseStatus.Invalid; }
-    let p_start = p_len_off + 1;
-    let total = p_start + plen;
-    guard buf.len >= total else { return out, SocksParseStatus.NeedMore; }
-
-    guard out.username.try_set(buf[2..p_len_off]) else {
+    let user, pass, total, st = parse_socks5_userpass_slices(buf);
+    guard st == SocksParseStatus.Ok else { return out, st; }
+    guard out.username.try_set(user) else {
         zeroize_socks5_creds(out);
         return out, SocksParseStatus.Invalid;
     }
-    guard out.password.try_set(buf[p_start..total]) else {
+    guard out.password.try_set(pass) else {
         zeroize_socks5_creds(out);
         return out, SocksParseStatus.Invalid;
     }

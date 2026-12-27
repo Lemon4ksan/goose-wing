@@ -350,6 +350,16 @@ fn append_setting_pair(buf: u8[..32]&, id: u16, val: u32) {
     buf.append_u32_be(val);
 }
 
+// RFC 9113 Section 6.9.2: Initial Flow-Control Window Size - expand connection receive window
+// via a stream-0 WINDOW_UPDATE frame when initial_window_size exceeds the 64 KiB default.
+inline fn emit_up_initial_conn_window_update(slot: H2UpSlot&) -> bool {
+    guard slot.cfg.initial_window_size > rfc::H2_DEFAULT_WINDOW_SIZE else { return true; }
+    let delta = slot.cfg.initial_window_size - rfc::H2_DEFAULT_WINDOW_SIZE;
+    guard emit_up_win_update(slot, 0, delta) else { return false; }
+    slot.conn.conn_recv_window = goose_core::add_sat_i64(slot.conn.conn_recv_window, delta);
+    return true;
+}
+
 // RFC 9113 Section 3.4: HTTP/2 Connection Preface - emit client preface and initial SETTINGS.
 fn emit_up_initial_preface(slot: H2UpSlot&) -> bool {
     guard slot.wire_out.try_append(rfc::H2_CLIENT_PREFACE[..]) else {
@@ -362,7 +372,8 @@ fn emit_up_initial_preface(slot: H2UpSlot&) -> bool {
     append_setting_pair(params, rfc::H2_SETTING_INITIAL_WINDOW_SIZE, slot.cfg.initial_window_size);
     append_setting_pair(params, rfc::H2_SETTING_MAX_FRAME_SIZE, slot.cfg.max_frame_size);
     append_setting_pair(params, rfc::H2_SETTING_MAX_HEADER_LIST_SIZE, slot.cfg.max_header_list_size);
-    return emit_up_frame(slot, rfc::H2_FRAME_SETTINGS, 0, 0, params[..]);
+    return emit_up_frame(slot, rfc::H2_FRAME_SETTINGS, 0, 0, params[..])
+        && emit_up_initial_conn_window_update(slot);
 }
 
 fn emit_up_goaway_wire(slot: H2UpSlot&, error_code: u32) -> bool {

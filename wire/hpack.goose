@@ -418,6 +418,13 @@ fn coalesce_h2_cookie_headers(map: http::HeaderMap&) -> bool {
     return http::set_or_replace(map, "cookie", combined[..], true);
 }
 
+inline fn classify_hpack_abort_err(err: u32, next_off: u64, src_len: u64) -> u32 {
+    if err == rfc::H2_ERR_ENHANCE_YOUR_CALM && next_off < src_len {
+        return rfc::H2_ERR_COMPRESSION_ERROR;
+    }
+    return if err != rfc::H2_ERR_NO_ERROR { err } else { rfc::H2_ERR_COMPRESSION_ERROR };
+}
+
 // Decodes an HPACK header block into `out_pseudo` and `out_headers` using `dt` (RFC 7541, RFC 9113 §8.2).
 // Returns RFC 9113 error code (`rfc::H2_ERR_NO_ERROR` on success).
 //
@@ -450,22 +457,13 @@ fn decode_hpack_to_map(
 
     while offset < src_len {
         let next_off, err = http2::decode_hpack_field_step_to_map(
-            dt,
-            src,
-            offset,
-            updates_allowed,
-            update_count,
-            out_pseudo,
-            out_headers,
-            max_header_list_size,
-            validate_http2_rules,
+            dt, src, offset, updates_allowed, update_count,
+            out_pseudo, out_headers, max_header_list_size, validate_http2_rules,
         );
-        // Defense(dos-calm-abort): Stop on ENHANCE_YOUR_CALM like http2::decode_hpack_to_map_loop
-        // so oversized blocks cannot force post-limit Huffman decoding or dynamic table inserts.
-        if err == rfc::H2_ERR_COMPRESSION_ERROR ||
-           err == rfc::H2_ERR_ENHANCE_YOUR_CALM ||
-           next_off <= offset {
-            return if err != rfc::H2_ERR_NO_ERROR { err } else { rfc::H2_ERR_COMPRESSION_ERROR };
+        // Defense(dos-calm-abort): Stop on ENHANCE_YOUR_CALM to block post-limit decoding;
+        // RFC 9113 Section 4.3 requires COMPRESSION_ERROR when aborting before end of src.
+        if err == rfc::H2_ERR_COMPRESSION_ERROR || err == rfc::H2_ERR_ENHANCE_YOUR_CALM || next_off <= offset {
+            return classify_hpack_abort_err(err, next_off, src_len);
         }
         if err != rfc::H2_ERR_NO_ERROR && first_err == rfc::H2_ERR_NO_ERROR {
             first_err = err;

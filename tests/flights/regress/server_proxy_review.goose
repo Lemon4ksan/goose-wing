@@ -12,10 +12,13 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
 namespace core = wing_core;
+namespace grpc = wing_grpc;
 namespace http = wing_http;
+namespace http2 = wing_http2;
 namespace http3 = wing_http3;
 namespace net = wing_net;
 namespace proxy = wing_proxy;
@@ -1136,6 +1139,296 @@ fn test_proxy_edge_opt_and_h3_rollback(t: lit::T&) {
     };
 }
 
+fn test_v08_proto_proxy_regressions(t: lit::T&) {
+    // v0.8 Item 3: grpc idle stream returns IdleTimeout when deadline==0 and keepalive PING.
+    let lfd = net::tcp_listen("127.0.0.1", 0, 4);
+    t.assert_gt(lfd, 0, "listen idle tcp");
+    defer net::tcp_close(lfd);
+    let port = net::tcp_getsockname_port(lfd);
+    let cfd = net::tcp_connect("127.0.0.1", port, 1000);
+    t.assert_gt(cfd, 0, "connect idle tcp");
+    defer net::tcp_close(cfd);
+    let sfd = net::tcp_accept(lfd, 1000);
+    t.assert_gt(sfd, 0, "accept idle tcp");
+    defer net::tcp_close(sfd);
+
+    var st = grpc::new_client_stream(1);
+    var pconn = net::PooledConnection {
+        transport: net::Transport.Tcp { fd: cfd },
+        protocol:  net::NegotiatedProtocol.Http2,
+        ..
+    };
+    var enc_dt = http2::new_dynamic_table(4096);
+    var dec_dt = http2::new_dynamic_table(4096);
+    let step0 = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, st, 25);
+    t.assert_true(
+        step0 == grpc::ClientReadStepStatus.IdleTimeout && st.status == grpc::StatusCode.Ok,
+        "deadline_mono_ns==0 returns IdleTimeout without setting Unavailable",
+    );
+
+    // Keepalive PING sent on idle and cleared on PING ACK; missing ACK trips Unavailable.
+    var ka_st = grpc::new_client_stream(1, grpc::ClientStreamOptions {
+        keepalive: grpc::ClientKeepaliveConfig { ping_interval_ms: 15, ping_timeout_ms: 400 },
+        ..
+    });
+    sleep_ms(20);
+    let step_ping = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, ka_st, 20);
+    t.assert_true(step_ping == grpc::ClientReadStepStatus.IdleTimeout, "idle step after PING");
+    t.assert_true(ka_st.ping_in_flight, "keepalive sent PING frame");
+
+    var srv_rx: u8[32] = [0; 32];
+    let n_rx = net::tcp_recv_slice(sfd, srv_rx[..], 500);
+    t.assert_eq(n_rx, 17, "server received 17-byte PING frame");
+    t.assert_eq(srv_rx[3], rfc::H2_FRAME_PING, "frame type is PING");
+    var ack_wire:    u8[..32] = [];
+    var ping_opaque: u8[8]    = [0; 8];
+    for i in 8 { ping_opaque[i] = srv_rx[9 + i]; }
+    t.assert_true(wire::encode_ping_frame(ping_opaque, true, ack_wire));
+    t.assert_eq(net::tcp_send(sfd, ack_wire[..]), 17, "send PING ACK");
+
+    let step_ack = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, ka_st, 200);
+    t.assert_true(step_ack == grpc::ClientReadStepStatus.Ok, "PING ACK processed");
+    t.assert_false(ka_st.ping_in_flight, "PING ACK cleared ping_in_flight");
+
+    ka_st.keepalive.ping_timeout_ms = 25;
+    ka_st.ping_in_flight = true;
+    ka_st.ping_sent_mono_ns = goose_core::sub_sat_u64(core::as_nanos(core::monotonic_now()), 50000000);
+    ka_st.ping_deadline_mono_ns = 0;
+    let step_tmo = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, ka_st, 20);
+    t.assert_true(
+        step_tmo == grpc::ClientReadStepStatus.Error && ka_st.status == grpc::StatusCode.Unavailable,
+        "expired keepalive PING timeout fails with Unavailable",
+    );
+
+    // Non-matching PING ACK after PING expiry still enforces expiry instead of looping forever.
+    var bad_ack_st = grpc::new_client_stream(1, grpc::ClientStreamOptions {
+        keepalive: grpc::ClientKeepaliveConfig { ping_interval_ms: 15, ping_timeout_ms: 25 },
+        ..
+    });
+    bad_ack_st.ping_in_flight = true;
+    bad_ack_st.ping_opaque = [1, 2, 3, 4, 5, 6, 7, 8];
+    bad_ack_st.ping_deadline_mono_ns = goose_core::sub_sat_u64(core::as_nanos(core::monotonic_now()), 1000000);
+    var wrong_ack: u8[..32] = [];
+    let wrong_op: u8[8] = [9; 8];
+    t.assert_true(wire::encode_ping_frame(wrong_op, true, wrong_ack));
+    t.assert_eq(net::tcp_send(sfd, wrong_ack[..]), 17, "send non-matching PING ACK");
+    let step_wrong = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, bad_ack_st, 200);
+    t.assert_true(
+        step_wrong == grpc::ClientReadStepStatus.Error && bad_ack_st.status == grpc::StatusCode.Unavailable,
+        "non-matching PING ACK after expiry returns Unavailable",
+    );
+
+    // Shared connection PING uses sender's stored deadline, not a shorter reader timeout.
+    var ka_sender = grpc::new_client_stream(3, grpc::ClientStreamOptions {
+        keepalive: grpc::ClientKeepaliveConfig { ping_interval_ms: 10, ping_timeout_ms: 5000 },
+        ..
+    });
+    ka_sender.hpack_idx = 0;
+    grpc::reset_cli_mux_hpack_headers(0);
+    sleep_ms(15);
+    let step_s = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, ka_sender, 15);
+    t.assert_true(step_s == grpc::ClientReadStepStatus.IdleTimeout && ka_sender.ping_in_flight);
+    var ka_reader = grpc::new_client_stream(5, grpc::ClientStreamOptions {
+        keepalive: grpc::ClientKeepaliveConfig { ping_interval_ms: 10, ping_timeout_ms: 5 },
+        ..
+    });
+    ka_reader.hpack_idx = 0;
+    sleep_ms(10);
+    let step_r = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, ka_reader, 15);
+    t.assert_true(
+        step_r == grpc::ClientReadStepStatus.IdleTimeout && ka_reader.status == grpc::StatusCode.Ok,
+        "reader with shorter timeout honors sender's shared PING deadline",
+    );
+    let _ = net::tcp_recv_slice(sfd, srv_rx[..], 500);
+    grpc::reset_cli_mux_hpack_headers(0);
+
+    // Initial HEADERS(200) -> idle -> coalesced DATA(lpm "ok") + trailing HEADERS(END_STREAM, grpc-status: 0).
+    var tr_st = grpc::new_client_stream(1);
+    var srv_enc = http2::new_dynamic_table(4096);
+    var hdr_blk: u8[..256] = [];
+    t.assert_true(http2::encode_hpack_field(srv_enc, hdr_blk, ":status", "200", http2::HpackIndexing.None, false));
+    t.assert_true(
+        http2::encode_hpack_field(srv_enc, hdr_blk, "content-type", "application/grpc", http2::HpackIndexing.None, false),
+    );
+    var f_init: u8[..512] = [];
+    let h_init = wire::WireFrameHeader {
+        length: hdr_blk.len as u32, frame_type: rfc::H2_FRAME_HEADERS,
+        flags:  rfc::H2_FLAG_END_HEADERS, stream_id: 1,
+    };
+    t.assert_true(wire::encode_frame_header(h_init, f_init) && f_init.try_append(hdr_blk[..]));
+    t.assert_eq(net::tcp_send(sfd, f_init[..]), f_init.len as i32, "send initial 200 HEADERS");
+    for _ in 16 {
+        if tr_st.got_headers { break; }
+        let step_h = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, tr_st, 200);
+        t.assert_true(step_h != grpc::ClientReadStepStatus.Error, "initial HEADERS read step succeeds");
+    }
+    t.assert_true(tr_st.got_headers && !tr_st.recv_closed);
+
+    var f_dt: u8[..512] = [];
+    let lpm_ok: u8[7] = [0, 0, 0, 0, 2, 'o', 'k'];
+    t.assert_true(wire::encode_data_frame(1, lpm_ok[..], false, f_dt));
+    var tr_blk: u8[..128] = [];
+    t.assert_true(http2::encode_hpack_field(srv_enc, tr_blk, "grpc-status", "0", http2::HpackIndexing.None, false));
+    let h_tr = wire::WireFrameHeader {
+        length: tr_blk.len as u32, frame_type: rfc::H2_FRAME_HEADERS,
+        flags:  rfc::H2_FLAG_END_STREAM | rfc::H2_FLAG_END_HEADERS, stream_id: 1,
+    };
+    t.assert_true(wire::encode_frame_header(h_tr, f_dt) && f_dt.try_append(tr_blk[..]));
+    t.assert_eq(net::tcp_send(sfd, f_dt[..]), f_dt.len as i32, "send coalesced DATA + trailing HEADERS");
+
+    for _ in 16 {
+        if tr_st.recv_closed { break; }
+        let step_dt = grpc::read_client_h2_step(pconn, enc_dt, dec_dt, tr_st, 200);
+        t.assert_true(step_dt != grpc::ClientReadStepStatus.Error, "DATA + trailing HEADERS read step succeeds");
+    }
+    t.assert_true(
+        tr_st.recv_closed && tr_st.status == grpc::StatusCode.Ok,
+        "trailing HEADERS without :status decoded cleanly with StatusCode.Ok",
+    );
+    var got_msg: u8[..64] = [];
+    var got_comp = false;
+    t.assert_true(
+        grpc::read_stream_message(tr_st, got_msg, got_comp) && got_msg[..] == "ok",
+        "buffered DATA message readable after trailing HEADERS END_STREAM",
+    );
+
+    // v0.8 Item 4: HPACK ENHANCE_YOUR_CALM mid-block returns COMPRESSION_ERROR and rolls back.
+    var enc_dt4 = http2::new_dynamic_table(4096);
+    var dec_st, ok_i = wire::init_hpack_state(4096, 128);
+    t.assert_true(ok_i);
+
+    var blk1: u8[>..] = [];
+    t.assert_true(http2::encode_hpack_field(enc_dt4, blk1, ":status", "200", http2::HpackIndexing.Incremental, false));
+    t.assert_true(http2::encode_hpack_field(enc_dt4, blk1, "x-before", "wrong-val", http2::HpackIndexing.Incremental, false));
+    var huge: u8[150] = ['z'; 150];
+    t.assert_true(http2::encode_hpack_field(enc_dt4, blk1, "x-huge", huge[..], http2::HpackIndexing.None, false));
+    t.assert_true(http2::encode_hpack_field(enc_dt4, blk1, "x-after", "ok-val", http2::HpackIndexing.Incremental, false));
+
+    var p1 = wire::WireH2PseudoHeaders { .. };
+    var h1 = http::HeaderMap { .. };
+    let err1 = wire::hpack_decode_block(dec_st, blk1[..], p1, h1, true);
+    t.assert_eq(err1, rfc::H2_ERR_COMPRESSION_ERROR, "mid-block calm abort returns COMPRESSION_ERROR");
+    t.assert_eq(dec_st.table.count, 0, "dynamic table rolled back on COMPRESSION_ERROR");
+
+    // v0.8 Item 15: H2UpstreamSession emits initial WINDOW_UPDATE(0) when initial_window_size > 64 KiB.
+    var sess = proxy::h2_upstream_open(proxy::H2UpstreamConfig {
+        transport:           proxy::H2UpstreamTransport.H2c,
+        initial_window_size: 1048576,
+        ..
+    });
+    defer proxy::h2_upstream_close(sess);
+    var tx: u8[>..] = [];
+    let _ = proxy::h2_upstream_drain_wire(sess, tx);
+    t.assert_true(tx.len >= 24 + 9 + 30 + 13, "preface includes SETTINGS + WINDOW_UPDATE(0)");
+
+    var r = wire::new_wire_h2_frame_reader(tx[24..]);
+    let sf_h, _, ok_sf = wire::next_frame(r);
+    t.assert_true(ok_sf && sf_h.frame_type == rfc::H2_FRAME_SETTINGS && sf_h.stream_id == 0);
+    let wu_h, wu_p, ok_wu = wire::next_frame(r);
+    t.assert_true(ok_wu && wu_h.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && wu_h.stream_id == 0);
+    t.assert_eq(wu_p.len, 4);
+    let inc = goose_core::read_be_u32(wu_p, 0) & 0x7FFFFFFF;
+    t.assert_eq(inc, 1048576 - rfc::H2_DEFAULT_WINDOW_SIZE, "initial conn WINDOW_UPDATE delta");
+
+    // v0.8 Item 17: zero-copy parse_header_spans, parse_authority_host_port_slice, parse_socks5_userpass_slices.
+    let raw = "Host: target.example.com:443\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\nX-Empty:\r\nProxy-Connection: Keep-Alive\r\n\r\n";
+    var spans: http::HeaderSpan[8] = [http::HeaderSpan { .. }; 8];
+    var cnt:   i64                 = 0;
+    let err = http::parse_header_spans(raw, spans[..], cnt);
+    t.assert_eq(err, http::HeaderParseError.None, "parse_header_spans succeeds");
+    t.assert_eq(cnt, 4, "parsed 4 spans");
+    t.assert_eq(http::name_slice(spans[0], raw), "Host");
+    t.assert_eq(http::val_slice(spans[0], raw), "target.example.com:443");
+    t.assert_eq(http::name_slice(spans[1], raw), "Proxy-Authorization");
+    t.assert_eq(http::val_slice(spans[1], raw), "Basic dXNlcjpwYXNz");
+    t.assert_eq(http::name_slice(spans[2], raw), "X-Empty");
+    t.assert_eq(http::val_slice(spans[2], raw), "");
+
+    t.assert_eq(http::parse_header_spans("", spans[..], cnt), http::HeaderParseError.EmptyInput);
+    t.assert_eq(cnt, 0);
+    t.assert_eq(http::parse_header_spans(" Host: a\r\n", spans[..], cnt), http::HeaderParseError.LeadingWhitespaceOnFirstHeader);
+    t.assert_eq(http::parse_header_spans("Host: a\r\n cont\r\n", spans[..], cnt), http::HeaderParseError.ObsFoldForbidden);
+    t.assert_eq(cnt, 0, "error resets out_count");
+    t.assert_eq(http::parse_header_spans("Host: a\x00b\r\n", spans[..], cnt), http::HeaderParseError.EmbeddedNull);
+    t.assert_eq(http::parse_header_spans("Host: a\n", spans[..], cnt), http::HeaderParseError.InvalidHeaderValue);
+    var tiny: http::HeaderSpan[1] = [http::HeaderSpan { .. }; 1];
+    t.assert_eq(http::parse_header_spans("A: 1\r\nB: 2\r\n", tiny[..], cnt), http::HeaderParseError.CapacityExceeded);
+    t.assert_eq(cnt, 0);
+
+    let ah1, ap1, ok1 = net::parse_authority_host_port_slice("example.com:8443", 443, net::PortRequirement.Required);
+    t.assert_true(ok1 && ah1 == "example.com" && ap1 == 8443);
+    let ah2, ap2, ok2 = net::parse_authority_host_port_slice("[2001:db8::1]:9443", 443, net::PortRequirement.Required);
+    t.assert_true(ok2 && ah2 == "2001:db8::1" && ap2 == 9443);
+    let ah3, ap3, ok3 = net::parse_authority_host_port_slice("[2001:db8::1]", 443, net::PortRequirement.Optional);
+    t.assert_true(ok3 && ah3 == "2001:db8::1" && ap3 == 443);
+    let _, _, bad_req = net::parse_authority_host_port_slice("example.com", 443, net::PortRequirement.Required);
+    t.assert_false(bad_req);
+
+    let up_wire: u8[11] = [0x01, 0x04, 'u', 's', 'e', 'r', 0x04, 'p', 'a', 's', 's'];
+    let u, pw, used, st_u = net::parse_socks5_userpass_slices(up_wire[..]);
+    t.assert_true(st_u == net::SocksParseStatus.Ok && used == 11 && u == "user" && pw == "pass");
+    let _, _, used_t, st_t = net::parse_socks5_userpass_slices(up_wire[..8]);
+    t.assert_true(st_t == net::SocksParseStatus.NeedMore && used_t == 0);
+    let bad_up: u8[4] = [0x05, 0x01, 'a', 0x01];
+    let _, _, _, st_b = net::parse_socks5_userpass_slices(bad_up[..]);
+    t.assert_eq(st_b, net::SocksParseStatus.Invalid);
+
+    // v0.8 Item 22: streaming parse_proxy_v2_ip distinguishes Ok, NeedMore, Invalid.
+    let full4: u8[28] = [
+        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
+        0x21, 0x11, 0x00, 0x0C,
+        198, 51, 100, 7, 198, 51, 100, 1, 0x9C, 0x40, 0x01, 0xBB,
+    ];
+    var ip_out = net::ProxyHeaderIp { .. };
+    var p_used: i64 = 0;
+    t.assert_eq(net::parse_proxy_v2_ip(full4[..], ip_out, p_used), net::ProxyProtoStatus.Ok);
+    t.assert_eq(p_used, 28);
+    t.assert_true(!ip_out.is_local && ip_out.src_port == 40000 && ip_out.dst_port == 443);
+    t.assert_true(ip_out.src_ip.family == url::IpFamily.V4 && ip_out.src_ip.bytes[0] == 198 && ip_out.src_ip.bytes[3] == 7);
+
+    t.assert_eq(net::parse_proxy_v2_ip(full4[..0], ip_out, p_used), net::ProxyProtoStatus.NeedMore);
+    t.assert_eq(p_used, 0);
+    t.assert_eq(net::parse_proxy_v2_ip(full4[..8], ip_out, p_used), net::ProxyProtoStatus.NeedMore);
+    t.assert_eq(p_used, 0);
+    t.assert_eq(net::parse_proxy_v2_ip(full4[..20], ip_out, p_used), net::ProxyProtoStatus.NeedMore);
+    t.assert_eq(p_used, 0);
+    t.assert_eq(net::parse_proxy_v2_ip("GET / HTTP/1.1\r\nHost: x\r\n\r\n", ip_out, p_used), net::ProxyProtoStatus.Invalid);
+    t.assert_eq(p_used, 0);
+
+    // LOCAL command succeeds with is_local = true and zeroed endpoints, including LOCAL/Inet4
+    // with empty payload and LOCAL/UNSPEC with opaque non-TLV payload.
+    let local_hdr: u8[16] = [
+        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
+        0x20, 0x00, 0x00, 0x00,
+    ];
+    t.assert_eq(net::parse_proxy_v2_ip(local_hdr[..], ip_out, p_used), net::ProxyProtoStatus.Ok);
+    t.assert_true(ip_out.is_local && p_used == 16);
+
+    let local_v4_empty: u8[16] = [
+        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
+        0x20, 0x11, 0x00, 0x00,
+    ];
+    t.assert_eq(net::parse_proxy_v2_ip(local_v4_empty[..], ip_out, p_used), net::ProxyProtoStatus.Ok);
+    t.assert_true(ip_out.is_local && p_used == 16);
+
+    let local_opaque: u8[17] = [
+        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
+        0x20, 0x00, 0x00, 0x01, 0xFF,
+    ];
+    t.assert_eq(net::parse_proxy_v2_ip(local_opaque[..16], ip_out, p_used), net::ProxyProtoStatus.NeedMore);
+    t.assert_eq(net::parse_proxy_v2_ip(local_opaque[..], ip_out, p_used), net::ProxyProtoStatus.Ok);
+    t.assert_true(ip_out.is_local && p_used == 17);
+
+    // IPv4 + valid CRC32c TLV passes; flipped CRC byte fails as Invalid.
+    var crc_wire: u8[..64] = [];
+    t.assert_true(crc_wire.try_append(full4[..]));
+    t.assert_true(net::append_proxy_v2_crc32c(crc_wire));
+    t.assert_eq(net::parse_proxy_v2_ip(crc_wire[..], ip_out, p_used), net::ProxyProtoStatus.Ok);
+    t.assert_eq(p_used, crc_wire.len);
+    crc_wire[crc_wire.len - 1] ^= 0xFF;
+    t.assert_eq(net::parse_proxy_v2_ip(crc_wire[..], ip_out, p_used), net::ProxyProtoStatus.Invalid);
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
@@ -1143,6 +1436,7 @@ fn run() -> i32 {
     lit::run_case(runner, "3. wing_server optimization invariants", test_wing_opt_invariants);
     lit::run_case(runner, "4. Code-scan residual fixes (#800, #775, #824)", test_code_scan_residuals);
     lit::run_case(runner, "5. Proxy edge opt, UpstreamPool & H3 WT rollback", test_proxy_edge_opt_and_h3_rollback);
+    lit::run_case(runner, "6. v0.8 Proto/Proxy Regressions (Items 3, 4, 15, 17, 22)", test_v08_proto_proxy_regressions);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }
