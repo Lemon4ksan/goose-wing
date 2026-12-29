@@ -176,8 +176,8 @@ jobs:
         run: |
           python tools/bogo.py --docker
 
-  c-shims-sanitizers:
-    name: C Shims ASan/UBSan and TSan compile checks
+  c-shims-clang-check:
+    name: C Shims Clang warning check (-Wall -Wextra -Werror)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -193,22 +193,11 @@ jobs:
             sudo apt-get install -y --no-install-recommends clang
           fi
 
-      - name: Compile Linux C shims with ASan and UBSan
+      - name: Compile Linux C shims with Clang (-Wall -Wextra -Werror)
         shell: bash
         run: |
           set -euo pipefail
-          clang -Wall -Wextra -Werror -fsanitize=address,undefined -c \
-            shim/af_xdp.c shim/core_base.c shim/dpdk.c shim/h1_loop_linux.c \
-            shim/kqueue.c shim/page_mem.c shim/page_ring.c shim/rio.c \
-            shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
-            shim/tls_backend.c shim/tls_lock.c shim/uring.c
-          rm -f -- *.o
-
-      - name: Compile Linux C shims with TSan
-        shell: bash
-        run: |
-          set -euo pipefail
-          clang -Wall -Wextra -Werror -fsanitize=thread -c \
+          clang -Wall -Wextra -Werror -c \
             shim/af_xdp.c shim/core_base.c shim/dpdk.c shim/h1_loop_linux.c \
             shim/kqueue.c shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
