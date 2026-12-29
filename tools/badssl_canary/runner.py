@@ -160,16 +160,23 @@ class LocalPkiBundle:
     ed25519_key: Path
 
 
+def _write_restricted_text(path: Path, content: str) -> None:
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
+
+
 def _init_ca(openssl_bin: str, ca_dir: Path, cn: str) -> tuple[Path, Path, Path]:
-    ca_dir.mkdir(parents=True, exist_ok=True)
-    (ca_dir / "newcerts").mkdir(exist_ok=True)
+    ca_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (ca_dir / "newcerts").mkdir(exist_ok=True, mode=0o700)
     (ca_dir / "index.txt").write_text("", encoding="utf-8")
     (ca_dir / "serial").write_text("1000\n", encoding="utf-8")
 
     ca_key = ca_dir / "ca.key"
     ca_cert = ca_dir / "ca.pem"
     cnf = ca_dir / "ca.cnf"
-    cnf.write_text(
+    _write_restricted_text(
+        cnf,
         f"""
 [ca]
 default_ca = CA_default
@@ -180,7 +187,6 @@ database = $dir/index.txt
 new_certs_dir = $dir/newcerts
 certificate = $dir/ca.pem
 serial = $dir/serial
-private_key = $dir/ca.key
 default_md = sha256
 policy = policy_loose
 unique_subject = no
@@ -203,7 +209,6 @@ keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
 """.strip()
         + "\n",
-        encoding="utf-8",
     )
     _run_openssl(openssl_bin, ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(ca_key)], ca_dir)
     _run_openssl(
@@ -232,6 +237,7 @@ def _sign_leaf(
     openssl_bin: str,
     ca_dir: Path,
     ca_cnf: Path,
+    ca_key: Path,
     name: str,
     cn: str,
     san: str,
@@ -277,6 +283,8 @@ subjectAltName = {san}
             "-batch",
             "-config",
             str(ca_cnf),
+            "-keyfile",
+            str(ca_key),
             "-startdate",
             start_date,
             "-enddate",
@@ -296,12 +304,13 @@ subjectAltName = {san}
 def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
     """Builds a deterministic ECDSA P-256 local CA + leaf matrix for offline canary tests."""
     trusted_dir = work_dir / "trusted_ca"
-    ca_cert, _, ca_cnf = _init_ca(openssl_bin, trusted_dir, "Wing Canary Trusted Root CA")
+    ca_cert, ca_key, ca_cnf = _init_ca(openssl_bin, trusted_dir, "Wing Canary Trusted Root CA")
 
     valid_cert, valid_key = _sign_leaf(
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "valid",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",
@@ -312,6 +321,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "expired",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",
@@ -322,6 +332,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "wronghost",
         "wrong.host.local",
         "DNS:wrong.host.local",
@@ -332,6 +343,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "weakrsa1024",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",
@@ -343,6 +355,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "clienteku",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",
@@ -354,6 +367,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "notyetvalid",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",
@@ -364,6 +378,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "ipsan",
         "127.0.0.1",
         "IP:127.0.0.1",
@@ -374,6 +389,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "wildcard",
         "*.wing.local",
         "DNS:*.wing.local",
@@ -384,6 +400,7 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         openssl_bin,
         trusted_dir,
         ca_cnf,
+        ca_key,
         "ed25519leaf",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",
@@ -419,6 +436,8 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
             "-batch",
             "-config",
             str(ca_cnf),
+            "-keyfile",
+            str(ca_key),
             "-startdate",
             "20250101000000Z",
             "-enddate",
@@ -433,14 +452,15 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
         trusted_dir,
     )
     inter_cnf = inter_dir / "ca.cnf"
-    inter_cnf.write_text(
+    _write_restricted_text(
+        inter_cnf,
         ca_cnf.read_text(encoding="utf-8").replace(trusted_dir.as_posix(), inter_dir.as_posix()),
-        encoding="utf-8",
     )
     two_tier_leaf_cert, two_tier_key = _sign_leaf(
         openssl_bin,
         inter_dir,
         inter_cnf,
+        inter_key,
         "twotierleaf",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",
@@ -477,6 +497,8 @@ def generate_local_pki(work_dir: Path, openssl_bin: str) -> LocalPkiBundle:
             "-batch",
             "-config",
             str(ca_cnf),
+            "-keyfile",
+            str(ca_key),
             "-startdate",
             "20250101000000Z",
             "-enddate",
@@ -581,11 +603,12 @@ subjectAltName = DNS:localhost,IP:127.0.0.1
 
     # Leaf signed by a separate untrusted root CA
     evil_dir = work_dir / "untrusted_ca"
-    _, _, evil_cnf = _init_ca(openssl_bin, evil_dir, "Wing Canary Untrusted Root CA")
+    _, evil_key, evil_cnf = _init_ca(openssl_bin, evil_dir, "Wing Canary Untrusted Root CA")
     untrusted_cert, untrusted_key = _sign_leaf(
         openssl_bin,
         evil_dir,
         evil_cnf,
+        evil_key,
         "untrusted",
         "localhost",
         "DNS:localhost,IP:127.0.0.1",

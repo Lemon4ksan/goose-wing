@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Lemon4ksan
 
-FROM golang:1.23-bookworm AS bettertls-builder
-RUN go install github.com/Netflix/bettertls/test-suites/cmd/bettertls@latest
+FROM golang:1.23-bookworm@sha256:167053a2bb901972bf2c1611f8f52c44d5fe7e762e5cab213708d82c421614db AS bettertls-builder
+RUN go install github.com/Netflix/bettertls/test-suites/cmd/bettertls@v0.0.0-20260117180001-bc5adea19ed8
 
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 ENV DEBIAN_FRONTEND=noninteractive
 

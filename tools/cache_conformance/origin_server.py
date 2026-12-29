@@ -28,6 +28,10 @@ class CacheOriginHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         has_date = False
         for k, v in headers:
+            if "\r" in k or "\n" in k or "\x00" in k:
+                raise ValueError("Header name contains forbidden control character")
+            if "\r" in v or "\n" in v or "\x00" in v:
+                raise ValueError("Header value contains forbidden control character")
             if k.lower() == "date":
                 has_date = True
             self.send_header(k, v)
@@ -74,14 +78,18 @@ class CacheOriginHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/live/vary":
-            body = f"ENC:{ae or 'none'}".encode("ascii")
+            if "\r" in ae or "\n" in ae or "\x00" in ae:
+                self._send(400, [("Content-Type", "text/plain")], b"INVALID_HEADER")
+                return
+            sanitized_ae = ae.replace("\r", "").replace("\n", "")
+            body = f"ENC:{sanitized_ae or 'none'}".encode("ascii", errors="replace")
             self._send(
                 200,
                 [
                     ("Content-Type", "text/plain"),
                     ("Cache-Control", "max-age=120"),
                     ("Vary", "Accept-Encoding"),
-                    ("X-Tag", ae or "none"),
+                    ("X-Tag", sanitized_ae or "none"),
                 ],
                 body,
             )

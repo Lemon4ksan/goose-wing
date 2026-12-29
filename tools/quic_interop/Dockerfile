@@ -6,9 +6,9 @@
 # For official QNS network simulator runs, override BASE_IMAGE:
 #   docker build --build-arg BASE_IMAGE=martenseemann/quic-network-simulator-endpoint:latest \
 #     -f tools/quic_interop/Dockerfile -t goose-wing-quic-interop .
-ARG BASE_IMAGE=ubuntu:24.04
+ARG BASE_IMAGE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
