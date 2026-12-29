@@ -1072,22 +1072,24 @@ fn reactor_step_one_ws_frame<Stage>(
     let ws_idx = step.ws_idx;
     guard ws_idx >= 0 && ws_idx < wk.ws_slots.len else { return 0, 0; }
     let ws .= wk.ws_slots[ws_idx].session;
+    cork_wire.clear();
     var reply: u8[..16384] = [];
     let c, handled, view = realtime_internal::consume_frame_view_into(
         ws, raw_unread, ws.frag_buffer, ws.frag_buffer.cap, reply,
     );
+    let has_data = handled && realtime_internal::is_ws_data_message(view);
+    if has_data {
+        realtime_internal::on_ws_message(stage, ws, view, cork_wire);
+    }
     if reply.len > 0 && !reactor_send_slot_wire(wk, server, table, step.slot, step.conn, reply[..]) {
         reactor_close_and_inc(wk, server, step.epfd, table, leftover_pool, step.slot, slot_pool, total_served);
         return -1, 0;
     }
     guard handled else { return 0, 0; }
-    if realtime_internal::is_ws_data_message(view) {
-        cork_wire.clear();
-        realtime_internal::on_ws_message(stage, ws, view, cork_wire);
-        if cork_wire.len > 0 && !reactor_send_slot_wire(wk, server, table, step.slot, step.conn, cork_wire[..]) {
-            reactor_close_and_inc(wk, server, step.epfd, table, leftover_pool, step.slot, slot_pool, total_served);
-            return -1, 0;
-        }
+    if has_data && cork_wire.len > 0 &&
+        !reactor_send_slot_wire(wk, server, table, step.slot, step.conn, cork_wire[..]) {
+        reactor_close_and_inc(wk, server, step.epfd, table, leftover_pool, step.slot, slot_pool, total_served);
+        return -1, 0;
     }
     return 1, c;
 }
@@ -1195,7 +1197,7 @@ fn reactor_drain_pending_ws_slots<Stage>(
     }
 }
 
-fn reactor_try_prebody_100_continue(
+fn reactor_send_prebody_100_continue(
     wk:            ReactorWorkerContext&,
     server:        server::HttpServer&,
     epfd:          i64,
@@ -1204,13 +1206,9 @@ fn reactor_try_prebody_100_continue(
     slot:          i64,
     conn:          i64,
     slot_pool:     ReactorSlotPool&,
-    raw:           const u8[:],
-    hdr_end:       i64,
+    exp_rc:        i32,
     total_served:  i64&,
 ) -> bool {
-    guard slot >= 0 && slot < table.meta.len && !table.meta[slot].sent_100_continue else { return true; }
-    guard hdr_end >= 0 && !server::is_http1_request_ready(raw, hdr_end) else { return true; }
-    let exp_rc = server_internal::inspect_h1_expect_100_prebody(raw, hdr_end, server.max_header_bytes);
     if exp_rc == 1 {
         if !reactor_send_slot_wire(wk, server, table, slot, conn, "HTTP/1.1 100 Continue\r\n\r\n") {
             reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
@@ -1426,6 +1424,22 @@ inline fn reactor_finish_h1_dispatch<Stage>(
         );
         return;
     }
+    var has_leftover = false;
+    var leftover_ok = true;
+    var rem_exp_rc: i32 = 0;
+    let cons = outcome.consumed;
+    if outcome.ok && !outcome.wants_close && cons >= 0 && cons < raw.len {
+        has_leftover = true;
+        let rem_raw = raw[cons..];
+        let rem_hdr_end = goose_core::fast_find_crlfcrlf(rem_raw);
+        if slot >= 0 && slot < table.meta.len && !table.meta[slot].sent_100_continue &&
+            rem_hdr_end >= 0 && !server::is_http1_request_ready(rem_raw, rem_hdr_end) {
+            rem_exp_rc = server_internal::inspect_h1_expect_100_prebody(
+                rem_raw, rem_hdr_end, server.max_header_bytes,
+            );
+        }
+        leftover_ok = reactor_save_leftover(wk, table, leftover_pool, slot, rem_raw);
+    }
     if wk.wire_cork.len > 0 && !reactor_send_slot_wire(wk, server, table, slot, conn, wk.wire_cork[..]) {
         reactor_close_and_inc(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         return;
@@ -1435,17 +1449,16 @@ inline fn reactor_finish_h1_dispatch<Stage>(
         return;
     }
     if outcome.handled > 0 { clear_slot_phase_deadline(table, slot); }
-    let cons = outcome.consumed;
-    if cons >= 0 && cons < raw.len {
-        let rem_raw = raw[cons..];
-        let rem_hdr_end = goose_core::fast_find_crlfcrlf(rem_raw);
-        guard reactor_try_prebody_100_continue(
-            wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, rem_raw, rem_hdr_end, total_served,
-        ) else {
-            return;
+    if has_leftover {
+        if rem_exp_rc != 0 {
+            guard reactor_send_prebody_100_continue(
+                wk, server, epfd, table, leftover_pool, slot, conn, slot_pool, rem_exp_rc, total_served,
+            ) else {
+                return;
+            }
         }
         arm_slot_phase_deadline(table, slot, now_ms, server.read_header_timeout_ms);
-        if !reactor_save_leftover(wk, table, leftover_pool, slot, rem_raw) {
+        if !leftover_ok {
             reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);
         }
         reactor_sync_leftover_telemetry(wk, server);
@@ -1481,7 +1494,6 @@ inline fn reactor_dispatch_plaintext_h1<Stage>(
         server_internal::H1TransportSecurity.Plaintext
     };
     let skip_proxy = !server.accept_proxy_protocol || (slot < table.peers.len && table.peers[slot].proxy_verified);
-    cork_wire.clear();
     var handled:     i64  = 0;
     var consumed:    i64  = 0;
     var ok:          bool = false;
@@ -1501,7 +1513,7 @@ inline fn reactor_dispatch_plaintext_h1<Stage>(
             );
         }
     } else {
-        handled, consumed, ok, wants_close = server::handle_connection_wire_pipelined_stream(
+        handled, consumed, ok, wants_close = server::handle_connection_wire_pipelined_stream_append(
             server, client_ip_slice, raw, now_ns, cork_wire, stage, slot_sni, sent_100,
         );
     }
@@ -1679,6 +1691,7 @@ fn reactor_process_slot_plaintext<Stage>(
         // and WS/h2c promotion apply suffix-relative `consumed` counts past drained GET requests.
         shift_chunk_prefix(chunk, raw_off);
     }
+    cork_wire.clear();
     let active_len = chunk.len;
     guard active_len >= 0 && active_len <= chunk.bytes.len else {
         reactor_request_slot_close(wk, server, epfd, table, leftover_pool, slot, slot_pool, total_served);

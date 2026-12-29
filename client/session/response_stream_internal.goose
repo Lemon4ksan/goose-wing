@@ -1596,6 +1596,59 @@ fn populate_opened_h3_stream(
     return http::Error { .. };
 }
 
+fn open_h3_response_stream_with_slot(
+    session:    client::Session&,
+    ctx:        const RequestExecutionContext&,
+    url_val:    const url::Url&,
+    slot_idx:   i64,
+    slot_gen:   u64,
+    slot:       H3PooledEndpointSlot&,
+    timeout_ms: u32,
+    signal:     const client::AbortSignal&,
+    out_stream: client::ResponseStream&,
+) -> http::Error, u64, bool, bool {
+    let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
+    let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
+    guard ok_qs && ok_hs && q_sid == h_sid else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 request stream"), 0, false, true;
+    }
+    let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
+    if signal.aborted {
+        return make_abort_error(signal), q_sid, true, false;
+    }
+    guard h3_ep_send_request_stream(slot, q_sid, ctx, url_val, deadline_ns) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 request"), q_sid, true, true;
+    }
+    let is_head = ctx.current_method[..].eq_ascii_fold(rfc::METHOD_HEAD);
+    loop {
+        if signal.aborted {
+            return make_abort_error(signal), q_sid, true, false;
+        }
+        let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
+        if has_sc && (sc >= 200 || sc == rfc::STATUS_SWITCHING_PROTOCOLS) {
+            let pop_err = populate_opened_h3_stream(session, slot_idx, slot_gen, slot, q_sid, is_head, sc, out_stream);
+            if !http::ok(pop_err) {
+                return pop_err, q_sid, true, true;
+            }
+            return pop_err, q_sid, false, false;
+        }
+        let now_ns = core::sim_now_ns();
+        guard now_ns < deadline_ns else {
+            return http::make_error(
+                rfc::STATUS_GATEWAY_TIMEOUT, "http3", "HTTP/3 response header timeout",
+            ), q_sid, true, true;
+        }
+        let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
+        let slice_dl = if now_ns <= goose_core::I64_MAX - slice_ns { now_ns + slice_ns } else { goose_core::I64_MAX };
+        let step_dl = min(deadline_ns, slice_dl);
+        guard h3_ep_step_io(slot, step_dl, q_sid, true) else {
+            return http::make_error(
+                rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 stream receive failed",
+            ), q_sid, true, true;
+        }
+    }
+}
+
 fn open_h3_response_stream(
     session:    client::Session&,
     ctx:        const RequestExecutionContext&,
@@ -1610,47 +1663,16 @@ fn open_h3_response_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 endpoint inactive");
     }
     let slot_gen = g_h3_ep_pool[slot_idx].molt.generation;
-    let slot .= g_h3_ep_pool[slot_idx].value;
-    let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
-    let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
-    guard ok_qs && ok_hs && q_sid == h_sid else {
+    let err, q_sid, should_retire, should_close = open_h3_response_stream_with_slot(
+        session, ctx, url_val, slot_idx, slot_gen, g_h3_ep_pool[slot_idx].value, timeout_ms, signal, out_stream,
+    );
+    if should_retire {
+        retire_h3_ep_stream(slot_idx, slot_gen, q_sid);
+    }
+    if should_close {
         h3_ep_close_slot(slot_idx);
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 request stream");
     }
-    var committed = false;
-    defer if !committed { retire_h3_ep_stream(slot_idx, slot_gen, q_sid); };
-    let deadline_ns = wing::calc_body_deadline_ns(timeout_ms);
-    guard !signal.aborted else { return make_abort_error(signal); }
-    guard h3_ep_send_request_stream(slot, q_sid, ctx, url_val, deadline_ns) else {
-        h3_ep_close_slot(slot_idx);
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 request");
-    }
-    let is_head = ctx.current_method[..].eq_ascii_fold(rfc::METHOD_HEAD);
-    loop {
-        guard !signal.aborted else { return make_abort_error(signal); }
-        let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
-        if has_sc && (sc >= 200 || sc == rfc::STATUS_SWITCHING_PROTOCOLS) {
-            let pop_err = populate_opened_h3_stream(session, slot_idx, slot_gen, slot, q_sid, is_head, sc, out_stream);
-            if !http::ok(pop_err) {
-                h3_ep_close_slot(slot_idx);
-                return pop_err;
-            }
-            committed = true;
-            return pop_err;
-        }
-        let now_ns = core::sim_now_ns();
-        guard now_ns < deadline_ns else {
-            h3_ep_close_slot(slot_idx);
-            return http::make_error(rfc::STATUS_GATEWAY_TIMEOUT, "http3", "HTTP/3 response header timeout");
-        }
-        let slice_ns = (STREAM_ABORT_POLL_SLICE_MS as i64) * 1000000;
-        let slice_dl = if now_ns <= goose_core::I64_MAX - slice_ns { now_ns + slice_ns } else { goose_core::I64_MAX };
-        let step_dl = min(deadline_ns, slice_dl);
-        guard h3_ep_step_io(slot, step_dl, q_sid, true) else {
-            h3_ep_close_slot(slot_idx);
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 stream receive failed");
-        }
-    }
+    return err;
 }
 
 fn try_acquire_stream_h3_slot(

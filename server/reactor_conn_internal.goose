@@ -537,9 +537,20 @@ inline fn reactor_alloc_ws_slot(
 
 var g_reactor_wire_cork: u8[>..] = [];
 
+const REACTOR_ZERO_4K: u8[4096] = [0; 4096];
+
+fn grow_zero_bytes(buf: u8[>..]&, target: i64) {
+    while buf.len < target {
+        let rem = target - buf.len;
+        let step = if rem < REACTOR_ZERO_4K.len { rem } else { REACTOR_ZERO_4K.len };
+        guard step > 0 && step <= REACTOR_ZERO_4K.len else { break; }
+        buf.append(REACTOR_ZERO_4K[..step]);
+    }
+}
+
 inline fn ensure_reactor_ingress_buf(chunk: ReactorIngressBuf&) {
     if chunk.bytes.len < REACTOR_INGRESS_INIT_CAP {
-        chunk.bytes.resize(REACTOR_INGRESS_INIT_CAP, 0);
+        grow_zero_bytes(chunk.bytes, REACTOR_INGRESS_INIT_CAP);
     }
 }
 
@@ -551,7 +562,7 @@ inline fn ensure_reactor_chunk_cap(chunk: ReactorIngressBuf&, need_cap: i64) -> 
         while new_cap < target && new_cap < REACTOR_INGRESS_CAP {
             new_cap = min(new_cap * 2, REACTOR_INGRESS_CAP);
         }
-        chunk.bytes.resize(new_cap, 0);
+        grow_zero_bytes(chunk.bytes, new_cap);
     }
     return chunk.bytes.len >= need_cap;
 }

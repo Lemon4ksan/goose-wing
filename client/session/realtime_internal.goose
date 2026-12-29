@@ -490,6 +490,59 @@ fn open_h2_extended_connect_stream(
     return http::Error { .. };
 }
 
+fn open_h3_extended_connect_stream_with_slot(
+    session:      client::Session&,
+    p_url:        const url::Url&,
+    headers:      const http::HeaderMap&,
+    protocol:     const u8[:],
+    h3_idx:       i64,
+    expected_gen: u64,
+    slot:         H3PooledEndpointSlot&,
+    slot_idx:     i64&,
+    slot_gen:     u64&,
+    stream_id:    u64&,
+    out_resp:     http::Response&,
+) -> http::Error, u64, bool, bool {
+    let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
+    let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
+    guard ok_qs && ok_hs && q_sid == h_sid else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 Extended CONNECT stream"), 0, false, true;
+    }
+    var path_buf: u8[..2048] = [];
+    guard format_h2_request_target_path(p_url, path_buf) else {
+        return http::make_error(rfc::STATUS_BAD_REQUEST, "http3", "invalid request target"), q_sid, true, false;
+    }
+    var auth_buf: u8[..300] = [];
+    url::format_outgoing_host(p_url, auth_buf);
+    var hdr_wire: u8[>..] = [];
+    guard http3::send_extended_connect_request(
+        slot.h3_conn, q_sid, p_url.scheme(), auth_buf[..], path_buf[..],
+        protocol, headers, false, hdr_wire,
+    ) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "peer did not advertise Extended CONNECT"), q_sid, true, false;
+    }
+    let dl = wing::calc_body_deadline_ns(calc_effective_timeout_ms(session.timeout_ms, 0));
+    guard h3_ep_stream_write_all(slot, q_sid, hdr_wire[..], false, dl) else {
+        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 Extended CONNECT"), q_sid, true, true;
+    }
+    loop {
+        let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
+        if has_sc && sc >= 200 {
+            http::reset_response(out_resp);
+            out_resp.status_code = sc;
+            let _ = out_resp.protocol.try_set("HTTP/3");
+            let _ = http3::copy_stream_headers(slot.h3_conn, q_sid, out_resp.headers);
+            slot_idx = h3_idx;
+            slot_gen = expected_gen;
+            stream_id = q_sid;
+            return http::Error { .. }, q_sid, false, false;
+        }
+        guard core::sim_now_ns() < dl && h3_ep_step_io(slot, dl, q_sid, true) else {
+            return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 Extended CONNECT response timeout"), q_sid, true, true;
+        }
+    }
+}
+
 fn open_h3_extended_connect_stream(
     session:   client::Session&,
     url_val:   const url::Url&,
@@ -545,54 +598,17 @@ fn open_h3_extended_connect_stream(
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 dial failed");
     }
     let expected_gen = g_h3_ep_pool[h3_idx].molt.generation;
-    let slot .= g_h3_ep_pool[h3_idx].value;
-    let q_sid, ok_qs = quic::quic_endpoint_open_bidi_stream(slot.qep, slot.conn_id);
-    let h_sid, ok_hs = http3::open_request_stream(slot.h3_conn);
-    guard ok_qs && ok_hs && q_sid == h_sid else {
+    let err, q_sid, should_retire, should_close = open_h3_extended_connect_stream_with_slot(
+        session, p_url, headers, protocol, h3_idx, expected_gen, g_h3_ep_pool[h3_idx].value,
+        slot_idx, slot_gen, stream_id, out_resp,
+    );
+    if should_retire {
+        retire_h3_ep_stream(h3_idx, expected_gen, q_sid);
+    }
+    if should_close {
         h3_ep_close_slot(h3_idx);
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to open HTTP/3 Extended CONNECT stream");
     }
-    var committed = false;
-    defer if !committed { retire_h3_ep_stream(h3_idx, expected_gen, q_sid); };
-    var path_buf: u8[..2048] = [];
-    guard format_h2_request_target_path(p_url, path_buf) else {
-        return http::make_error(rfc::STATUS_BAD_REQUEST, "http3", "invalid request target");
-    }
-    var auth_buf: u8[..300] = [];
-    url::format_outgoing_host(p_url, auth_buf);
-    var hdr_wire: u8[>..] = [];
-    guard http3::send_extended_connect_request(
-        slot.h3_conn, q_sid, p_url.scheme(), auth_buf[..], path_buf[..],
-        protocol, headers, false, hdr_wire,
-    ) else {
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "peer did not advertise Extended CONNECT");
-    }
-    let dl = wing::calc_body_deadline_ns(calc_effective_timeout_ms(session.timeout_ms, 0));
-    guard h3_ep_stream_write_all(slot, q_sid, hdr_wire[..], false, dl) else {
-        h3_ep_close_slot(h3_idx);
-        return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "failed to send HTTP/3 Extended CONNECT");
-    }
-    loop {
-        guard is_live_h3_ep_slot(h3_idx, expected_gen) else {
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 endpoint closed");
-        }
-        let sc, has_sc = http3::get_status_code(slot.h3_conn, q_sid);
-        if has_sc && sc >= 200 {
-            http::reset_response(out_resp);
-            out_resp.status_code = sc;
-            let _ = out_resp.protocol.try_set("HTTP/3");
-            let _ = http3::copy_stream_headers(slot.h3_conn, q_sid, out_resp.headers);
-            slot_idx = h3_idx;
-            slot_gen = expected_gen;
-            stream_id = q_sid;
-            committed = true;
-            return http::Error { .. };
-        }
-        guard core::sim_now_ns() < dl && h3_ep_step_io(slot, dl, q_sid, true) else {
-            h3_ep_close_slot(h3_idx);
-            return http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 Extended CONNECT response timeout");
-        }
-    }
+    return err;
 }
 
 // Defense(ws-proxy-hdr-strip): Strips Proxy-Authorization, Proxy-Connection, and non-Upgrade hop-by-hop

@@ -3260,25 +3260,25 @@ fn deflate_block_chunk<B>(
         return finish_deflate_chunk_tokens(
             src, tokens_s[..], lit_count, dist_count, out, w, out_mark, saved_w, level, is_final,
         );
-    }
-
-    var tokens: LzToken[>..] = [];
-    if dict.len == 0 {
-        lz77_find_matches_nodict(src, cfg, tokens, lit_count, dist_count);
     } else {
-        let d_off = dict.len - eff_dist;
-        let dict_slice = if eff_dist >= 0 && d_off > 0 && d_off <= dict.len { dict[d_off..] } else { dict };
-        let dict_len = dict_slice.len;
-        let total_len = goose_core::add_sat_i64(dict_len, src.len);
-        lz77_find_matches_dict(
-            src, dict_slice, dict_len, total_len, cfg,
-            tokens, lit_count, dist_count,
+        var tokens: LzToken[>..] = [];
+        if dict.len == 0 {
+            lz77_find_matches_nodict(src, cfg, tokens, lit_count, dist_count);
+        } else {
+            let d_off = dict.len - eff_dist;
+            let dict_slice = if eff_dist >= 0 && d_off > 0 && d_off <= dict.len { dict[d_off..] } else { dict };
+            let dict_len = dict_slice.len;
+            let total_len = goose_core::add_sat_i64(dict_len, src.len);
+            lz77_find_matches_dict(
+                src, dict_slice, dict_len, total_len, cfg,
+                tokens, lit_count, dist_count,
+            );
+        }
+
+        return finish_deflate_chunk_tokens(
+            src, tokens[..], lit_count, dist_count, out, w, out_mark, saved_w, level, is_final,
         );
     }
-
-    return finish_deflate_chunk_tokens(
-        src, tokens[..], lit_count, dist_count, out, w, out_mark, saved_w, level, is_final,
-    );
 }
 
 fn deflate_block<B>(
@@ -3300,40 +3300,40 @@ fn deflate_block<B>(
     if level <= 0 {
         emit_stored_blocks(src, out, w, is_final);
         return finalize_deflate_block(true, out, out_mark, w, saved_w);
-    }
-    if level == 1 && dict.len == 0 && eff_dist >= 32768 && src.len <= DEFLATE_MAX_LZ77_BLOCK_BYTES {
+    } else if level == 1 && dict.len == 0 && eff_dist >= 32768 && src.len <= DEFLATE_MAX_LZ77_BLOCK_BYTES {
         let ok_l1 = deflate_fast_level1(src, out, w, is_final);
         return finalize_deflate_block(ok_l1, out, out_mark, w, saved_w);
-    }
-    if src.len <= DEFLATE_MAX_LZ77_BLOCK_BYTES {
+    } else if src.len <= DEFLATE_MAX_LZ77_BLOCK_BYTES {
         return deflate_block_chunk(src, out, w, level, is_final, dict, eff_dist);
-    }
-
-    let src_len = src.len;
-    var pos: i64 = 0;
-    while pos < src_len {
-        let take = min(DEFLATE_MAX_LZ77_BLOCK_BYTES, src_len - pos);
-        let hist_back = min(pos, eff_dist);
-        let hist_start = pos - hist_back;
-        let end_pos = pos + take;
-        guard pos >= 0 && hist_start >= 0 && hist_start <= pos && pos < end_pos
-            && end_pos <= src.len else {
-            return finalize_deflate_block(false, out, out_mark, w, saved_w);
-        }
-        let chunk_final = is_final && (end_pos == src_len);
-        let chunk_dict = if pos == 0 {
-            dict
-        } else {
-            src[hist_start..pos]
-        };
+    } else {
+        let src_len = src.len;
+        let first_take = min(DEFLATE_MAX_LZ77_BLOCK_BYTES, src_len);
+        let first_final = is_final && (first_take == src_len);
         guard deflate_block_chunk(
-            src[pos..end_pos], out, w, level, chunk_final, chunk_dict, eff_dist,
+            src[..first_take], out, w, level, first_final, dict, eff_dist,
         ) else {
             return finalize_deflate_block(false, out, out_mark, w, saved_w);
         }
-        pos = end_pos;
+        var pos: i64 = first_take;
+        while pos < src_len {
+            let take = min(DEFLATE_MAX_LZ77_BLOCK_BYTES, src_len - pos);
+            let hist_back = min(pos, eff_dist);
+            let hist_start = pos - hist_back;
+            let end_pos = pos + take;
+            guard pos >= 0 && hist_start >= 0 && hist_start <= pos && pos < end_pos
+                && end_pos <= src.len else {
+                return finalize_deflate_block(false, out, out_mark, w, saved_w);
+            }
+            let chunk_final = is_final && (end_pos == src_len);
+            guard deflate_block_chunk(
+                src[pos..end_pos], out, w, level, chunk_final, src[hist_start..pos], eff_dist,
+            ) else {
+                return finalize_deflate_block(false, out, out_mark, w, saved_w);
+            }
+            pos = end_pos;
+        }
+        return true;
     }
-    return true;
 }
 
 // Compresses src into out using RFC 1951 Deflate.

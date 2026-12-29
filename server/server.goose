@@ -954,9 +954,10 @@ fn handle_wire_pipelined_stream_inner<Stage, B>(
     return turn.total_handled, turn.total_consumed, ok_turn, turn.conn_wants_close, turn.ws_handoff;
 }
 
-// Processes an incoming connection stream that may contain multiple pipelined HTTP requests with `<Stage>`.
+// Processes an incoming connection stream that may contain multiple pipelined HTTP requests with `<Stage>`,
+// appending serialized responses to `wire_out` without clearing it first.
 // Returns (total_requests_processed, total_bytes_consumed, ok, wants_close).
-fn handle_connection_wire_pipelined_stream<Stage, B>(
+fn handle_connection_wire_pipelined_stream_append<Stage, B>(
     server:           HttpServer&,
     client_ip:        const u8[:],
     wire_in:          const u8[:],
@@ -967,7 +968,6 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
     already_sent_100: bool        = false,
 ) -> i64, i64, bool, bool {
     if server.trust_proxy_headers { server.pipeline.trust_proxy_headers = true; }
-    wire_out.clear();
 
     var eff_ip: u8[..64] = [];
     set_bounded_slice(eff_ip, client_ip);
@@ -993,6 +993,24 @@ fn handle_connection_wire_pipelined_stream<Stage, B>(
         server, eff_ip[..], raw_in, now_ns, wire_out, stage, tls_sni, already_sent_100,
     );
     return handled, goose_core::add_sat_i64(proxy_prefix_len, consumed), ok, wants_close;
+}
+
+// Processes an incoming connection stream that may contain multiple pipelined HTTP requests with `<Stage>`.
+// Returns (total_requests_processed, total_bytes_consumed, ok, wants_close).
+fn handle_connection_wire_pipelined_stream<Stage, B>(
+    server:           HttpServer&,
+    client_ip:        const u8[:],
+    wire_in:          const u8[:],
+    now_ns:           u64,
+    wire_out:         B&,
+    stage:            Stage&,
+    tls_sni:          const u8[:] = "",
+    already_sent_100: bool        = false,
+) -> i64, i64, bool, bool {
+    wire_out.clear();
+    return handle_connection_wire_pipelined_stream_append(
+        server, client_ip, wire_in, now_ns, wire_out, stage, tls_sni, already_sent_100,
+    );
 }
 
 // Processes an incoming connection stream that may contain multiple pipelined HTTP requests.

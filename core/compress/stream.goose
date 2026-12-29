@@ -380,25 +380,25 @@ fn new_zstream_decompressor(
 }
 
 // Discards consumed bytes from front of internal input buffer.
-fn drain_in_buf(d: ZStreamDecompressor&, consumed: i64) {
+fn drain_in_buf(in_buf: u8[>..]&, consumed: i64) {
     guard consumed > 0 else { return; }
-    if consumed >= d.in_buf.len {
-        d.in_buf.clear();
+    if consumed >= in_buf.len {
+        in_buf.clear();
         return;
     }
-    let remaining = d.in_buf.len - consumed;
+    let remaining = in_buf.len - consumed;
     let end = consumed + remaining;
-    guard remaining >= 0 && remaining <= d.in_buf.len && consumed <= end && end <= d.in_buf.len else {
-        d.in_buf.clear();
+    guard remaining >= 0 && remaining <= in_buf.len && consumed <= end && end <= in_buf.len else {
+        in_buf.clear();
         return;
     }
-    let dst = d.in_buf[..remaining];
-    let src = d.in_buf[consumed..end];
+    let dst = in_buf[..remaining];
+    let src = in_buf[consumed..end];
     let n = min(dst.len, src.len);
     for i in n {
         dst[i] = src[i];
     }
-    d.in_buf.resize(remaining);
+    in_buf.resize(remaining);
 }
 
 // Resolves `ContainerFormat.Auto` once enough magic/header bytes have arrived.
@@ -454,10 +454,10 @@ fn parse_zlib_stream_header(d: ZStreamDecompressor&) -> CompressError {
         }
         hdr_len = 6;
     }
-    drain_in_buf(d, hdr_len);
     d.allow_dict = has_fdict;
     d.max_window_dist = goose_core::shl_sat_u64(256, cmf >> 4) as i64;
     d.header_parsed = true;
+    drain_in_buf(d.in_buf, hdr_len);
     return CompressError.None;
 }
 
@@ -473,24 +473,23 @@ fn parse_stream_header(d: ZStreamDecompressor&) -> CompressError {
     if d.format == ContainerFormat.Zstd || d.format == ContainerFormat.Brotli {
         d.header_parsed = true;
         return CompressError.None;
-    }
-    if d.format == ContainerFormat.Gzip {
+    } else if d.format == ContainerFormat.Gzip {
         let offset, err = parse_gzip_header_offset(d.in_buf[..], 0);
         if err == CompressError.InputBufferTruncated { return CompressError.None; }
         guard err == CompressError.None else { return err; }
-        drain_in_buf(d, offset);
         d.allow_dict = false;
+        d.max_window_dist = 32768;
+        d.header_parsed = true;
+        drain_in_buf(d.in_buf, offset);
+        return CompressError.None;
+    } else if d.format == ContainerFormat.Zlib {
+        return parse_zlib_stream_header(d);
+    } else {
+        d.allow_dict = true;
         d.max_window_dist = 32768;
         d.header_parsed = true;
         return CompressError.None;
     }
-    if d.format == ContainerFormat.Zlib {
-        return parse_zlib_stream_header(d);
-    }
-    d.allow_dict = true;
-    d.max_window_dist = 32768;
-    d.header_parsed = true;
-    return CompressError.None;
 }
 
 // Defense(decompression-bomb): Intersects remaining `max_output_bytes` quota with caller fixed
@@ -524,12 +523,13 @@ fn zstream_decompress_zstd_step<B>(
     guard err == CompressError.None else { return err; }
     guard out.try_append(temp_out[..]) else { return CompressError.OutputBufferOverflow; }
 
+    let emptied = consumed >= d.in_buf.len;
     d.total_out = goose_core::add_sat_u64(d.total_out, temp_out.len as u64);
-    drain_in_buf(d, consumed);
-    if d.in_buf.len == 0 {
+    if emptied {
         d.deflate_finished = true;
         d.is_finished = true;
     }
+    drain_in_buf(d.in_buf, consumed);
     return CompressError.None;
 }
 
@@ -553,9 +553,10 @@ fn zstream_decompress_brotli_step<B>(
     }
 
     d.total_out = goose_core::add_sat_u64(d.total_out, temp_out.len as u64);
-    drain_in_buf(d, d.in_buf.len);
     d.deflate_finished = true;
     d.is_finished = true;
+    let total_in_len = d.in_buf.len;
+    drain_in_buf(d.in_buf, total_in_len);
     return CompressError.None;
 }
 
@@ -569,8 +570,8 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
         guard d.in_buf.len == 4 else { return CompressError.CorruptedBitstream; }
         let expected_adler = goose_core::read_be_u32(d.in_buf[..], 0);
         guard d.adler == expected_adler else { return CompressError.ChecksumMismatch; }
-        drain_in_buf(d, 4);
         d.is_finished = true;
+        drain_in_buf(d.in_buf, 4);
         return CompressError.None;
     }
     if d.format == ContainerFormat.Gzip {
@@ -584,9 +585,9 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
         // mod 2^32 so concatenated multi-member Gzip streams do not fail on prior member output.
         let actual_isize = (goose_core::sub_sat_u64(d.total_out, d.member_start_out) & 0xFFFFFFFF) as u32;
         guard actual_isize == expected_isize else { return CompressError.SizeMismatch; }
-        drain_in_buf(d, 8);
-        if d.in_buf.len == 0 {
+        if d.in_buf.len <= 8 {
             d.is_finished = true;
+            drain_in_buf(d.in_buf, 8);
             return CompressError.None;
         }
         d.header_parsed = false;
@@ -595,6 +596,7 @@ fn validate_zstream_trailer(d: ZStreamDecompressor&, resume_next_member: bool&) 
         d.window_len = 0;
         d.member_start_out = d.total_out;
         resume_next_member = true;
+        drain_in_buf(d.in_buf, 8);
         return CompressError.None;
     }
     d.is_finished = true;
@@ -641,12 +643,13 @@ fn zstream_decompress_deflate_step<B>(
             d.crc = crc32_update(d.crc, temp_out[..]);
         }
         slide_window_32k(d.window, d.window_len, temp_out[..]);
-        drain_in_buf(d, consumed);
     }
     if err == CompressError.InputBufferTruncated {
+        if consumed > 0 { drain_in_buf(d.in_buf, consumed); }
         return CompressError.None, true;
     }
     d.deflate_finished = true;
+    if consumed > 0 { drain_in_buf(d.in_buf, consumed); }
     return CompressError.None, false;
 }
 
@@ -680,19 +683,19 @@ fn zstream_step_single_member<B>(
     }
     if d.format == ContainerFormat.Zstd {
         return zstream_decompress_zstd_step(d, out, max_output_bytes);
-    }
-    if d.format == ContainerFormat.Brotli {
+    } else if d.format == ContainerFormat.Brotli {
         return zstream_decompress_brotli_step(d, out, max_output_bytes);
+    } else {
+        if !d.deflate_finished {
+            let step_err, truncated = zstream_decompress_deflate_step(d, out, max_output_bytes);
+            guard step_err == CompressError.None && !truncated else { return step_err; }
+        }
+        is_empty_member = d.total_out <= d.member_start_out;
+        if d.deflate_finished && !d.is_finished {
+            return validate_zstream_trailer(d, resume_next);
+        }
+        return CompressError.None;
     }
-    if !d.deflate_finished {
-        let step_err, truncated = zstream_decompress_deflate_step(d, out, max_output_bytes);
-        guard step_err == CompressError.None && !truncated else { return step_err; }
-    }
-    is_empty_member = d.total_out <= d.member_start_out;
-    if d.deflate_finished && !d.is_finished {
-        return validate_zstream_trailer(d, resume_next);
-    }
-    return CompressError.None;
 }
 
 fn zstream_step_decompress_loop<B>(
