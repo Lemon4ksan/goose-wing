@@ -316,6 +316,9 @@ jobs:
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
 
+      - name: Set up clutch C-backend driver
+        uses: ./.github/actions/setup-clutch
+
       - name: Compile all C shims
         shell: bash
         run: |
@@ -359,11 +362,14 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             REPO_DIR="$(pwd -W)"
           fi
-          CC_FLAG="--cc gcc"
+          CC_BIN="gcc"
+          if [ -n "${CLUTCH_BIN:-}" ] && [ -x "${CLUTCH_BIN}" ]; then
+            CC_BIN="${CLUTCH_BIN}"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            CC_BIN="clang"
+          fi
           EXT=""
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            CC_FLAG="--cc clang"
-          elif [ "${{ runner.os }}" = "Windows" ]; then
+          if [ "${{ runner.os }}" = "Windows" ]; then
             EXT=".exe"
           fi
           TMP_DIR="${RUNNER_TEMP:-/tmp}/wing_consumer_smoke"
@@ -483,9 +489,9 @@ jobs:
 
           for name in use_core_base use_wing_dns use_wing_core use_wing_base_composed use_h1 use_wing; do
             echo "=== JIT $name ==="
-            goose ${CC_FLAG} "$TMP_DIR/${name}.goose"
+            goose --cc "${CC_BIN}" "$TMP_DIR/${name}.goose"
             echo "=== AOT $name ==="
-            goose build ${CC_FLAG} -O2 -o "$TMP_DIR/${name}${EXT}" "$TMP_DIR/${name}.goose"
+            goose build --cc "${CC_BIN}" -O2 -o "$TMP_DIR/${name}${EXT}" "$TMP_DIR/${name}.goose"
             "$TMP_DIR/${name}${EXT}"
           done
           rm -rf "$TMP_DIR"
@@ -631,6 +637,9 @@ jobs:
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
 
+      - name: Set up clutch C-backend driver
+        uses: ./.github/actions/setup-clutch
+
       - name: Build and run sharded test suites
         run: |
           python tools/test_runner.py -f -j 4 -p "${{ needs.changes.outputs.unit_pattern }}" --shard "${{ matrix.shard }}/4"
@@ -651,6 +660,9 @@ jobs:
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
+
+      - name: Set up clutch C-backend driver
+        uses: ./.github/actions/setup-clutch
 
       - name: Install goose-lit v0.1.0
         run: |
@@ -678,6 +690,9 @@ jobs:
 
       - name: Set up Goose compiler
         uses: ./.github/actions/setup-goose
+
+      - name: Set up clutch C-backend driver
+        uses: ./.github/actions/setup-clutch
 
       - name: Install goose-lit v0.1.0
         run: |
