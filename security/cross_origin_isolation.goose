@@ -31,25 +31,57 @@ namespace security_internal = wing_security_internal;
 
 // ---- Policy Enumerations -------------------------------------------------
 
+// Parsed `Cross-Origin-Opener-Policy` directive (W3C HTML §7.2).
+// Defaults to `UnsafeNone` in `CrossOriginIsolationContext`. `parse_coop` returns `UnsafeNone`
+// for empty input and `Unknown` for unrecognized tokens or malformed SF parameters.
 enum CoopPolicy {
+    // Unrecognized token, duplicate comma-separated value, or invalid RFC 8941 SF parameter.
+    // Does not grant cross-origin isolation.
     Unknown,
+    // Default (`unsafe-none`): document shares a browsing context group with cross-origin popups.
     UnsafeNone,
+    // `same-origin-allow-popups`: isolates from openers but retains references to opened popups.
+    // Does not enable `is_cross_origin_isolated`.
     SameOriginAllowPopups,
+    // `same-origin`: required together with `CoepPolicy.RequireCorp` or `Credentialless` to set
+    // `is_cross_origin_isolated = true`.
     SameOrigin,
 }
 
+// Parsed `Cross-Origin-Embedder-Policy` directive (W3C HTML §7.2).
+// Defaults to `UnsafeNone` in `CrossOriginIsolationContext`. `parse_coep` returns `UnsafeNone`
+// for empty input and `Unknown` for unrecognized tokens or malformed SF parameters.
 enum CoepPolicy {
+    // Unrecognized token, duplicate comma-separated value, or invalid RFC 8941 SF parameter.
+    // Does not enable `is_cross_origin_isolated`.
     Unknown,
+    // Default (`unsafe-none`): cross-origin subresources load without explicit CORP/CORS opt-in.
     UnsafeNone,
+    // `credentialless`: permits cross-origin no-cors loads without credentials in browsers.
+    // Enables `is_cross_origin_isolated` when paired with `CoopPolicy.SameOrigin`. Note: local
+    // `is_subresource_allowed` still rejects cross-origin resources without CORP under this mode.
     Credentialless,
+    // `require-corp`: cross-origin subresources must opt in via CORP (`cross-origin`, or
+    // `same-site` when scheme and eTLD+1/IPv6 checks pass). Enables `is_cross_origin_isolated`
+    // when paired with `CoopPolicy.SameOrigin`.
     RequireCorp,
 }
 
+// Parsed `Cross-Origin-Resource-Policy` directive (W3C Fetch §4.5).
+// Unlike COOP/COEP, empty input parses to `None` rather than `UnsafeNone`.
 enum CorpPolicy {
+    // Unrecognized token, duplicate comma-separated value, or invalid RFC 8941 SF parameter.
+    // `is_subresource_allowed` fails closed and rejects cross-origin subresources with `Unknown`.
     Unknown,
+    // No CORP header (or empty value). Allowed under `CoepPolicy.UnsafeNone`, rejected under
+    // `RequireCorp` or `Credentialless` for cross-origin loads.
     None,
+    // `same-origin`: blocks every cross-origin load even when COEP is `UnsafeNone`.
     SameOrigin,
+    // `same-site`: permits loads from matching eTLD+1 (or exact IPv6 host); rejects HTTPS->HTTP
+    // downgrades.
     SameSite,
+    // `cross-origin`: explicitly permits cross-origin loads, including under strict COEP.
     CrossOrigin,
 }
 

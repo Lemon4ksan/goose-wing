@@ -29,16 +29,29 @@ namespace rfc = wing_rfc;
 
 // ---- packet number spaces and data types (rfc 9002 section 6.2.1) -------
 
+// PnSpaceId identifies one of the three independent QUIC packet number spaces
+// (RFC 9002 Section 6.2.1). Unlike QuicHeaderType, this groups 0-RTT and 1-RTT
+// together under ApplicationData and excludes Retry and VersionNegotiation,
+// which carry no packet numbers. Default value in PnSpaceState is Initial.
 enum PnSpaceId {
+    // Initial packet space (RFC 9001 Section 5.2); uses derived Initial keys.
     Initial,
+    // Handshake packet space; carries TLS handshake CRYPTO and ACKs until confirmed.
     Handshake,
+    // 1-RTT (and 0-RTT for ACK/loss accounting) application data packet space.
     ApplicationData,
 }
 
+// QuicEcnState tracks ECN path validation for a single packet number space
+// (RFC 9000 Section 13.4.2.1, Appendix A.4). PnSpaceState defaults to Testing.
 enum QuicEcnState {
+    // Initial state: ECT(0)-marked packets are being sent to probe the path.
     Testing,
+    // Defined for RFC 9000 Appendix A.4 symmetry; not currently assigned by validate_ecn.
     Unknown,
+    // Peer echoed valid increasing ECT(0) (plus optional CE) counts matching sent packets.
     Capable,
+    // Terminal failure after missing, decreasing, or impossible ECN counts; disables ECN.
     Failed,
 }
 
@@ -129,6 +142,8 @@ struct PnSpaceState {
 }
 
 // Installs cryptographic keys for a QUIC packet number space (RFC 9001 §5).
+// Resets key-update state and clears any cached traffic_secret, prev, or next keys.
+// Use install_keys_with_secret for 1-RTT spaces that must support RFC 9001 Section 6 Key Updates.
 //
 // Example:
 //   space = PnSpaceState { .. }, hp_key = [1; 16], aead_key = [2; 32], aead_iv = [3; 12]
@@ -205,6 +220,8 @@ struct RttState {
 // ---- ack frame encoder & decoder (rfc 9000 section 19.3) -----------------
 
 // Encodes an ACK or ACK_ECN frame body (without frame type) into wire VarInt format.
+// Use this inside PATH_ACK / PATH_ACK_ECN encoders that write their own frame type and path_id;
+// use encode_ack_frame for standalone RFC 9000 ACK (0x02) / ACK_ECN (0x03) frames.
 fn encode_ack_body<B>(ack: const AckFrame&, out: B&) -> bool {
     guard ack.largest_acked >= ack.first_ack_range else { return false; }
     let orig_len = out.len;
@@ -258,6 +275,8 @@ fn encode_ack_frame<B>(ack: const AckFrame&, out: B&) -> bool {
 }
 
 // Decodes an ACK or ACK_ECN frame body (without leading type) starting at `offset`.
+// Caller supplies `is_ecn` from the already-consumed frame type. Use decode_ack_frame when
+// `offset` points at the leading 0x02/0x03 frame type VarInt.
 //
 // Example:
 //   src = [0x05, 0x00, 0x00, 0x00], offset = 0, is_ecn = false
@@ -382,6 +401,11 @@ fn interval_hits_skipped_pns(skipped_pns: const u64[..16]&, iv: AckInterval) -> 
 }
 
 // Parses and validates an ACK frame against sent bounds and skipped PNs (RFC 9000 Section 13.1).
+// Takes raw sent-packet bounds so callers without a full PnSpaceState (such as multipath
+// per-path slots) can share the same check. Clears `out` once the initial bounds guards pass
+// and on subsequent failures; returning false for `has_sent == false`, `largest_acked > largest_sent_pn`,
+// or `largest_acked < first_ack_range` preserves `out`'s previous contents. Use parse_and_validate_ack
+// when a PnSpaceState is available.
 //
 // Example:
 //   has_sent = true, largest_sent_pn = 5, ack = { largest_acked: 5, first_ack_range: 1 }
@@ -442,6 +466,11 @@ fn parse_and_validate_ack<B>(
 }
 
 // Records received packet number into descending non-overlapping interval set.
+// Returns false on duplicates, pn > QUIC_MAX_PN, or when all 64 intervals are full and the
+// new PN is disjoint and lower than every existing interval. When 64 intervals are full and a
+// disjoint higher PN is inserted, it returns true and evicts the oldest tail interval. Callers
+// needing evicted-tail tracking for anti-replay/duplicate floors should use
+// record_tracked_received_pn instead.
 fn record_received_pn(ranges: AckInterval[..64]&, pn: u64) -> bool {
     guard pn <= rfc::QUIC_MAX_PN else { return false; }
     var out: AckInterval[..64] = [];
@@ -617,11 +646,20 @@ fn detect_lost_packets<B>(
 
 // ---- 5-priority probe timeout (pto) state machine (rfc 9002 a.8/a.9) -----
 
+// PtoTimerMode names the highest-priority recovery timer selected by evaluate_pto_timer
+// (RFC 9002 Section 6.2 and Appendix A.8). Default value in PtoTimerDecision is None.
+// Note: endpoint.goose and server_endpoint.goose only act directly on LossTime,
+// AntiDeadlock, and StandardPto; AntiAmplification signals callers to wait for more RX bytes.
 enum PtoTimerMode {
+    // No loss timer or PTO should be armed (idle after validation or no active spaces).
     None,
+    // Earliest time-threshold loss deadline (priority 1); run detect_lost_packets at target_time_us.
     LossTime,
+    // Server is blocked by the 3x anti-amplification limit (priority 2); target_time_us is 0.
     AntiAmplification,
+    // Client has no ack-eliciting packets in flight before address validation (priority 3).
     AntiDeadlock,
+    // Standard exponential-backoff PTO over active packet spaces (priority 5).
     StandardPto,
 }
 

@@ -499,8 +499,13 @@ fn validate_content_length_pseudo(pseudo: http2::PseudoHeaders&, val: const u8[:
     return rfc::H2_ERR_NO_ERROR;
 }
 
+// Controls whether HPACK decode helpers keep decoded headers strictly in inline `HeaderMap`
+// storage or spill overflow entries into an `http::OverflowArena`.
+// Mirrors `http3::QpackSpillMode` for QPACK decoding.
 enum HpackSpillMode {
+    // Keep decoded entries inside `HeaderMap` only (paired with 1-byte `NoHpackArena`).
     StackOnly,
+    // Spill oversized header names/values/entries into `http::OverflowArena`.
     AllowSpill,
 }
 
@@ -663,9 +668,14 @@ inline fn validate_h2_field_by_origin(
     };
 }
 
+// Result of coalescing duplicate HTTP/2 `Cookie` header fields with `"; "` per RFC 9113
+// Section 8.2.3 (`join_existing_cookie_impl`).
 enum CookieJoinStatus {
+    // Header was not `cookie` or no prior `cookie` entry existed; caller inserts normally.
     NotCookie,
+    // Existing `cookie` entry was updated with `prev + "; " + val` (preserving sensitive flag).
     Joined,
+    // Combined length exceeded `max_list_len` (capped at 8192 B stack-only) or insert failed.
     Overflow,
 }
 

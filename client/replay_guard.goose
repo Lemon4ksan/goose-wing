@@ -23,10 +23,21 @@ import rfc.http;
 
 namespace rfc = wing_rfc;
 
+// EarlyDataDecision reports whether a request may be sent in TLS 1.3 / QUIC 0-RTT
+// early data or must be retried over 1-RTT after HTTP 425 (RFC 8470).
+// `evaluate_early_data_request` returns only `Allow` or `RejectMutating`;
+// `evaluate_early_data_response` returns only `Allow` or `RetryOn1Rtt`.
 enum EarlyDataDecision {
-    Allow,          // Safe idempotent method (GET, HEAD, OPTIONS, TRACE)
-    RejectMutating, // Mutating method (POST, PUT, DELETE, PATCH) forbidden in 0-RTT
-    RetryOn1Rtt,    // Server returned 425 Too Early, must retry on full 1-RTT
+    // Request may proceed in 0-RTT (`GET`, `HEAD`, `OPTIONS`, `TRACE` case-insensitive,
+    // uppercase `QUERY`, or any method when `allow_mutating_override` is true), or the
+    // response did not require a 1-RTT retry.
+    Allow,
+    // Non-safe method rejected for 0-RTT because of replay risk; wait for a 1-RTT
+    // handshake before sending.
+    RejectMutating,
+    // Server returned HTTP 425 Too Early for a request sent with early data; retry the
+    // request over a full 1-RTT connection.
+    RetryOn1Rtt,
 }
 
 // Inspects outbound request for 0-RTT early data eligibility.

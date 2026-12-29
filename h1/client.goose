@@ -49,8 +49,12 @@ fn header(res: const ResponseHeadView&, name: const u8[:]) -> const u8[:] {
     return "";
 }
 
+// Tells resolve_response_body_bounds and parse_response_view_with_end whether the peer has
+// closed the stream for close-delimited (no Content-Length, no chunked TE) HTTP/1.x responses.
 enum ResponseFramingEnd {
+    // More bytes may still arrive; close-delimited bodies return ParseStatus.Incomplete.
     Streaming,
+    // Peer reached EOF; close-delimited bodies complete using all remaining bytes in wire.
     Eof,
 }
 
@@ -286,7 +290,8 @@ fn parse_response_head_block(wire: const u8[:], hdr_end: i64) -> ResponseHeadVie
 }
 
 // Parses a raw HTTP/1.1 wire response into a zero-copy `ResponseHeadView` over `wire` (RFC 9112).
-// Close-delimited responses complete only when `end_mode == ResponseFramingEnd.Eof`.
+// Unlike parse_response_view (which always assumes EOF), close-delimited responses complete
+// only when `end_mode == ResponseFramingEnd.Eof`.
 //
 // Example:
 //   wire = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong", is_head_req = false, end_mode = Eof
@@ -315,6 +320,8 @@ fn parse_response_view_with_end(
 }
 
 // Parses a raw HTTP/1.1 wire response into a zero-copy `ResponseHeadView` over `wire` (RFC 9112).
+// Shorthand for parse_response_view_with_end(..., ResponseFramingEnd.Eof); use
+// parse_response_view_with_end with Streaming while reading incrementally off a socket.
 // Returns `(ResponseHeadView, bytes_consumed, ParseStatus)`.
 //
 // Example:

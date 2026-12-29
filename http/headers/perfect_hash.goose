@@ -21,22 +21,42 @@ import core.ufcs_base;
 
 namespace core = wing_core;
 
+// Identifies 15 hot-path HTTP headers for O(1) lookup via a u32 presence bitmask.
+// Unlike `WellKnownHeader` (64 slots in `http/headers.goose` backing `HeaderMap.inline_slots`),
+// this enum covers only headers matched by `identify_known_header`'s (len, lowercase name[0])
+// dispatch. Variants start with `Unknown` at index 0, which `header_id_to_bit` maps to 0.
 enum KnownHeaderId {
+    // Header name is outside the 4..17 byte window or did not match any known header; bit 0.
     Unknown,
+    // HTTP `Host` header (RFC 9110 Section 7.2); bit 1.
     Host,
+    // HTTP `Date` header (RFC 9110 Section 6.6.1); bit 2.
     Date,
+    // HTTP `Accept` header (RFC 9110 Section 12.5.1); bit 3.
     Accept,
+    // HTTP `Cookie` header (RFC 6265bis); bit 4.
     Cookie,
+    // HTTP `Origin` header (RFC 6454); bit 5.
     Origin,
+    // HTTP `Server` header (RFC 9110 Section 10.2.4); bit 6.
     Server,
+    // HTTP `Connection` header (RFC 9110 Section 7.6.1); bit 7.
     Connection,
+    // HTTP `User-Agent` header (RFC 9110 Section 10.1.5); bit 8.
     UserAgent,
+    // HTTP `Content-Type` header (RFC 9110 Section 8.3); bit 9.
     ContentType,
+    // HTTP `Content-Length` header (RFC 9110 Section 8.6); bit 10.
     ContentLength,
+    // HTTP `Authorization` header (RFC 9110 Section 11.6.2); bit 11.
     Authorization,
+    // HTTP `Transfer-Encoding` header (RFC 9112 Section 6.1); bit 12.
     TransferEncoding,
+    // WebSocket opening handshake `Sec-WebSocket-Key` header (RFC 6455); bit 13.
     SecWebSocketKey,
+    // HTTP `Upgrade` header (RFC 9110 Section 7.8); bit 14.
     Upgrade,
+    // HTTP `Expect` header (RFC 9110 Section 10.1.1); bit 15.
     Expect,
 }
 

@@ -717,10 +717,14 @@ fn handle_h3_quic_datagram<B>(
     );
 }
 
-// Kernel-bypass L2 datapath backend selection for `serve_h3_l2`.
+// H3L2Backend selects the UDP/L2 packet I/O backend dispatched by `serve_h3_l2`.
+// Default on `H3L2Config` is `UdpFallback`.
 enum H3L2Backend {
+    // Standard OS UDP socket loop via `serve_h3_with_certs`.
     UdpFallback,
+    // Linux `AF_XDP` zero-copy socket loop via `server_internal::serve_h3_af_xdp`.
     AfXdp,
+    // DPDK poll-mode driver loop via `server_internal::serve_h3_dpdk`.
     Dpdk,
 }
 

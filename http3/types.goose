@@ -41,17 +41,34 @@ struct QpackStaticEntry {
     val:  const u8[:] = "",
 }
 
+// Package-local error enum returned by QPACK dynamic table, stream instruction, and field-section
+// decoders/encoders (RFC 9204, RFC 9114). Callers must map these variants to `rfc::H3_ERR_*` wire
+// codes when closing connections or resetting streams.
+// Note: `ClosedCriticalStream`, `StreamCreationError`, and `FrameEncodingError` are defined here
+// for HTTP/3 error-mapping symmetry and are not currently emitted by `http3/` code paths.
+// `None` indicates success.
 enum QpackError {
+    // Operation succeeded with no error.
     None,
+    // Field section requires dynamic table entries not yet received; retry after encoder inserts.
     StreamBlocked,           // Stream is blocked waiting for encoder stream
+    // Invalid QPACK section syntax, prefix, Huffman, RIC, or field validation failure (`0x0200`).
     DecompressionFailed,     // H3_ERR_QPACK_DECOMPRESSION_FAILED (0x0200)
+    // Malformed encoder-stream instruction or dynamic table insertion error (`0x0201`).
     EncoderStreamError,      // H3_ERR_QPACK_ENCODER_STREAM_ERROR (0x0201)
+    // Malformed decoder-stream instruction or invalid section acknowledgment (`0x0202`).
     DecoderStreamError,      // H3_ERR_QPACK_DECODER_STREAM_ERROR (0x0202)
+    // Decoded field section exceeded `SETTINGS_MAX_FIELD_SECTION_SIZE` or `HeaderMap` capacity.
     HeaderListTooLarge,      // Exceeded SETTINGS_MAX_FIELD_SECTION_SIZE
+    // Distinct blocked streams exceeded `SETTINGS_QPACK_BLOCKED_STREAMS` or pool capacity.
     BlockedStreamsExhausted, // Exceeded SETTINGS_QPACK_BLOCKED_STREAMS
+    // Reserved for `H3_ERR_CLOSED_CRITICAL_STREAM` (`0x0104`); not emitted by `http3/`.
     ClosedCriticalStream,    // H3_ERR_CLOSED_CRITICAL_STREAM (0x0104)
+    // Reserved for `H3_ERR_STREAM_CREATION_ERROR` (`0x0103`); not emitted by `http3/`.
     StreamCreationError,     // H3_ERR_STREAM_CREATION (0x0103)
+    // Reserved for `H3_ERR_FRAME_ERROR`; not emitted by `http3/`.
     FrameEncodingError,      // H3_ERR_FRAME_ERROR
+    // HTTP/3 pseudo-header, header-ordering, trailer, or forbidden-field violation (`0x0101`/`0x010E`).
     MessageError,            // H3_ERR_GENERAL_PROTOCOL (0x0101) / H3_ERR_MESSAGE_ERROR (0x010E)
 }
 
@@ -97,34 +114,66 @@ struct QpackTable {
 
 // ---- Connection Types ------------------------------------------------------
 
+// Classifies the logical role of an entry in `Connection.streams` (RFC 9114 Section 6).
+// Defaults to `Request`. Note that `Control`, `QpackEncoder`, `QpackDecoder`, and `UnknownUni`
+// are defined for unidirectional stream symmetry, but `http3/` tracks unidirectional peer streams
+// via dedicated `peer_*_stream_id` / `ignored_uni_streams` fields instead of assigning those
+// variants into `StreamEntry.kind`.
 enum StreamKind {
+    // Bidirectional HTTP/3 request/response stream (default).
     Request,
+    // Reserved for HTTP/3 control unidirectional stream (type 0x00); not assigned in `http3/`.
     Control,
+    // Reserved for QPACK encoder unidirectional stream (type 0x02); not assigned in `http3/`.
     QpackEncoder,
+    // Reserved for QPACK decoder unidirectional stream (type 0x03); not assigned in `http3/`.
     QpackDecoder,
+    // Server-initiated HTTP/3 push stream (unidirectional type 0x01).
     Push,
+    // Bidirectional WebTransport stream associated with a `wt_session_id` (preamble 0x41).
     WebTransport,
+    // Reserved for unrecognized unidirectional stream types; not assigned in `http3/`.
     UnknownUni,
 }
 
+// Incremental frame receive stage for an HTTP/3 bidirectional stream in `StreamEntry.rx_stage`.
+// Mirrors `H3EdgeBidiStage` in `http3/server_session.goose` (same four stages, slightly different
+// declaration order). Defaults to `ReadHeader`.
 enum H3BidiRxStage {
+    // Accumulating `(frame_type, payload_len)` varint bytes in `rx_hdr_buf`.
     ReadHeader,
+    // Streaming `DATA` frame payload bytes into the stream body buffer.
     ReadDataPayload,
+    // Buffering `HEADERS` or `PUSH_PROMISE` QPACK payload until `rx_remaining == 0`.
     ReadHeadersPayload,
+    // Draining and discarding payload bytes of an unrecognized extension frame type.
     SkipUnknownPayload,
 }
 
+// Incremental frame receive stage for the peer HTTP/3 control stream in `Connection.ctrl_stage`.
+// Mirrors `H3EdgeCtrlStage` in `http3/server_session.goose`. Defaults to `ReadHeader`.
 enum H3CtrlRxStage {
+    // Accumulating `(frame_type, payload_len)` varint bytes in `ctrl_hdr_buf`.
     ReadHeader,
+    // Buffering a known control frame payload (`SETTINGS`, `GOAWAY`, `MAX_PUSH_ID`, `CANCEL_PUSH`).
     ReadPayload,
+    // Draining and discarding payload bytes of an unrecognized control frame type.
     SkipUnknownPayload,
 }
 
+// Per-stream lifecycle state for `Connection.streams` (RFC 9114 / QUIC streams).
+// Unlike `http2::StreamState`, omits `ReservedLocal` and `ReservedRemote` because HTTP/3 push
+// streams are unidirectional and do not reserve bidirectional stream IDs. Defaults to `Idle`.
 enum StreamState {
+    // Stream entry initialized but not yet opened for frame exchange.
     Idle,
+    // Both send and receive halves are open.
     Open,
+    // Local endpoint sent FIN; still receives peer frames until remote FIN or reset.
     HalfClosedLocal,
+    // Remote endpoint sent FIN; local endpoint may still send until local FIN or reset.
     HalfClosedRemote,
+    // Both halves closed or stream reset; pooled large buffers should be released.
     Closed,
 }
 
@@ -170,15 +219,29 @@ struct StreamEntry {
     hdr_buf_idx:          i64                 = -1,
 }
 
+// Endpoint role for an HTTP/3 `Connection`, governing stream parity, allowed frames, and
+// pseudo-header validation (requests vs responses). Defaults to `Client`.
 enum ConnRole {
+    // Initiates requests (expects `:status` on inbound HEADERS and accepts `PUSH_PROMISE`).
     Client,
+    // Serves requests and rejects `PUSH_PROMISE`. Normal requests require `:method`, `:scheme`,
+    // `:path`, and `:authority` or `host`; regular CONNECT requires `:method` and `:authority`
+    // and omits `:scheme`/`:path` (extended CONNECT adds `:scheme`, `:path`, and `:protocol`).
     Server,
 }
 
+// Connection-level lifecycle state stored in `Connection.state` (RFC 9114 Section 5.2).
+// Defaults to `Connecting`.
 enum ConnState {
+    // Awaiting initial settings/control stream exchange after construction.
     Connecting,
+    // Control handshake active; normal HTTP/3 request and response traffic allowed.
     Active,
+    // Peer `GOAWAY` received (sending `GOAWAY` does not enter this state); servers receive a push
+    // ID rather than a stream ID. `open_request_stream` rejects all new request streams once in
+    // `Draining`, including IDs below the cutoff; stream-ID cutoff checks are inclusive (`>=`).
     Draining,
+    // Connection terminated or failed via `fail_h3_conn`; `error_code` holds the `H3_ERR_*` code.
     Closed,
 }
 

@@ -28,38 +28,66 @@ namespace core = wing_core;
 namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
 
+// QuicRole identifies which side of the QUIC connection this endpoint plays (RFC 9000 Section 2.1).
+// Controls initial stream IDs, send/receive directionality on unidirectional streams, and
+// peer-initiated stream validation. QuicStreamTable and QuicConnection default to Server.
 enum QuicRole {
+    // Connection initiator; opens even stream IDs (0, 4, ... bidi; 2, 6, ... uni).
     Client,
+    // Connection responder; opens odd stream IDs (1, 5, ... bidi; 3, 7, ... uni).
     Server,
 }
 
 // ---- Stream Directionality & Classification (RFC 9000 Section 2.1) -------
 
+// QuicStreamType encodes the two least-significant bits of a QUIC stream ID
+// (RFC 9000 Section 2.1): bit 0 is initiator (0=client, 1=server), bit 1 is direction
+// (0=bidi, 1=uni). QuicStream defaults to ClientBidi.
 enum QuicStreamType {
-    ClientBidi, // 0b00: 0, 4, 8...
-    ServerBidi, // 0b01: 1, 5, 9...
-    ClientUni,  // 0b10: 2, 6, 10...
-    ServerUni,  // 0b11: 3, 7, 11...
+    // 0b00 (0, 4, 8...): client-initiated bidirectional stream.
+    ClientBidi,
+    // 0b01 (1, 5, 9...): server-initiated bidirectional stream.
+    ServerBidi,
+    // 0b10 (2, 6, 10...): client-initiated unidirectional stream (server recv-only).
+    ClientUni,
+    // 0b11 (3, 7, 11...): server-initiated unidirectional stream (client recv-only).
+    ServerUni,
 }
 
 // ---- Sending & Receiving Stream States (RFC 9000 Section 3) --------------
 
+// QuicSendState models the sender-side stream lifecycle (RFC 9000 Section 3.1).
+// QuicStream defaults to Ready. Terminal states are DataRecvd and ResetRecvd.
 enum QuicSendState {
-    Ready,      // Opened, can send STREAM or STREAM_DATA_BLOCKED
-    Send,       // STREAM frames sent, stream still open
-    DataSent,   // STREAM frame with FIN sent
-    DataRecvd,  // All stream data (and FIN) acknowledged by peer [Terminal]
-    ResetSent,  // RESET_STREAM sent to peer
-    ResetRecvd, // RESET_STREAM acknowledged by peer [Terminal]
+    // Opened; STREAM or STREAM_DATA_BLOCKED frames may be sent.
+    Ready,
+    // At least one non-FIN STREAM frame has been sent; stream remains open for sending.
+    Send,
+    // STREAM frame with FIN sent; final size is locked, awaiting peer acknowledgment.
+    DataSent,
+    // All stream data including FIN acknowledged by peer (terminal send state).
+    DataRecvd,
+    // RESET_STREAM sent locally or triggered by inbound STOP_SENDING; awaiting ack.
+    ResetSent,
+    // RESET_STREAM acknowledged by peer (terminal send state).
+    ResetRecvd,
 }
 
+// QuicRecvState models the receiver-side stream lifecycle (RFC 9000 Section 3.2).
+// QuicStream defaults to Receive. Terminal states are DataRead and ResetRead.
 enum QuicRecvState {
-    Receive,    // Waiting for or receiving STREAM data
-    SizeKnown,  // STREAM with FIN received, waiting for remaining fragments
-    DataRecvd,  // All data up to final size received
-    DataRead,   // Application read all stream data [Terminal]
-    ResetRecvd, // RESET_STREAM received from peer
-    ResetRead,  // Application notified of stream reset [Terminal]
+    // Receiving STREAM frames; final size is not yet known.
+    Receive,
+    // STREAM frame with FIN received; final size is known, waiting for missing bytes.
+    SizeKnown,
+    // All contiguous bytes up to final size received; waiting for application read.
+    DataRecvd,
+    // Application consumed all bytes up to final size (or STOP_SENDING was sent) (terminal).
+    DataRead,
+    // RESET_STREAM received from peer; waiting for application reset notification.
+    ResetRecvd,
+    // Application notified of peer reset via on_app_read_reset (terminal).
+    ResetRead,
 }
 
 // Unified QUIC Stream State Model
@@ -311,6 +339,8 @@ fn on_recv_stop_sending(
 }
 
 // Consumes contiguous stream bytes by application, advancing to DataRead terminal state.
+// Returns true ONLY when this call transitions DataRecvd -> DataRead (not on partial reads
+// where more unread bytes remain or when the stream is not yet in DataRecvd).
 fn on_app_read(s: QuicStream&, bytes: u64) -> bool {
     guard 0xFFFFFFFFFFFFFFFF - s.recv_consumed >= bytes else { return false; }
     guard s.recv_consumed + bytes <= s.contiguous_recv_bytes else { return false; }
@@ -386,6 +416,7 @@ fn new_stream_table(role: QuicRole) -> QuicStreamTable {
 }
 
 // Looks up stream index in table by stream_id, returning `(index, found)`.
+// Returns `(0, false)` on miss (not `-1`); callers must check `found` before indexing.
 fn find_stream(tbl: const QuicStreamTable&, stream_id: u64) -> i32, bool {
     for &s, i in tbl.streams {
         if s.stream_id == stream_id {
@@ -420,7 +451,9 @@ inline fn find_evictable_terminal_stream_idx(tbl: const QuicStreamTable&) -> i64
 }
 
 // Looks up existing stream or inserts new stream.
-// Enforces MAX_STREAMS limits for peer-initiated streams (RFC 9000 Section 4.6).
+// Enforces MAX_STREAMS limits for peer-initiated streams (RFC 9000 Section 4.6) and rejects
+// uncreated locally-initiated IDs or previously evicted closed IDs. Use open_local_stream
+// to allocate a new locally-initiated stream ID instead.
 // Returns `(stream_index, ok)`.
 // Invariant(quic-stream-evict-retire): Appends before reusing terminal slots, tracks evicted IDs
 // in evicted_closed_ids/retired_contiguous_ord, and rolls back counters on error.

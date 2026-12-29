@@ -95,19 +95,37 @@ const H2_CLIENT_PREFACE: const u8[24] = [
     '\r', '\n', '\r', '\n', 'S', 'M', '\r', '\n', '\r', '\n',
 ];
 
+// Connection-level preface and shutdown state for `H2Conn`.
+// Defaults to `NeedClientPreface`. For `Role.Client`, the first `h2_step` call automatically
+// advances `NeedClientPreface` to `NeedInitialSettings` (clients send, not read, the PRI preface).
 enum H2PrefaceState {
+    // Server is waiting for the 24-byte RFC 9113 client connection preface (`PRI * HTTP/2.0...`).
     NeedClientPreface,
+    // Waiting for the peer's initial non-ACK SETTINGS frame before normal frame exchange.
     NeedInitialSettings,
+    // Initial SETTINGS received; connection is open for normal HTTP/2 framing.
     Ready,
+    // Entered when sending OR receiving a GOAWAY frame; rejects new `SendHead`/`SendData` calls.
     GoAwaySent,
+    // Terminal state after preface mismatch or fatal failure when GOAWAY could not be written.
     Closed,
 }
 
+// Per-stream lifecycle state stored in `H2Conn.streams` (RFC 9113 Section 5.1 subset).
+// Defaults to `Idle`. `reserved (local)` and `reserved (remote)` are omitted because server push
+// is disabled (`SETTINGS_ENABLE_PUSH = 0`).
 enum H2StreamState {
+    // Slot is unused or not yet opened.
     Idle,
+    // Both local and remote sides may send HEADERS/DATA frames.
     Open,
+    // Local side sent END_STREAM; no further outbound HEADERS/DATA frames, though control
+    // frames such as WINDOW_UPDATE are still sent and accepted.
     HalfClosedLocal,
+    // Peer sent END_STREAM; no further inbound HEADERS/DATA frames, though control
+    // frames such as WINDOW_UPDATE are still accepted.
     HalfClosedRemote,
+    // Stream completed or reset; slot may be recycled (lowest ID first) when all slots are used.
     Closed,
 }
 

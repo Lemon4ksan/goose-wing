@@ -90,24 +90,48 @@ const HOST_RIO_REQ_RX:       u64 = 1;
 const HOST_RIO_REQ_TX:       u64 = 2;
 const HOST_KQ_EV_ERROR:      u16 = 0x4000;
 
+// Active polling/completion backend selected by init_host_backend on net::Host.
+// Subset of TransportDriverKind covering only the four backends Host can run.
+// Default on Host.backend is Standard (epoll/WSAPoll shards).
 enum HostBackendKind {
+    // Portable readiness polling via sharded epoll/WSAPoll handles (epfd_shards).
     Standard,
+    // Linux io_uring completion ring with provided buffer ring and slab TX.
     IoUring,
+    // Windows Registered I/O completion queue and registered slab buffer.
     WindowsRIO,
+    // Darwin / BSD kqueue readiness loop with batched kevent changes.
     Kqueue,
 }
 
+// Lifecycle state of an IoLinkSlot inside net::Host.
+// Distinct from LoopState / LoopRunState (which track whole event loops).
+// Default value on an unallocated or finalized slot is Free.
 enum LinkSlotState {
+    // Slot sits on free_link_head and is not bound to any handle.
     Free,
+    // Outbound non-blocking connect is in progress (EPOLL_WRITE / OP_CONNECT).
     Connecting,
+    // Listening socket accepting inbound peers (EPOLL_READ / OP_ACCEPT).
     Listening,
+    // Connected stream socket or virtual pipe endpoint exchanging data.
     Open,
+    // Non-virtual slot marked in_use = false while fd is closed and any
+    // inflight io_uring/RIO ops drain before finalize_host_slot recycles it.
     Closing,
 }
 
+// Underlying channel type stored in an IoLinkSlot.
+// Distinct from Transport (which holds live handles and TLS state).
+// Default value on IoLinkSlot.kind is Tcp.
 enum LinkKind {
+    // OS TCP socket (subject to epoll/kqueue/io_uring/RIO polling and
+    // Closing quarantine).
     Tcp,
+    // Unix domain socket (AF_UNIX), polled like Tcp without virtual pipes.
     Unix,
+    // In-memory duplex virtual pipe endpoint linked through virt_head/virt_next;
+    // bypasses OS polling and finalizes immediately on release_host_slot.
     Virtual,
 }
 

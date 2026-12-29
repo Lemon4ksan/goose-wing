@@ -36,10 +36,17 @@ const TUNNEL_FD_TAG:        i64 = 0x10000000;
 const MAX_VIRTUAL_PIPES:    i64 = 32;
 const MAX_TUNNEL_SLOTS:     i64 = 32;
 
+// Outer transport kind stored inside a TunnelTransportSlot allocated by
+// alloc_tunnel_fd for layered tunnels (such as TLS-in-TLS through an HTTPS
+// proxy). Package-local tag; default value on an unused slot is None.
 enum TunnelOuterKind {
+    // Empty or closed slot; send/recv return -1 and close is a no-op.
     None,
+    // Pure-Goose TLS session backed by tls::transport_send/recv_slice/close.
     PureTls,
+    // Backend-managed TLS endpoint backed by tls::endpoint_transport_* calls.
     BackendTls,
+    // In-memory duplex virtual pipe identified by (pipe_slot, pipe_gen, is_b_end).
     Virtual,
 }
 
@@ -89,15 +96,32 @@ fn udp_recvfrom(
     return net_internal::native_udp_recvfrom(sock_fd, buf, timeout_ms, peer_ip4, peer_port);
 }
 
-// Closed polymorphism for L4 and security transports (24 bytes inline POD).
+// Closed tagged union representing a single L4 or TLS channel for polymorphic
+// dispatch via send, recv_slice, and close (no vtable indirection).
+// Distinct from TunnelOuterKind (which only tags slots inside g_tunnel_slots)
+// and ProxyScheme (which names proxy protocols). Unconnected/closed value is
+// Disconnected; close(t) resets any variant back to Disconnected.
 enum Transport {
+    // No active channel. send and recv_slice return 0; close is a no-op.
     Disconnected,
+    // OS TCP socket, virtual pipe fd, or tagged tunnel fd routed through
+    // fd_send/fd_recv/fd_close (not just raw tcp_send/recv).
     Tcp { fd: i64 },
+    // Unix domain socket (AF_UNIX) routed directly through tcp_send/recv/close.
     Unix { fd: i64 },
+    // Pure-Goose TLS record channel keyed by (fd, cipher_slot) with sequence
+    // counters and generation cipher_gen for safe close.
     Tls { fd: i64, record_seq_rx: u64, record_seq_tx: u64, cipher_slot: u16, cipher_gen: u64 },
+    // External TLS backend endpoint keyed by (fd, endpoint_slot >= 0).
     TlsBackend { fd: i64, endpoint_slot: i64 },
+    // UDP socket with optional peer filter (peer_ip4/peer_port == 0 matches any
+    // peer on recv_slice). send always targets (peer_ip4, peer_port).
     Udp { fd: i64, peer_ip4: u32, peer_port: u16 },
+    // Synthetic mock transport. send reports data.len without I/O; recv_slice
+    // always returns 0; close is a no-op.
     Mock { route_idx: u16, cursor: u32 },
+    // In-memory duplex pipe endpoint guarded by generation gen. Operations
+    // fail with -1 after the slot generation changes (closed/reused).
     Virtual { pipe_slot: u16, gen: u32, is_b_end: bool },
 }
 
@@ -340,7 +364,10 @@ fn decode_tunnel_slot_fd(fd: i64) -> i64, bool {
     return idx, true;
 }
 
-// Returns true when `fd` is an in-memory virtual pipe or a tunnel backed by a virtual pipe.
+// Returns true when fd is a valid live virtual pipe descriptor or a tunnel
+// descriptor backed by a virtual pipe (directly or via PureTls/BackendTls).
+// Unlike is_virtual_pipe_fd (which only checks the VIRTUAL_FD_TAG bit without
+// verifying slot liveness or unwrapping tunnels), this validates generation.
 fn is_virtual_fd(fd: i64) -> bool {
     if is_virtual_pipe_fd(fd) {
         let _, _, ok_vp = decode_virtual_pipe_fd(fd);

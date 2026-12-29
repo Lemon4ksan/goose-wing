@@ -84,12 +84,18 @@ struct Router {
     routes: RouteEntry[..64] = [],
 }
 
+// Result returned by match_route after canonicalizing raw_path and ranking all RouteEntry candidates.
+// Exact method matches beat HEAD->GET fallback; within the same match kind, static > param > wildcard.
 enum RouteMatch {
+    // A route matched method (or GET for HEAD) and path. Dispatch using handler_id and stage_mask.
     Found {
         handler_id: i32,
         stage_mask: u64,
     },
+    // No registered route pattern matched the canonicalized path (or canonicalize_path failed).
     NotFound,
+    // At least one route matched the path, but none matched the method (or GET for HEAD).
+    // allow holds the comma-separated matching methods (truncated if it exceeds 64 bytes).
     MethodNotAllowed {
         allow: u8[..64],
     },

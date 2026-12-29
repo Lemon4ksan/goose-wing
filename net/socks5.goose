@@ -26,21 +26,45 @@ namespace core = wing_core;
 namespace net_internal = wing_net_internal;
 namespace rfc = wing_rfc;
 
+// Result code for client-side SOCKS5/5h handshake and frame codecs (RFC 1928
+// and RFC 1929). Package-local enum: socks5_rep_to_error maps wire REP bytes
+// 0x00..0x07 to matching variants, and maps any other REP value (not only 0x08)
+// to AddressTypeNotSupported.
 enum Socks5Error {
+    // Success (RFC 1928 REP 0x00 / RFC 1929 status 0x00).
     None,
+    // First byte of greeting or connect reply was not SOCKS5_VER (0x05).
     InvalidVersion,
+    // Server returned 0xFF (no acceptable auth method), offered an unsupported
+    // method, or credentials did not match the selected method.
     NoAcceptableAuth,
+    // RFC 1929 username/password length out of 1..255, send failure, or server
+    // returned non-zero authentication status.
     AuthFailed,
+    // First byte of RFC 1929 auth reply was not SOCKS5_RFC1929_VER (0x01).
     InvalidAuthResponse,
+    // Greeting/auth reply was not exactly 2 bytes, or connect reply had
+    // trailing bytes beyond the frame boundary.
     InvalidReplyHeader,
+    // General SOCKS server failure (REP 0x01), invalid fd, or TCP send failure.
     ServerFailure,
+    // Connection not allowed by ruleset (REP 0x02).
     ConnectionNotAllowed,
+    // Network unreachable (REP 0x03).
     NetworkUnreachable,
+    // Host unreachable (REP 0x04), or client-side DNS resolution failed for
+    // ProxyScheme.Socks5.
     HostUnreachable,
+    // Connection refused by destination (REP 0x05).
     ConnectionRefused,
+    // TTL expired (REP 0x06).
     TtlExpired,
+    // Command not supported by SOCKS5 server (REP 0x07).
     CommandNotSupported,
+    // Address type not supported (REP 0x08 or any unknown REP > 0x07), missing
+    // resolved IP for Socks5, or domain length outside 1..255 for Socks5h.
     AddressTypeNotSupported,
+    // Input ended before the required header or reply bytes were available.
     BufferTruncated,
 }
 
@@ -337,10 +361,20 @@ const SOCKS4_VER:          u8 = 0x04;
 const SOCKS4_REP_GRANTED:  u8 = 0x5A;
 const SOCKS4_REP_REJECTED: u8 = 0x5B;
 
+// Streaming parse status for server-side SOCKS5, UDP ASSOCIATE, and
+// SOCKS4/4a frame decoders. Distinct from Socks5Error (client handshake errors).
 enum SocksParseStatus {
+    // More bytes are needed before finishing frame checks (some decoders check
+    // minimum length before version bytes, e.g. `[0x04]` returns NeedMore).
     NeedMore,
+    // Frame parsed completely; inspect output struct and consumed byte count.
     Ok,
+    // Malformed version, reserved byte, zero length/port, overflowed field,
+    // or invalid address/host encoding. Close the client connection.
     Invalid,
+    // Unsupported command (anything other than CONNECT/UDP ASSOCIATE on SOCKS5,
+    // or CONNECT on SOCKS4) or a fragmented SOCKS5 UDP datagram (FRAG != 0).
+    // Returned before address/port validation (e.g. `[0x05, 0x02, 0x00, 0x01]`).
     Unsupported,
 }
 
@@ -406,8 +440,10 @@ fn encode_socks5_method_selection(method: u8) -> u8[2] {
     return [rfc::SOCKS5_VER, method];
 }
 
-// Parses an RFC 1929 SOCKS5 username/password subnegotiation packet (`0x01 ULEN UNAME PLEN PASSWD`)
-// into zero-copy slices without copying credentials onto the stack (RFC 1929 Section 2).
+// Parses an RFC 1929 username/password packet into zero-copy slices pointing
+// into buf (no stack copy). Call parse_socks5_userpass_request instead if you
+// need an owned Socks5UserPassCreds struct (remember to call
+// zeroize_socks5_creds when done).
 //
 // Example:
 //   buf = [0x01, 0x04, 'u', 's', 'e', 'r', 0x04, 'p', 'a', 's', 's']
@@ -433,7 +469,9 @@ checkfree fn parse_socks5_userpass_slices(
     return buf[2..p_len_off], buf[p_start..total], total, SocksParseStatus.Ok;
 }
 
-// Parses an RFC 1929 SOCKS5 username/password subnegotiation packet (`0x01 ULEN UNAME PLEN PASSWD`).
+// Parses an RFC 1929 username/password packet into an owned
+// Socks5UserPassCreds struct (zeroizing partial state on copy failure). Prefer
+// parse_socks5_userpass_slices to avoid copying password bytes onto the stack.
 //
 // Example:
 //   buf = [0x01, 0x04, 'u', 's', 'e', 'r', 0x04, 'p', 'a', 's', 's']

@@ -88,10 +88,18 @@ struct TopicBucket {
     in_use:           bool     = false,
 }
 
+// Error codes returned by retained-message TopicTree operations (`publish_retained` and
+// `subscribe_with_retained`).
 enum PubSubError {
+    // Operation succeeded without error.
     None,
+    // Topic name or filter failed MQTT v5.0 validation (or `sub_id == 0` in
+    // `subscribe_with_retained`).
     InvalidTopic,
+    // Retained message payload exceeded the 1024-byte slot cap. Topics over 64 bytes are
+    // rejected earlier as `InvalidTopic` by `is_valid_publish_topic`.
     MessageTooLarge,
+    // No free slot remained in `tree.retained`, or `subscribe` failed (bucket/pool/subscriber cap).
     CapacityExceeded,
 }
 

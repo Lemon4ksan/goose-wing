@@ -24,10 +24,18 @@ import .internal;
 namespace core = wing_core;
 namespace grpc_internal = wing_grpc_internal;
 
+// Protobuf enum values for grpc.health.v1.HealthCheckResponse.ServingStatus (gRFC A66).
+// Mapped explicitly by serving_status_to_u64 (0..3). HealthServiceEntry defaults to Serving.
 enum ServingStatus {
+    // 0: Service status is unknown. Omitted from the wire in encode_health_check_payload (proto3 default).
     Unknown,
+    // 1: Service is accepting RPCs. Default for empty-service checks when health_entries is empty.
     Serving,
+    // 2: Service is registered but not currently accepting RPCs.
     NotServing,
+    // 3: Lookup result when a service name is not registered in ServerDispatcher.health_entries.
+    // Health/Check returns gRPC NotFound (not ServiceUnknown) and Health/Watch returns Unimplemented
+    // without looking up the service.
     ServiceUnknown,
 }
 
@@ -104,12 +112,23 @@ fn encode_health_list_payload<B>(entries: const HealthServiceEntry[:], out_pb: B
 
 // ---- gRPC Server Reflection Codecs (v1 & v1alpha) ------------------------
 
+// Discriminator for decoded grpc.reflection.v1 / v1alpha ServerReflectionRequest oneof fields.
+// Default on ReflectionRequest is Unknown; decode_reflection_request returns false when still Unknown.
+// Note: FileContainingExtension and AllExtensionNumbersOfType are parsed here, but
+// handle_builtin_reflection_message in grpc/server.goose currently returns reflection error code 12.
 enum ReflectionReqKind {
+    // No recognized message_request oneof field was present. decode_reflection_request rejects this.
     Unknown,
+    // Field 3 (file_by_filename): fetch a FileDescriptorProto and its transitive dependencies.
     FileByFilename,
+    // Field 4 (file_containing_symbol): look up the descriptor defining the named symbol.
     FileContainingSymbol,
+    // Field 5 (file_containing_extension): parsed into target/ext_num, not yet served (error 12).
     FileContainingExtension,
+    // Field 6 (all_extension_numbers_of_type): parsed into target, not yet served (error 12).
     AllExtensionNumbersOfType,
+    // Field 7 (list_services): return up to 64 service names (if 64 distinct method services fill
+    // the list, built-in Health/Reflection and health-entry names are silently omitted).
     ListServices,
 }
 

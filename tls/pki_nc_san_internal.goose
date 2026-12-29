@@ -29,9 +29,16 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
+// Three-state result for X.509 Name Constraints and DN matching (RFC 5280 Sections 4.2.1.10, 7.1).
+// Separates malformed or unsupported encodings (`Invalid`) from clean non-matches (`NoMatch`)
+// so excluded-subtree checks fail closed instead of treating parse errors as non-matching.
 enum NcMatchResult {
+    // Candidate value matched the constraint or RDN/AVA entry.
     Match,
+    // Candidate and constraint are valid but do not match.
     NoMatch,
+    // Malformed DER, unsupported string tag (BMPString/UniversalString), IP literal in a URI
+    // authority, or other invalid input; callers must reject the certificate.
     Invalid,
 }
 

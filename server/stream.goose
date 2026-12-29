@@ -45,16 +45,29 @@ namespace server_internal = wing_server_internal;
 
 // ---- Closed-Polymorphism Streaming Types -----------------------------------
 
+// StreamProtocol selects the wire framing and flow-control backend for a server
+// `ResponseStream`. Default on `ResponseStream` is `Http1`.
 enum StreamProtocol {
+    // HTTP/1.1 framing (chunked or fixed Content-Length) over `ServerCork`.
     Http1,
+    // HTTP/2 framing with connection and stream send windows (RFC 9113 Section 6.9).
     Http2,
+    // HTTP/3 over QUIC with `QuicFlowControl` and `QuicStream` credits (RFC 9000 / 9114).
     Http3,
 }
 
+// StreamWriteStatus reports the outcome of `stream_begin`, `stream_write`,
+// `stream_flush`, and `stream_end` on a server `ResponseStream`.
 enum StreamWriteStatus {
+    // Operation completed and bytes were accepted/flushed.
     Ok,
+    // Socket or flow-control backpressure stalled progress; retry remaining slice
+    // (`chunk[bytes_accepted..]`) after readiness or a window update.
     WouldBlock,
+    // Stream was already closed or ended (`stream.closed` or `stream.ended`).
     Closed,
+    // Invalid call order (e.g., duplicate `stream_begin`, write before headers) or I/O
+    // error (`stream_flush` sets `stream.closed = true` on negative flush result).
     Error,
 }
 

@@ -11,16 +11,28 @@ extern fn ct_barrier_u32(val: u32) -> u32 = "wing_ct_barrier_u32";
 extern fn ct_barrier_u64(val: u64) -> u64 = "wing_ct_barrier_u64";
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
+// Transport-level error codes shared by sync and async I/O interfaces.
+// Defaults to `None` in `LinkEvent.err`. Distinct from protocol errors (`ProtoError`, `WsError`).
 enum IoError {
+    // Operation completed without an I/O error.
     None,
-    WouldBlock,       // Non-blocking operation cannot make immediate progress (EAGAIN / EWOULDBLOCK)
-    Eof,              // Natural end of stream reached
-    UnexpectedEof,    // Stream truncated unexpectedly during fixed-width or exact read
-    BufferFull,       // Destination buffer exhausted, cannot accommodate write
-    LimitExceeded,    // Bounded stream limiter threshold reached (DoS protection)
-    ShortWrite,       // Incomplete write: fewer bytes accepted than provided
-    Closed,           // Channel, descriptor, or stream has been closed
-    InvalidArgument,  // Parameter out of range (e.g. negative length, null slice)
+    // Non-blocking operation cannot make immediate progress (EAGAIN / EWOULDBLOCK).
+    // Callers should wait for readiness (`PollInterest`) and retry.
+    WouldBlock,
+    // Natural end of stream reached on read or peer shutdown.
+    Eof,
+    // Stream truncated before completing a fixed-width or exact-length read.
+    UnexpectedEof,
+    // Destination buffer is full and cannot accept additional bytes.
+    BufferFull,
+    // Configured bounded-stream limit reached (DoS protection).
+    LimitExceeded,
+    // Write accepted fewer bytes than provided; callers must retry or buffer the remainder.
+    ShortWrite,
+    // Descriptor, channel, or stream is already closed.
+    Closed,
+    // Parameter was out of range (for example, negative length or invalid slice).
+    InvalidArgument,
 }
 
 // Readiness bitmask flags shared across cross-framework async I/O reactors.
@@ -32,10 +44,16 @@ const POLL_HANGUP: u32 = 1 << 3;
 const POLL_TIMER:  u32 = 1 << 4;
 const POLL_WAKE:   u32 = 1 << 5;
 
+// Requested readiness events registered with an async I/O reactor (`interest_to_poll_flags`).
+// Distinct from the raw `POLL_*` bitmask constants, which also carry error/hangup/timer bits.
 enum PollInterest {
+    // Disarm read and write readiness notifications (`POLL_NONE`).
     None,
+    // Watch for incoming bytes or accept readiness (`POLL_READ`).
     Read,
+    // Watch for send-buffer space or non-blocking connect completion (`POLL_WRITE`).
     Write,
+    // Watch for both read and write readiness (`POLL_READ | POLL_WRITE`).
     ReadWrite,
 }
 
@@ -44,8 +62,12 @@ fn interest_to_poll_flags(_: PollInterest.Read) -> u32 { return POLL_READ; }
 fn interest_to_poll_flags(_: PollInterest.Write) -> u32 { return POLL_WRITE; }
 fn interest_to_poll_flags(_: PollInterest.ReadWrite) -> u32 { return POLL_READ | POLL_WRITE; }
 
+// Delivery semantics for readiness notifications on an async reactor registration.
 enum PollTrigger {
+    // Re-notify on every poll while the descriptor remains ready (default POSIX poll/select style).
     Level,
+    // Notify only on state transitions from not-ready to ready; callers must drain until
+    // `IoError.WouldBlock` before waiting again.
     Edge,
 }
 
@@ -69,9 +91,13 @@ struct DialTarget {
 const IO_OWNER_HTTP_SERVER: u16 = 1;
 const IO_OWNER_USER_START:  u16 = 16;
 
-// Transport-independent endpoint address supporting TCP and Unix domain sockets.
+// Transport-independent endpoint address for TCP or Unix domain sockets.
+// Use `is_valid_connect_addr` for outbound dials (rejects TCP port 0) and `is_valid_listen_addr`
+// for binds (permits TCP port 0 so the OS assigns an ephemeral port).
 enum ConnectAddr {
+    // TCP endpoint identified by non-empty host/IP string and port.
     Tcp { host: const u8[:], port: u16 },
+    // Unix domain socket path; validators enforce `0 < path.len < 108` (`sockaddr_un` limit).
     Unix { path: const u8[:] },
 }
 
@@ -89,10 +115,17 @@ inline fn is_valid_listen_addr(addr: ConnectAddr) -> bool {
     };
 }
 
+// Outcome of initiating an outbound socket connection.
+// Distinct from `IoError`: distinguishes synchronous completion from async connect in flight.
 enum ConnectStatus {
+    // Connection established immediately; socket is ready for I/O.
     Connected,
+    // Non-blocking connect started (EINPROGRESS / WSAEWOULDBLOCK); wait for writability or
+    // `LinkEventKind.Connected` before sending data.
     InProgress,
+    // Address or option failed validation before dialing.
     InvalidArgument,
+    // Connect syscall or address resolution failed.
     Failed,
 }
 
@@ -138,15 +171,27 @@ inline fn wake_token_is_valid(tok: WakeToken) -> bool {
     return tok.owner != 0 && tok.gen != 0;
 }
 
+// Discriminator for `LinkEvent`, describing push notifications from an event-loop host into
+// a protocol driver. Defaults to `Data` in `LinkEvent { .. }`.
 enum LinkEventKind {
+    // New inbound connection accepted; `listener` identifies the listening socket and `link`
+    // identifies the accepted client socket.
     Accepted,
+    // Outbound non-blocking connect completed (or failed if `err != IoError.None`).
     Connected,
+    // Incoming bytes arrived in `LinkEvent.data` (zero-copy view valid for the callback).
     Data,
+    // Send buffer has capacity again; driver may flush queued outbound bytes.
     Writable,
+    // Peer sent orderly EOF (half-close); no further `Data` bytes are expected.
     Eof,
+    // Link is closed and torn down; drivers should release per-link state.
     Closed,
+    // Scheduled timer fired; `LinkEvent.timer_id` identifies the timer.
     Timer,
+    // External async driver resumed a parked task identified by `LinkEvent.token`.
     Wake,
+    // Cooperative housekeeping tick inviting the driver to pump pending work.
     Pump,
 }
 
@@ -164,7 +209,10 @@ struct LinkEvent {
 
 // Protocol-agnostic compile-time middleware verdict shared across decoupled L7 layers.
 enum LayerVerdict {
+    // Pass the request or event onward to the next middleware or handler.
     Continue,
+    // Stop further layer processing and reply immediately with the given HTTP status code.
     ShortCircuit { status_code: u16 },
+    // Stop processing and abort the exchange/connection with a layer-defined error code.
     Abort { err_code: i32 },
 }

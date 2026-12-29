@@ -648,10 +648,17 @@ fn match_fast_req_route(
     return out_id, out_pso, found;
 }
 
+// FastTurnStatus reports whether the L0 HTTP/1.1 fast path (`try_fast_server_req_turn`)
+// handled a request directly or requires fallback to the full parser/pipeline.
 enum FastTurnStatus {
+    // Request did not satisfy fast-path preconditions; run full HTTP/1.1 parsing.
     Fallback,
+    // Fast path parsed, routed, and serialized the response into `wire_out`.
     Handled,
+    // Handler ran, but serializing its response into `wire_out` failed; a fallback 500 response
+    // was written if it fit (otherwise `ReplyOverflow` is returned).
     ReplyError,
+    // Response could not fit into `wire_out` (buffer overflow).
     ReplyOverflow,
 }
 
@@ -849,10 +856,18 @@ fn drain_fast_l0_static_stream<B>(
     return stream, true;
 }
 
+// StreamTurnResult classifies one iteration of the HTTP/1.1 pipelined stream loop in
+// `server/server_fast_l0_internal.goose`.
 enum StreamTurnResult {
+    // One request succeeded; advance `rem` and continue checking for pipelined requests.
     Continue,
+    // Turn finished cleanly but no further pipelined requests should run (e.g., upgrade
+    // or close requested).
     Stop,
+    // Parse failure or unrecoverable overflow; error response emitted if applicable and
+    // connection should close.
     ParseFail,
+    // Incomplete HTTP request prefix; keep unread bytes buffered and wait for more data.
     KeepStreamFail,
 }
 

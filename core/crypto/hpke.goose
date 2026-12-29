@@ -20,9 +20,16 @@ import .hpke_internal;
 // ---- RFC 9180 Identifiers and Code Points --------------------------------
 
 // RFC 9180 Section 5.2: Role discriminator prevents reusing a context across Seal and Open.
+// Defaults to `Uninitialized` until `hpke_setup_base_s` or `hpke_setup_base_r` succeeds.
 enum HpkeRole {
+    // Context has no derived keys (default or after `zeroize_hpke_context`).
+    // Both `hpke_seal`, `hpke_open`, and `hpke_export` reject this state.
     Uninitialized,
+    // Context initialized by `hpke_setup_base_s`. Permitted for `hpke_seal` and `hpke_export`;
+    // `hpke_open` returns false.
     Sender,
+    // Context initialized by `hpke_setup_base_r`. Permitted for `hpke_open` and `hpke_export`;
+    // `hpke_seal` returns false.
     Recipient,
 }
 
@@ -235,7 +242,9 @@ fn hpke_export(ctx: const HpkeContext&, exporter_context: const u8[:], out: u8[:
     );
 }
 
-// Single-shot seal with caller-supplied ephemeral_sk (for deterministic RFC 9180 vectors or pre-generated keys).
+// Single-shot seal with caller-supplied `ephemeral_sk` (for deterministic RFC 9180 test vectors
+// or pre-generated keys). Use `hpke_seal_base_random` for production traffic to generate a fresh
+// CSPRNG ephemeral key internally.
 fn hpke_seal_base<B>(
     pkR:          const u8[32]&,
     info:         const u8[:],

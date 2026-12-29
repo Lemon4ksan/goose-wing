@@ -28,10 +28,19 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace server_internal = wing_server_internal;
 
+// EdgeFilterVerdict is the rule action returned by `evaluate_edge_filter`.
+// `edge_filter.goose` only evaluates rules and increments `total_blocked` for any
+// non-`Pass` verdict; the caller enforces HTTP 403/429 responses or socket closes.
+// Default on `EdgeFilterRule` is `Pass`.
 enum EdgeFilterVerdict {
+    // Request satisfied active rules (or filter is disabled); allow normal routing.
     Pass,
+    // Reject the request (typically HTTP 403 Forbidden). Also returned when the global
+    // `max_payload_bytes` cap is exceeded or path canonicalization fails on a `Pass` rule.
     BlockForbidden,
+    // Rate-throttle the request (caller-enforced, typically HTTP 429).
     ThrottleRate,
+    // Drop the underlying connection without a normal response (caller-enforced).
     DropConnection,
 }
 

@@ -217,9 +217,15 @@ fn exchange<Inner, Limiter, Req, Res>(
 // ---- 4. Protocol-Agnostic Circuit Breaker Middleware ------------------------
 
 // Operational state of a `CircuitBreakerService` finite state machine.
+// Default state is Closed. Trips Open after failure_threshold consecutive Abort verdicts
+// (or any single Abort while HalfOpen); returns to Closed on any Continue verdict.
 enum BreakerState {
+    // Normal operation: requests pass through to inner and failures increment consecutive_failures.
     Closed,
+    // Tripped: requests before open_until_ms short-circuit with HTTP 503; after cooldown,
+    // the next exchange or advance_breaker_clock moves to HalfOpen.
     Open,
+    // Recovery probe: forwards to inner; Continue resets to Closed, Abort re-opens for cooldown_ms.
     HalfOpen,
 }
 

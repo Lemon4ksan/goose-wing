@@ -144,8 +144,12 @@ fn fail_h3_stream_or_conn(conn: http3::Connection&, s_idx: i32, legacy_err: u64)
     return fail_h3_conn(conn, legacy_err);
 }
 
+// Distinguishes initial HTTP/3 header sections from trailing headers when encoding outbound
+// extra headers in `encode_single_h3_extra_header` / `encode_h3_extra_headers`.
 enum H3ExtraHeaderRole {
+    // Initial request or response header section (permits `content-length`).
     Headers,
+    // Trailing header section (rejects `content-length` per RFC 9110 Section 6.5.1).
     Trailers,
 }
 
@@ -934,9 +938,15 @@ inline fn prepend_partial_wire<B1, B2>(
     return true;
 }
 
+// Result of one incremental step reading an HTTP/3 varint frame header (`read_h3_varint_hdr_step`).
+// Package-internal twin of `H3HdrReadState` in `http3/server_session.goose` (same three states,
+// declared in different variant order: `NeedMore, Ready, Error` vs `Ready, NeedMore, Error`).
 enum H3VarintHdrReadState {
+    // Fewer than a complete `(frame_type, payload_len)` varint pair arrived; keep feeding bytes.
     NeedMore,
+    // `out_hdr` is populated and `hdr_buf` was cleared; `pos` points to the first payload byte.
     Ready,
+    // Bounds violation or buffered header reached 16 bytes without decoding valid varints.
     Error,
 }
 

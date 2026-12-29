@@ -63,10 +63,15 @@ fn validate_host_header_structure(host_val: const u8[:]) -> bool {
     return server_internal::validate_optional_host_port(host_val[close_idx + 2..]);
 }
 
-// Controls whether parse_http1_request_line accepts forward-proxy absolute-form URIs (RFC 9112 §3.2.2).
-// Transitional v0.8 compatibility: canonical definition lives in `wire/h1.goose` (`wing_wire`).
+// RequestTargetMode controls whether `parse_http1_request_line` accepts forward-proxy
+// absolute-form URIs (RFC 9112 Section 3.2.2).
+// Transitional v0.8 compatibility enum: canonical definition lives in `wire/h1.goose`
+// (`wing_wire`).
 enum RequestTargetMode {
+    // Accept origin-form targets and reject absolute-form URIs (standard origin server mode).
+    // `OPTIONS *` and `CONNECT` authority-form targets are still accepted regardless of mode.
     OriginOnly,
+    // Also accept absolute-form URIs (forward-proxy mode).
     AllowAbsoluteForm,
 }
 
@@ -142,7 +147,10 @@ fn parse_http1_headers_stream<Req>(
     return true;
 }
 
-// Parses an incoming raw HTTP/1.1 request wire stream.
+// Parses an incoming raw HTTP/1.1 request wire stream using an 8192-byte header cap
+// (narrower than `parse_http1_wire_request_with_limits`'s 16384-byte default) and
+// `MAX_SERVER_BODY_LIMIT`. Collapses all failure classes into `(false, 0)`; call
+// `parse_http1_wire_request_with_limits` to distinguish 400/413/431 from incomplete reads.
 // Supports Content-Length and RFC 9112 Chunked Transfer Coding with Trailers.
 // Enforces RFC 9112 Section 6.1 Smuggling Defense (TE/CL conflict detection).
 // Returns (ok, total_bytes_consumed).
@@ -155,12 +163,18 @@ fn parse_http1_wire_request<Req>(wire: const u8[:], out_req: Req&) -> bool, i64 
     return st == H1WireParseStatus.Ok, consumed;
 }
 
-// Outcome of HTTP/1.1 request wire parsing with explicit header and body DoS limit classification.
+// H1WireParseStatus reports the outcome of `parse_http1_wire_request_with_limits`
+// with explicit HTTP 4xx DoS limit classification.
 enum H1WireParseStatus {
+    // Full request (headers and body) parsed; `consumed` holds total bytes used.
     Ok,
+    // Valid prefix, but header terminator or declared body bytes have not arrived yet.
     Incomplete,
+    // Syntax error, smuggling conflict, or negative/invalid Content-Length (HTTP 400).
     BadRequest,
+    // Header block exceeded `max_header_bytes` or header map capacity (HTTP 431).
     HeadersTooLarge,
+    // Body or declared Content-Length exceeded `max_body_bytes` (HTTP 413).
     ContentTooLarge,
 }
 
@@ -325,11 +339,16 @@ fn parse_http1_wire_response<Res>(wire: const u8[:], out_res: Res&) -> bool, i64
 
 const DEFAULT_SERVER_HEADER: const u8[:] = "Server: goose-wing\r\n";
 
-// Controls omission of automatic `Server` and `Date` response headers on HTTP/1.1 wire output.
+// ServerHeaderPolicy controls whether automatic `Server` and `Date` response headers
+// are omitted during HTTP/1.1 wire serialization. Default is `Standard`.
 enum ServerHeaderPolicy {
+    // Emit both automatic `Server` and cached `Date` headers.
     Standard,
+    // Suppress the automatic `Server` header while keeping `Date`.
     OmitServer,
+    // Suppress the automatic `Date` header while keeping `Server`.
     OmitDate,
+    // Suppress both automatic `Server` and `Date` headers.
     OmitBoth,
 }
 

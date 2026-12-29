@@ -380,9 +380,17 @@ fn dst_emit_single_tcp_chunk(
 
 const DST_BIT_MASKS: u8[8] = [1, 2, 4, 8, 16, 32, 64, 128];
 
+// Per-chunk reset decision returned by dst_eval_tcp_chunk_rst while
+// dst_schedule_tcp_chunks segments an outbound TCP write. Determines whether
+// to emit the current chunk, truncate and reset after it, or reset immediately.
 enum DstChunkRstAction {
+    // Emit the current chunk and keep scheduling remaining bytes.
     Continue,
+    // Truncate take so sent_so_far reaches tcp_rst_at_byte, emit that final
+    // chunk, then schedule a TcpRst and stop sending.
     SendThenRst,
+    // Schedule a TcpRst immediately and stop without emitting the current chunk
+    // (triggered when already at/past tcp_rst_at_byte or tcp_rst_prob_ppm hits).
     RstNow,
 }
 

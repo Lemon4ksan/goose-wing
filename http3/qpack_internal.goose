@@ -447,8 +447,13 @@ fn emit_qpack_pseudo_field(
     return http3::QpackError.MessageError;
 }
 
+// Controls whether QPACK decode helpers store decoded headers strictly inside inline `HeaderMap`
+// capacity or spill overflow entries into `http::OverflowArena`.
+// Mirrors `h2_internal::HpackSpillMode` for HPACK decoding.
 enum QpackSpillMode {
+    // Keep decoded entries inside `HeaderMap` only (paired with 1-byte `NoQpackArena`).
     StackOnly,
+    // Spill oversized header names/values/entries into `http::OverflowArena`.
     AllowSpill,
 }
 

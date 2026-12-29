@@ -1224,8 +1224,14 @@ fn finish_cork_tcp_step(conn: i64, cork: core::CorkBuffer&, ok: bool) -> bool {
     return ok && sent > 0 && !should_close;
 }
 
+// WireFlushMode controls whether `flush_wire_cork_or_grow` checks the response for
+// `Connection: close` or forces transmission without closing (for 101 upgrades).
+// Default is `CheckClose`.
 enum WireFlushMode {
+    // Inspect the serialized response for `Connection: close` and return false to close.
     CheckClose,
+    // Flush serialized bytes (such as `101 Switching Protocols`) and keep the socket open
+    // for the upgraded protocol even when normal close checks would run.
     ForceUpgrade,
 }
 

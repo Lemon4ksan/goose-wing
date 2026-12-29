@@ -124,7 +124,9 @@ fn add_symmetric_key(
     return jwks.keys.try_push(item);
 }
 
-// Finds the index of the first valid JWK in `jwks` matching `kid` (exact match, including empty `kid`).
+// Finds the index of the first valid JWK in jwks with an exact kid match (including kid == "").
+// Prefer resolve_jwks_key_index when dispatching a JWT header: find_key matches an empty kid even
+// when multiple keys exist, whereas resolve_jwks_key_index requires a single valid keyless JWK.
 fn find_key(jwks: const Jwks&, kid: const u8[:]) -> i64, bool {
     for i in jwks.keys.len {
         let k .= jwks.keys[i];
@@ -189,7 +191,8 @@ fn parse_jwks_json(json_bytes: const u8[:], out_jwks: Jwks&) -> bool {
     return true;
 }
 
-// Resolves a key index in `jwks` by `kid`, allowing anonymous lookup only for a single valid keyless JWK.
+// Resolves a key index in jwks by kid for JWT verification. Non-empty kid performs an exact
+// lookup via find_key; empty kid succeeds only when jwks holds exactly one valid keyless key.
 fn resolve_jwks_key_index(jwks: const Jwks&, kid: const u8[:]) -> i64, bool {
     if kid.len > 0 {
         return find_key(jwks, kid);
@@ -208,7 +211,10 @@ fn resolve_jwks_key_index(jwks: const Jwks&, kid: const u8[:]) -> i64, bool {
     return 0, false;
 }
 
-// Verifies a compact JWT against `jwks` using `kid` dispatch, clearing `out_header` and `out_claims` on any error.
+// Verifies a compact JWT against jwks by dispatching on header.kid and header.alg, enforcing
+// options (alg pinning, typ, crit, exp/nbf, iss, aud, sub). Clears out_header and out_claims on
+// any error. Use the verify_jwt_* functions (jwt.goose) when you already hold a single raw key
+// instead of a Jwks.
 fn verify_jwt(
     jwks:         const Jwks&,
     token:        const u8[:],

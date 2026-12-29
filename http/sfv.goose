@@ -27,14 +27,30 @@ namespace http_internal = wing_http_internal;
 
 // ---- Data Types & Enums --------------------------------------------------
 
+// Bare value type tag for the zero-copy borrowed SFV parser family (`parse_sf_item`,
+// `parse_sf_list`, `parse_sf_dict`, `sf_serialize_*`, `sf_dict_get_*`) per RFC 8941/9651.
+// Differs from `SfvType` in three ways: (1) byte sequences are named `Binary` and keep raw
+// base64 text in `str_val`; (2) `String` and `DisplayString` keep raw wire-encoded slices in
+// `str_val` rather than unescaped/percent-decoded bytes; (3) `Decimal` populates both `dec_val`
+// (f64) and `int_val` (milliths). Differs from `SigSfType`, which tags container shapes.
+// Default field initializers vary by struct (`SfBareValue`/`SfItem` default to `Token`,
+// `SfItemParam` defaults to `Boolean`).
 enum SfType {
+    // RFC 8941 Section 3.3.1 signed integer in `int_val` (15 decimal digits max).
     Integer,
+    // RFC 8941 Section 3.3.2 decimal; `dec_val` holds f64 and `int_val` holds value * 1000.
     Decimal,
+    // RFC 8941 Section 3.3.3 quoted ASCII string; `str_val` keeps raw wire escapes (`\"`, `\\`).
     String,
+    // RFC 8941 Section 3.3.4 unquoted token slice in `str_val`.
     Token,
+    // RFC 8941 Section 3.3.5 byte sequence; `str_val` holds raw base64 between `:` delimiters.
     Binary,
+    // RFC 8941 Section 3.3.6 boolean (`?0`/`?1`) in `bool_val`.
     Boolean,
+    // RFC 9651 Section 3.3.7 Unix timestamp integer (`@<secs>`) in `int_val`.
     Date,
+    // RFC 9651 Section 3.3.8 display string (`%"..."`); `str_val` keeps raw `%xx` escapes.
     DisplayString,
 }
 
@@ -87,14 +103,30 @@ struct SfDictEntry {
     inner_items:   SfItem[..16]     = [],
 }
 
+// Bare value type tag for the owned, decoded SFV model (`parse_sfv_item`, `parse_sfv_list`,
+// `parse_sfv_dict`, `sfv_serialize_*`) per RFC 8941/9651. Unlike the borrowed `SfType` view:
+// `ByteSequence` stores base64-decoded bytes in `text` (capped at 1088 raw base64 chars on
+// parse), `String` stores unescaped bytes in `text`, `DisplayString` stores percent-decoded
+// UTF-8-validated bytes in `text`, and `Decimal` stores only milliths in `int_val`.
+// Note: `sfv_serialize_bare` passes `DisplayString.text` directly to `validate_display_string`,
+// so re-serializing decoded non-ASCII UTF-8 bytes fails unless already percent-encoded.
+// `SfvBareItem.kind` defaults to `Boolean`.
 enum SfvType {
+    // Signed integer in `int_val` (15 decimal digits max).
     Integer,
+    // Fixed-point decimal scaled by 1000 (milliths) in `int_val`.
     Decimal,
+    // Unescaped ASCII string bytes in `text`.
     String,
+    // Token bytes in `text`.
     Token,
+    // Base64-decoded raw byte sequence in `text` (named `Binary` in `SfType`).
     ByteSequence,
+    // Boolean (`?0`/`?1`) in `bool_val`.
     Boolean,
+    // Unix timestamp integer (`@<secs>`) in `int_val`.
     Date,
+    // Percent-decoded UTF-8 display string bytes in `text`.
     DisplayString,
 }
 
@@ -534,6 +566,7 @@ fn sf_dict_get_bool(dict_str: const u8[:], key: const u8[:], default_val: bool =
 
 // Extracts token or unescaped string value for key from an RFC 8941 dictionary.
 // Rejects strings containing backslash escapes (use `sf_dict_get_string` to unescape).
+// Returns a zero-copy slice into `dict_str`, or `""` when missing, wrong type, or escaped.
 fn sf_dict_get_token(dict_str: const u8[:], key: const u8[:]) -> const u8[:] {
     var entries: SfDictEntry[..16] = [];
     if !parse_sf_dict(dict_str, entries) {

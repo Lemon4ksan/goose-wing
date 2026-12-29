@@ -1306,8 +1306,11 @@ fn remaining_deadline_ms(deadline_mono_ns: i64, now_mono_ns: i64) -> u32, bool {
 
 // ---- 7. Zero-Copy Streaming Sink & Bounded Body Drain ----------------------
 
+// Backpressure/cancellation verdict returned by streaming body sinks (on_headers and on_data).
 enum StreamSinkVerdict {
+    // Accept the headers or chunk and continue pumping the HTTP/1.1 response body.
     Continue,
+    // Stop immediately (e.g. max_response_bytes exceeded) so stream_h1_fixed_body returns false.
     AbortExchange,
 }
 

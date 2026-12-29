@@ -116,10 +116,17 @@ const CONN_F_CLOSING:          u8  = 32;
 const CONN_MAX_PENDING_TX:     i64 = 16777216;
 const CONN_MAX_HARD_CAP:       i32 = 1048576;
 
+// OS reactor backend selector for LoopConfig.
+// LoopConfig defaults to Auto; H1LoopState defaults to Portable until init_loop_backend succeeds.
+// Variant order matches native_loop_backend_available codes (0=Auto, 1=Epoll, 2=IoUring, 3=Portable).
 enum LoopBackend {
+    // Probe IoUring, then Epoll, then Portable, selecting the first backend available at runtime.
     Auto,
+    // Require Linux epoll. Initialization returns false if epoll is unavailable.
     Epoll,
+    // Require Linux io_uring with provided buffer rings. Initialization returns false if unavailable.
     IoUring,
+    // Require portable poll/WSAPoll readiness loop.
     Portable,
 }
 
@@ -790,9 +797,13 @@ inline fn grow_tx_scratch(tx_over: u8[>..]&, max_tx_bytes: i64) -> bool {
     return true;
 }
 
+// Control outcome returned by run_conn_turn to drive the dispatch_conn_rx loop.
 enum ConnTurnResult {
+    // Turn finished: connection closed, RX tail saved for later reads, or all RX bytes consumed.
     Done,
+    // Part of rx_cur was consumed and flushed with LOOP_COMMIT_MORE; advance rx_off and keep parsing.
     Continue,
+    // Handler requested a larger TX buffer; retry with st.tx_over (growing up to st.max_tx_bytes).
     NeedMoreTx,
 }
 

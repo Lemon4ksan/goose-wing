@@ -58,13 +58,27 @@ const H2_EDGE_MAX_GLOBAL_HDR_BUFS:           i64 = 4096;
 
 // ---- Public Streaming Event & Session Handle Types -----------------------
 
+// Kind tag for events delivered by the HTTP/2 server session queue (`H2EdgeEvent` /
+// `H2EdgeEventView`). Differs from `http3::H3EdgeEventKind` in field semantics: `GoAway` carries
+// the HTTP/2 error code on the wire (H3 sets 0), and `StreamReset` sets `end_stream = false`
+// (H3 sets `true`). `ProtocolError` is fatal and bypasses the per-session event queue cap.
+// Defaults to `None` when no event is pending.
 enum H2EdgeEventKind {
+    // No event available (empty poll result or default struct value).
     None,
+    // Request headers decoded for `stream_id`; `end_stream` is true if no body frames follow.
     RequestHead,
+    // Inbound `DATA` chunk queued for `stream_id`; `data` holds the payload slice.
     RequestData,
+    // Stream closed remotely: trailing `HEADERS` (with headers) or `END_STREAM` `DATA` (for a
+    // nonempty `DATA` frame with `END_STREAM`, `RequestData` is queued before `RequestEnd`).
     RequestEnd,
+    // Peer sent `RST_STREAM` (or server emitted stream reset); `error_code` has H2 code,
+    // `end_stream` is false.
     StreamReset,
+    // Peer sent `GOAWAY`; `stream_id` holds masked `last_stream_id` and `error_code` holds H2 code.
     GoAway,
+    // Fatal connection error; `stream_id` holds `last_peer_stream_id` and `error_code` holds H2 code.
     ProtocolError,
 }
 
@@ -926,8 +940,12 @@ inline fn edge_request_conflicts_sni_slices(
     return !auth_host.eq_ascii_fold(sni_host);
 }
 
+// Distinguishes initial response headers from trailing headers when encoding an outbound
+// HTTP/2 header block in `encode_and_emit_edge_headers_snap`.
 enum H2EdgeBlockKind {
+    // Initial or informational response `HEADERS` block (emits `:status` pseudo-header).
     Headers,
+    // Trailing `HEADERS` block after response body (omits `:status`; enforces trailer rules).
     Trailer,
 }
 

@@ -31,48 +31,94 @@ namespace rfc = wing_rfc;
 
 // ---- Frame Constants & Stream Flags (RFC 9000 Section 19) ----------------
 
+// QuicFrameType is a package-local tag covering RFC 9000 Section 19 core frames, RFC 9221
+// DATAGRAM, ACK Frequency, QAD/n0 NAT discovery, and Multipath QUIC frames. These are NOT
+// wire frame type numbers (see QuicFrame.raw_type for the decoded VarInt).
+// QuicFrame defaults to Unknown.
 enum QuicFrameType {
+    // 0x00: PADDING (RFC 9000 Section 19.1); non-ack-eliciting filler.
     Padding,
+    // 0x01: PING (RFC 9000 Section 19.2); ack-eliciting liveness/probe frame.
     Ping,
+    // 0x02: ACK without ECN counts (RFC 9000 Section 19.3).
     Ack,
+    // 0x03: ACK with ECT(0), ECT(1), and ECN-CE counts (RFC 9000 Section 19.3.2).
     AckEcn,
+    // 0x04: RESET_STREAM (RFC 9000 Section 19.4); abruptly terminates sending side of a stream.
     ResetStream,
+    // 0x05: STOP_SENDING (RFC 9000 Section 19.5); requests peer to reset its sending side.
     StopSending,
+    // 0x06: CRYPTO (RFC 9000 Section 19.6); carries TLS handshake messages.
     Crypto,
+    // 0x07: NEW_TOKEN (RFC 9000 Section 19.7); server-issued address validation token.
     NewToken,
+    // 0x08..0x0f: STREAM (RFC 9000 Section 19.8); carries application stream bytes and flags.
     Stream,
+    // 0x10: MAX_DATA (RFC 9000 Section 19.9); connection-wide receive flow-control limit.
     MaxData,
+    // 0x11: MAX_STREAM_DATA (RFC 9000 Section 19.10); per-stream receive flow-control limit.
     MaxStreamData,
+    // 0x12: MAX_STREAMS bidirectional limit (RFC 9000 Section 19.11).
     MaxStreamsBidi,
+    // 0x13: MAX_STREAMS unidirectional limit (RFC 9000 Section 19.11).
     MaxStreamsUni,
+    // 0x14: DATA_BLOCKED (RFC 9000 Section 19.12); sender hit connection flow-control limit.
     DataBlocked,
+    // 0x15: STREAM_DATA_BLOCKED (RFC 9000 Section 19.13); sender hit stream flow-control limit.
     StreamDataBlocked,
+    // 0x16: STREAMS_BLOCKED bidirectional (RFC 9000 Section 19.14).
     StreamsBlockedBidi,
+    // 0x17: STREAMS_BLOCKED unidirectional (RFC 9000 Section 19.14).
     StreamsBlockedUni,
+    // 0x18: NEW_CONNECTION_ID (RFC 9000 Section 19.15); issues alternative CID + reset token.
     NewConnectionId,
+    // 0x19: RETIRE_CONNECTION_ID (RFC 9000 Section 19.16); retires a peer CID by sequence.
     RetireConnectionId,
+    // 0x1a: PATH_CHALLENGE (RFC 9000 Section 19.17); 8-byte path validation token.
     PathChallenge,
+    // 0x1b: PATH_RESPONSE (RFC 9000 Section 19.18); echoes 8-byte PATH_CHALLENGE token.
     PathResponse,
+    // 0x1e: HANDSHAKE_DONE (RFC 9000 Section 19.20); server signals handshake confirmation.
     HandshakeDone,
+    // 0x1f (draft-ietf-quic-ack-frequency): IMMEDIATE_ACK; requests prompt peer ACK.
     ImmediateAck,
+    // 0x1c: CONNECTION_CLOSE for transport errors (RFC 9000 Section 19.19).
     ConnectionClose,
+    // 0x1d: CONNECTION_CLOSE for application errors (RFC 9000 Section 19.19).
     ConnectionCloseApp,
+    // 0x30 / 0x31: DATAGRAM without/with length (RFC 9221); unreliable app datagram.
     Datagram,
+    // 0xaf (draft-ietf-quic-ack-frequency Section 4.1): ACK_FREQUENCY tuning frame.
     AckFrequency,
+    // 0x9f81a6 / 0x9f81a7 (draft-ietf-quic-address-discovery-00): OBSERVED_ADDRESS v4/v6.
     ObservedAddress,
+    // 0x3d7f90 / 0x3d7f91 (n0 NAT traversal): ADD_ADDRESS v4/v6 candidate advertisement.
     AddAddress,
+    // 0x3d7f92 / 0x3d7f93 (n0 NAT traversal): REACH_OUT v4/v6 hole-punch request.
     ReachOut,
+    // 0x3d7f94 (n0 NAT traversal): REMOVE_ADDRESS withdrawing a prior sequence ID.
     RemoveAddress,
+    // 0x3e (draft-ietf-quic-multipath-21 Section 4.1): per-path ACK without ECN.
     PathAck,
+    // 0x3f (draft-ietf-quic-multipath-21 Section 4.1): per-path ACK with ECN counts.
     PathAckEcn,
+    // 0x3e75 (draft-ietf-quic-multipath-21 Section 4.2): PATH_ABANDON closing a path_id.
     PathAbandon,
+    // 0x3e76 (draft-ietf-quic-multipath-21 Section 4.3): PATH_STATUS_BACKUP.
     PathStatusBackup,
+    // 0x3e77 (draft-ietf-quic-multipath-21 Section 4.3): PATH_STATUS_AVAILABLE.
     PathStatusAvailable,
+    // 0x3e78 (draft-ietf-quic-multipath-21 Section 4.4): PATH_NEW_CONNECTION_ID.
     PathNewConnectionId,
+    // 0x3e79 (draft-ietf-quic-multipath-21 Section 4.5): PATH_RETIRE_CONNECTION_ID.
     PathRetireConnectionId,
+    // 0x3e7a (draft-ietf-quic-multipath-21 Section 4.6): MAX_PATH_ID.
     MaxPathId,
+    // 0x3e7b (draft-ietf-quic-multipath-21 Section 4.7): PATHS_BLOCKED.
     PathsBlocked,
+    // 0x3e7c (draft-ietf-quic-multipath-21 Section 4.7): PATH_CIDS_BLOCKED.
     PathCidsBlocked,
+    // Unrecognized or unsupported frame type; rejected by is_frame_allowed_in_packet.
     Unknown,
 }
 
@@ -649,6 +695,8 @@ checkfree fn decode_frame(src: const u8[:], offset: u64) -> QuicFrame, u64, bool
 // ---- QUIC Transport Parameters Codec (RFC 9000 §18, RFC 9368 §3) ----------
 
 // Encodes QUIC transport parameters (RFC 9000 §18, RFC 9368 §3) into `out`.
+// `is_server` describes the role of the sender producing these parameters (true for server
+// parameters carrying original_destination_connection_id), not the peer receiving them.
 fn encode_transport_params<B>(
     tp:        const QuicTransportParams&,
     is_server: bool,

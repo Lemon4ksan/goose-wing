@@ -321,14 +321,24 @@ fn tcp_accept(listener_fd: i64, timeout_ms: u32 = 0) -> i64 {
     return net_internal::native_tcp_accept(listener_fd, timeout_ms);
 }
 
-// Address family constraint for outbound TCP connections.
+// Address family constraint for outbound TCP connections and DNS lookups in
+// net/tcp.goose (tcp_connect_ex, resolve_host_ips, tcp_connect_ip,
+// tcp_connect_resolved, tcp_connect_with_options). Mapped to native C integers
+// by net_internal::ip_family_to_native_i32 (0=Auto, 1=Ipv4Only, 2=Ipv6Only),
+// not OS AF_INET/AF_INET6 constants. Distinct from url::IpFamily (V4/V6).
+// Default value is Auto.
 enum IpFamily {
+    // Allow either IPv4 or IPv6 addresses (dual-stack; native code 0).
     Auto,
+    // Restrict resolution and dialing to IPv4 addresses only (native code 1).
     Ipv4Only,
+    // Restrict resolution and dialing to IPv6 addresses only (native code 2).
     Ipv6Only,
 }
 
-// Connects to a remote TCP endpoint (IPv4, IPv6, or DNS) with timeout in milliseconds.
+// Connects to host:port with timeout_ms using default Auto IP family and no
+// explicit local bind IP. Unlike tcp_connect_ip, this allows DNS resolution;
+// unlike tcp_connect_resolved, it does not run an SSRF/allowlist callback.
 // Returns connected socket handle (> 0), or -1 on error/timeout.
 fn tcp_connect(host: const u8[:], port: u16, timeout_ms: u32 = 5000) -> i64 {
     tcp_init();
@@ -339,8 +349,10 @@ fn tcp_connect(host: const u8[:], port: u16, timeout_ms: u32 = 5000) -> i64 {
     return net_internal::native_tcp_connect_ex(host, port, timeout_ms, 0, "");
 }
 
-// Connects to a remote TCP endpoint with timeout, IP family filter, and optional local source bind IP.
-// Returns connected socket handle (> 0), or -1 on error/timeout.
+// Connects to host:port with timeout, IpFamily filter, and optional local
+// source bind IP. Like tcp_connect, it permits OS DNS resolution; prefer
+// tcp_connect_resolved or tcp_connect_ip when SSRF or DNS-rebinding defense is
+// required. Returns connected socket handle (> 0), or -1 on error/timeout.
 fn tcp_connect_ex(
     host:            const u8[:],
     port:            u16,

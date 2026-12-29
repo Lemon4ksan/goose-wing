@@ -25,11 +25,19 @@ import .frames;
 namespace core = wing_core;
 namespace rfc = wing_rfc;
 
-// Negotiated role carried by `address_discovery` (0x9f81a176) transport parameter.
+// QuicAddressDiscoveryMode names roles for the `address_discovery` (0x9f81a176) transport
+// parameter (draft-ietf-quic-address-discovery-00).
+// Note: this enum is not currently referenced anywhere in the repo. Wire encoding and decoding
+// (transport_params_internal.goose, endpoint.goose) use raw u64 values 0..=2 where
+// 0 = provide only, 1 = receive only, 2 = both; Disabled has no wire value and 3 is rejected.
 enum QuicAddressDiscoveryMode {
+    // Local role disables address discovery; not representable in the wire transport parameter.
     Disabled,
+    // Endpoint only sends OBSERVED_ADDRESS frames (wire value 0 in endpoint.goose).
     ProvideOnly,
+    // Endpoint only receives OBSERVED_ADDRESS frames (wire value 1 in endpoint.goose).
     ReceiveOnly,
+    // Endpoint both sends and receives OBSERVED_ADDRESS frames (wire value 2 in endpoint.goose).
     Both,
 }
 
@@ -59,6 +67,8 @@ fn encode_nat_addr_port_frame<B>(
 }
 
 // Encodes QAD `OBSERVED_ADDRESS` (0x9f81a6 / 0x9f81a7) frame for IPv4 or IPv6 bytes + port.
+// Shares wire layout (type, seq, ip, port) with encode_add_address_frame and encode_reach_out_frame.
+// Fails without modifying `out` if ip_bytes.len is not 4 or 16, port is 0, or `out` lacks space.
 fn encode_observed_address_frame<B>(
     seq:      u64,
     ip_bytes: const u8[:],
@@ -76,6 +86,7 @@ fn encode_observed_address_frame<B>(
 }
 
 // Encodes n0 `ADD_ADDRESS` (0x3d7f90 / 0x3d7f91) frame for IPv4 or IPv6 bytes + port.
+// Same wire layout as encode_observed_address_frame; selects n0 ADD_ADDRESS frame type IDs.
 fn encode_add_address_frame<B>(
     seq:      u64,
     ip_bytes: const u8[:],
@@ -93,6 +104,7 @@ fn encode_add_address_frame<B>(
 }
 
 // Encodes n0 `REACH_OUT` (0x3d7f92 / 0x3d7f93) hole-punch frame for IPv4 or IPv6 bytes + port.
+// Same wire layout as encode_observed_address_frame; `round` occupies the sequence field.
 fn encode_reach_out_frame<B>(
     round:    u64,
     ip_bytes: const u8[:],

@@ -599,9 +599,17 @@ fn find_preferred_server_alpn(list_bytes: const u8[:], server_alpn_csv: const u8
     return "";
 }
 
+// Server-side ALPN mismatch policy (RFC 7301 Section 3.2).
+// Used by `select_server_alpn_with_policy` for offered ALPN lists and by
+// `eval_ch_quic_and_alpn` when the client omits the ALPN extension.
 enum ServerAlpnPolicy {
+    // Allow missing ALPN and zero protocol overlap (returns empty `out_alpn` with `CloseNotify`).
     Optional,
+    // Permit ClientHello to omit ALPN, but fail with `NoApplicationProtocol` if ALPN is
+    // offered and has zero overlap with `server_alpn_csv` (including when `server_alpn_csv` is empty).
     RequireMatchIfOffered,
+    // Require the client to offer ALPN and match an entry in `server_alpn_csv`; fail with
+    // `NoApplicationProtocol` if omitted or if overlap is empty.
     RequireMatch,
 }
 

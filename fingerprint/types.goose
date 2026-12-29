@@ -58,36 +58,58 @@ struct AkamaiFingerprint {
     pseudo_headers:  u8[..8]                  = [], // Initial chars: e.g. ['m', 'a', 's', 'p']
 }
 
-// Classification of fingerprint anomalies detected against an expected HTTP/2 profile.
+// Classification of HTTP/2 Akamai fingerprint mismatches returned by detect_akamai_anomaly.
+// Default/success value is None. Checks run in declaration order and return the first mismatch found.
 enum AkamaiAnomaly {
+    // Observed pseudo-headers, stream 0 WINDOW_UPDATE, and SETTINGS match the expected profile.
     None,
+    // Observed pseudo_headers does not contain all four letters 'm', 'a', 's', and 'p'.
     MissingPseudoHeaders,
+    // All four pseudo-headers are present, but their order differs from a non-empty expected order.
     PseudoHeaderOrderMismatch,
+    // Connection-level (stream 0) WINDOW_UPDATE increment differs from expected.window_update.
     WindowUpdateAnomaly,
+    // SETTINGS parameter count, IDs, values, or frame order differ from expected.settings.
     SettingsMismatch,
 }
 
 // ---- p0f v3 TCP SYN Types --------------------------------------------------
 
-// Window size calculation type in p0f v3 SYN fingerprint.
+// Window size expression kind parsed from field 4 of a p0f v3 TCP SYN signature.
+// In P0fSignature the default is Mss (with window_size = 20). On parse error,
+// parse_p0f_window_size returns (Normal, 0, false).
 enum P0fWindowType {
-    Normal, // Exact window size (e.g. 65535, 8192)
-    Mss,    // Window is a multiple of MSS (e.g. mss*20, mss*10)
-    Mtu,    // Window is a multiple of MTU (e.g. mtu*4)
-    Mod,    // Window is modulo (mod*N or %N)
-    Any,    // Wildcard window size (*,-1)
+    // Exact numeric window size in bytes (e.g. "65535", "8192").
+    Normal,
+    // Multiple of MSS (e.g. "mss*20"). Matches either the same Mss rule or Normal == mss * N.
+    Mss,
+    // Multiple of MTU (e.g. "mtu*4"). Uses mss + 40 (IPv4) or mss + 60 (IPv6) when matching Normal.
+    Mtu,
+    // Modulo constraint ("mod*N" or "%N", N >= 1). Matches when actual.window_size % N == 0.
+    Mod,
+    // Wildcard window ("*"). Matches any observed window size.
+    Any,
 }
 
-// Canonical TCP Option identifiers in p0f layout.
+// Canonical TCP option identifiers stored in p0f v3 layout order (P0fSignature.options).
+// Variant order is package-local and does not equal raw TCP option kind numbers (e.g. TS is 8 on wire).
 enum P0fTcpOption {
-    Eol,     // End of option list (0)
-    Nop,     // No operation / padding (1)
-    Mss,     // Maximum segment size (2)
-    Ws,      // Window scale (3)
-    Sok,     // SACK permitted (4)
-    Sack,    // SACK block (5)
-    Ts,      // Timestamps (8)
-    Unknown, // Generic / other option
+    // End of option list (TCP kind 0; "eol" or "eol+N"). The trailing pad byte count N is not retained.
+    Eol,
+    // No operation / padding (TCP kind 1; "nop").
+    Nop,
+    // Maximum segment size (TCP kind 2; "mss").
+    Mss,
+    // Window scale (TCP kind 3; "ws").
+    Ws,
+    // SACK permitted (TCP kind 4; "sok").
+    Sok,
+    // Selective acknowledgment block (TCP kind 5; "sack").
+    Sack,
+    // Timestamps (TCP kind 8; "ts").
+    Ts,
+    // Recognizes "dat" or "?N" (0..255) on parse; also returned with ok=false for invalid tokens.
+    Unknown,
 }
 
 // Canonical TCP Quirks recognized in p0f v3.
@@ -140,31 +162,55 @@ struct P0fSocketOpts {
 // Presets configure HTTP headers, Akamai HTTP/2, p0f, JA4 calculation/export, and TLS
 // shaping flags (`grease_enabled`, `compress_certificate`, PQ groups). The PureGoose TLS
 // ClientHello emits a fixed TLS 1.3 cipher suite list rather than the preset cipher order.
+// Default on ClientProfile is Wing.
 enum Profile {
-    Wing,    // Authentic Wing Zero-Heap Systems Engine identity (Default)
-    Chrome,  // Google Chrome 131 browser profile
-    Firefox, // Mozilla Firefox 133 browser profile
-    Safari,  // Apple Safari 18 browser profile
-    Custom,  // User-controlled custom profile
-    None,    // Minimal raw client without default headers
+    // Authentic Wing zero-heap engine identity. Default profile.
+    Wing,
+    // Google Chrome 131 browser preset.
+    Chrome,
+    // Mozilla Firefox 133 browser preset.
+    Firefox,
+    // Apple Safari 18 browser preset.
+    Safari,
+    // Caller-supplied custom profile without built-in browser defaults.
+    Custom,
+    // Minimal raw client profile with no default persona headers.
+    None,
 }
 
 // Named TLS 1.3 and TLS 1.2 AEAD cipher suites (RFC 8446 Appendix B.4, RFC 5289, RFC 7905).
+// Distinct from net/driver/smartnic.goose SmartNicCipherSuite.
+// Variant order is package-local; use u16_to_cipher_suite / cipher_suite_to_u16 for wire IDs.
 enum CipherSuite {
+    // Any RFC 8701 GREASE code point on decode; cipher_suite_to_u16 always emits 0x0A0A.
     Grease,
+    // TLS_AES_128_GCM_SHA256 (0x1301, TLS 1.3).
     TlsAes128GcmSha256,
+    // TLS_AES_256_GCM_SHA384 (0x1302, TLS 1.3).
     TlsAes256GcmSha384,
+    // TLS_CHACHA20_POLY1305_SHA256 (0x1303, TLS 1.3).
     TlsChacha20Poly1305Sha256,
+    // TLS_AES_128_CCM_SHA256 (0x1304, TLS 1.3).
     TlsAes128CcmSha256,
+    // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (0xC02B, TLS 1.2).
     TlsEcdheEcdsaWithAes128GcmSha256,
+    // TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 (0xC02C, TLS 1.2).
     TlsEcdheEcdsaWithAes256GcmSha384,
+    // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 (0xC02F, TLS 1.2).
     TlsEcdheRsaWithAes128GcmSha256,
+    // TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 (0xC030, TLS 1.2).
     TlsEcdheRsaWithAes256GcmSha384,
+    // TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 (0xCCA8, TLS 1.2).
     TlsEcdheRsaWithChacha20Poly1305Sha256,
+    // TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 (0xCCA9, TLS 1.2).
     TlsEcdheEcdsaWithChacha20Poly1305Sha256,
+    // TLS_DHE_RSA_WITH_AES_128_GCM_SHA256 (0x009E, TLS 1.2).
     TlsDheRsaWithAes128GcmSha256,
+    // TLS_DHE_RSA_WITH_AES_256_GCM_SHA384 (0x009F, TLS 1.2).
     TlsDheRsaWithAes256GcmSha384,
+    // TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256 (0xCCAA, TLS 1.2).
     TlsDheRsaWithChacha20Poly1305Sha256,
+    // Unrecognized cipher suite ID; cipher_suite_to_u16 maps Unknown to 0.
     Unknown,
 }
 

@@ -37,8 +37,16 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
+// Indicates whether the caller already holds `TLS_LOCK_CIPHER_SLOTS` when invoking
+// internal cipher-slot record helpers.
+// Passing `Unlocked` while holding the lock deadlocks; passing `Locked` without holding
+// it causes unsynchronized access to global slot pools.
 enum SlotLockMode {
+    // Caller does not hold `TLS_LOCK_CIPHER_SLOTS`. Handshake-control processing acquires and
+    // releases it; `unseal_single_record_direct` reads keys and updates `slot.rx_seq` without
+    // acquiring `TLS_LOCK_CIPHER_SLOTS`.
     Unlocked,
+    // Caller already holds `TLS_LOCK_CIPHER_SLOTS`; the callee must not re-acquire it.
     Locked,
 }
 

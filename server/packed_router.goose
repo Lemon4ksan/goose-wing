@@ -38,11 +38,18 @@ struct PackedRouteMeta {
 }
 
 // Variable-size self-relative radix route node stored sequentially inside `PackedRoute..[>..]`.
+// PackedRoute is the variable-size, self-relative radix route node stored inside a
+// compiled `PackedRoute..[>..]` arena. Nodes are emitted bottom-up so the root sits at
+// the end of the arena and child links are backward varint offsets.
+// Unlike `server_internal::NodeType` (builder arena), `PackedRoute` splits static
+// leaves from branches and stores sibling lists explicitly via `Sib`.
 enum PackedRoute {
+    // Terminal static node with a handler and no static, param, or catch-all children.
     Leaf {
         prefix: u8[varint],
         meta:   PackedRouteMeta,
     },
+    // Static prefix node with children and/or an optional handler (`has_handler`).
     Branch {
         prefix:          u8[varint],
         has_handler:     bool,
@@ -51,6 +58,8 @@ enum PackedRoute {
         param_child:     PackedRoute..&<varint>?,
         catch_all_child: PackedRoute..&<varint>?,
     },
+    // Single-segment dynamic parameter node (`:name`). When `has_suffix` is true,
+    // matching splits before a static suffix chain in `first_child`.
     Param {
         prefix:          u8[varint],
         param_name:      u8[varint],
@@ -61,11 +70,14 @@ enum PackedRoute {
         param_child:     PackedRoute..&<varint>?,
         catch_all_child: PackedRoute..&<varint>?,
     },
+    // Wildcard catch-all node (`*name`) matching the remaining non-empty path suffix.
     CatchAll {
         prefix:     u8[varint],
         param_name: u8[varint],
         meta:       PackedRouteMeta,
     },
+    // Intrusive linked-list entry mapping one `first_byte` to a static `child` node.
+    // Never matched directly as a route node.
     Sib {
         first_byte: u8,
         child:      PackedRoute..&<varint>,

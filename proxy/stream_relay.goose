@@ -341,10 +341,18 @@ fn parse_upstream_response_head(
 
 // ---- Non-Blocking Bidirectional Stream Relay State -------------------------
 
+// StreamBodyMode selects how each direction (`req_mode`, `resp_mode`) of a
+// `StreamRelayState` frames and detects end-of-stream. Defaults are `FixedLength` for
+// requests and `UntilEof` for responses.
 enum StreamBodyMode {
+    // Copy exact byte count tracked in `req_remaining` / `resp_remaining`.
     FixedLength,
+    // Preserve raw HTTP/1.1 chunked wire framing while `ChunkFsmDecoder` validates chunk
+    // boundaries and marks done after the terminating `0\r\n...\r\n`.
     Chunked,
+    // Relay bytes until the peer signals clean EOF / close.
     UntilEof,
+    // Bidirectional raw passthrough (e.g., 101 Switching Protocols / WebSocket / CONNECT).
     RawTunnel,
 }
 
@@ -518,10 +526,19 @@ struct StreamRelayConfig {
     idle_timeout_ms:   u32           = 5000,
 }
 
+// RelayStepStatus reports the outcome of one non-blocking pump iteration in the
+// bidirectional transport relay.
 enum RelayStepStatus {
+    // Bytes were read or written, or an endpoint signaled EOF in either direction; pump again.
     Progress,
+    // No progress this step and relay not finished (socket would block, or rate-limit budget
+    // exhausted without attempting a write). One direction may already be complete; wait for
+    // readiness or retry after a timer when rate-limited.
     WouldBlock,
+    // Both directions finished cleanly (buffers empty and both `req_done` and `resp_done`),
+    // or both modes are `RawTunnel`, both buffers are empty, and either endpoint sent EOF.
     Completed,
+    // Transport, framing, or buffer error occurred; tear down both endpoints.
     Error,
 }
 

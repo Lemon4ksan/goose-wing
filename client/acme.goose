@@ -71,18 +71,37 @@ struct AcmeSession {
     nonce: u8[..128]           = [],
 }
 
+// AcmeAuthMode selects the JWS protected header authentication form for ACME POST
+// requests (RFC 8555 Section 6.2). Only Jwk or Kid is accepted; there is no Unknown
+// fallback.
 enum AcmeAuthMode {
+    // Embeds the account public key as a JWK; used only for account registration/lookup
+    // (`acme_ensure_account`).
     Jwk,
+    // References an existing account URL via `kid`. `acme_post_jws` rejects Kid mode
+    // and returns false if `acme.kid` is empty.
     Kid,
 }
 
+// AcmeAcceptKind selects the HTTP `Accept` media type sent on signed ACME POST
+// requests in `send_acme_signed_post`.
 enum AcmeAcceptKind {
+    // Requests `application/json` (RFC 8555 Section 7.1) for directory, account,
+    // order, authorization, and finalize operations.
     Json,
+    // Requests `application/pem-certificate-chain` (RFC 8555 Section 9.1) when
+    // downloading the issued certificate in `download_acme_cert_pem`.
     PemChain,
 }
 
+// AcmePollTarget selects the terminal order status that stops `poll_acme_order_until`
+// during HTTP-01 issuance.
 enum AcmePollTarget {
+    // Stops when the order reaches either `Ready` or `Valid`; used after submitting
+    // HTTP-01 challenges so finalization runs if the order is `Ready`.
     ReadyOrValid,
+    // Stops only when the order reaches `Valid`; used after CSR finalization before
+    // downloading the certificate chain.
     ValidOnly,
 }
 

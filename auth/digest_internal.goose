@@ -33,9 +33,15 @@ inline fn try_mark_digest_param(seen_mask: u32&, bit: u32) -> bool {
     return true;
 }
 
+// DigestParamStatus is the 3-way result from parsing a single HTTP Digest header parameter.
+// Returning Unhandled lets callers fall through to optional/extension parameter parsers instead of
+// confusing an unknown extension parameter with a malformed core parameter.
 enum DigestParamStatus {
+    // Parameter name is not handled by this parser; try the next parser or treat as an extension.
     Unhandled,
+    // Parameter name matched and its value was validated and stored.
     Applied,
+    // Parameter name matched, but its value was invalid, duplicated, or exceeded buffer capacity.
     Invalid,
 }
 

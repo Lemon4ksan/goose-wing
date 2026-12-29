@@ -79,30 +79,60 @@ const H2_UP_TE_TRAILERS_SIZE:       i64 = 42;
 
 // ---- Public Types ----------------------------------------------------------
 
+// H2UpstreamTransport selects the expected HTTP/2 upstream wire transport checked by
+// `h2_upstream_validate_alpn` (RFC 9113 Section 3). Default is `H2Tls`.
 enum H2UpstreamTransport {
+    // HTTP/2 over TLS; requires negotiated ALPN `"h2"`.
     H2Tls,
+    // Cleartext HTTP/2 (h2c); does not require TLS ALPN `"h2"`.
     H2c,
 }
 
+// H2UpstreamStreamEnd controls whether opening an upstream HTTP/2 stream sets the
+// `END_STREAM` flag on its initial `HEADERS` frame. Default is `OpenBody`.
 enum H2UpstreamStreamEnd {
+    // Leave the request stream open for subsequent `DATA` frames or trailers.
     OpenBody,
+    // Set `END_STREAM` on the initial `HEADERS` frame (bodyless request).
     EndStream,
 }
 
+// H2UpstreamHeaderFilter selects whether request headers pass through full reverse-proxy
+// filtering or direct header checks when opening an HTTP/2 upstream stream.
+// Default is `ApplyProxyFilters`.
 enum H2UpstreamHeaderFilter {
+    // Run `filter_and_forward_headers` and `apply_max_forwards_policy` before encoding.
     ApplyProxyFilters,
+    // Skip `filter_and_forward_headers` and `apply_max_forwards_policy` (validating framing
+    // consistency instead). Still strips `host` (when `authority` is set), connection-specific,
+    // hop-by-hop, cache-group (when disabled), and forwarded metadata headers during encoding.
+    // Valid `te: trailers` is preserved and normalized; other `te` values fail encoding.
     DirectHeaders,
 }
 
+// H2UpstreamEventKind identifies the event stored in `H2UpstreamEvent` returned by
+// `h2_upstream_poll_event`. Default sentinel is `None`.
 enum H2UpstreamEventKind {
+    // No event pending or sentinel default (also ignored when encountered in drain helpers).
     None,
+    // Interim (1xx, e.g. 103) or final response `HEADERS` block received; `status_code` and
+    // `headers` are populated. Check `status_code >= 200` for the final response.
     ResponseHead,
+    // Response `DATA` payload chunk received; `data` points to the session's scratch buffer.
     ResponseData,
+    // Response trailing `HEADERS` block received; `headers` holds trailer fields.
     ResponseTrailers,
+    // Response stream ended cleanly (`END_STREAM` received).
     ResponseEnd,
+    // `RST_STREAM` for `stream_id` (either received from the peer or sent locally on a
+    // stream-level protocol error such as a zero `WINDOW_UPDATE` increment); `error_code` holds
+    // the H2 error code.
     StreamReset,
+    // Peer sent `GOAWAY`; `last_stream_id` and `error_code` report the peer shutdown state.
     GoAway,
+    // Peer acknowledged a `PING` frame; `opaque_data` holds the echoed 8-byte payload.
     PingAck,
+    // Connection-level protocol failure; caller should treat the session as failed and close.
     ProtocolError,
 }
 

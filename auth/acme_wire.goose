@@ -43,13 +43,21 @@ struct AcmeDirectory {
     key_change:  u8[..256] = [],
 }
 
-// RFC 8555 Section 7.1.6: Status Changes - Order and Challenge lifecycle states.
+// AcmeOrderStatus represents the lifecycle state of an ACME order or individual challenge
+// (RFC 8555 Section 7.1.6). Compare with AcmeAuthzStatus, which tracks the parent authorization
+// object and has additional states (Deactivated, Expired, Revoked).
 enum AcmeOrderStatus {
+    // Waiting on authorizations (for orders) or waiting for the client to trigger validation (for challenges).
     Pending,
+    // All authorizations on the order are valid; ready to POST the CSR to finalize_url.
     Ready,
+    // CA is actively issuing the certificate or verifying the challenge. Poll again after Retry-After.
     Processing,
+    // Order certificate is issued (fetch certificate_url), or the challenge succeeded.
     Valid,
+    // Order or challenge permanently failed. Inspect the CA error problem detail and create a new order.
     Invalid,
+    // Status string was missing or unrecognized. parse_acme_{order,challenge}_status returns Unknown.
     Unknown,
 }
 
@@ -62,14 +70,23 @@ struct AcmeOrder {
     certificate_url: u8[..256]       = [],
 }
 
-// RFC 8555 Section 7.1.6: Status Changes - Authorization lifecycle states.
+// AcmeAuthzStatus represents the lifecycle state of an ACME authorization object (RFC 8555
+// Section 7.1.6). Unlike AcmeOrderStatus (used for orders and individual challenges), an
+// authorization has no Ready state and can also end as Deactivated, Expired, or Revoked.
 enum AcmeAuthzStatus {
+    // Waiting for one of the authorization's challenges (HTTP-01, DNS-01, or TLS-ALPN-01) to succeed.
     Pending,
+    // Domain control is proven for this authorization.
     Valid,
+    // Challenge validation failed permanently.
     Invalid,
+    // Client explicitly deactivated the authorization (for example, to drop an unused identifier).
     Deactivated,
+    // Authorization passed its expiry timestamp before becoming valid (or after validity lapsed).
     Expired,
+    // CA revoked the authorization.
     Revoked,
+    // Status string was missing or unrecognized. parse_acme_authz_status returns Unknown.
     Unknown,
 }
 
@@ -102,8 +119,13 @@ struct AcmeTlsAlpn01Challenge {
     authz_status:   AcmeAuthzStatus = AcmeAuthzStatus.Unknown,
 }
 
+// AcmeNonceMode controls whether an ACME JWS protected header includes the Replay-Nonce ("nonce")
+// member (RFC 8555 Section 6.5.2).
 enum AcmeNonceMode {
+    // Include "nonce" in the protected header. Required for all outer HTTP requests to the ACME CA.
     Required,
+    // Omit "nonce". Used only for the nested inner JWS inside keyChange account rollover
+    // (RFC 8555 Section 7.3.5), where the outer JWS already carries the replay nonce.
     Omit,
 }
 

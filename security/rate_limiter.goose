@@ -37,9 +37,21 @@ struct GcraQuota {
     burst:                u64 = 0,
 }
 
+// Outcome of evaluating a GCRA rate-limit check or reservation.
+// `is_allowed` returns true for both `Allowed` and `Reserved`, and false only for `Rejected`.
+// Only `gcra_reserve_n` can return `Reserved`; `gcra_check_n` and `check_rate_limit` return only
+// `Allowed` or `Rejected`.
 enum RateLimitDecision {
+    // Request may proceed immediately; `cell.tat_ns` was updated to `new_tat_ns`.
+    // `reset_after_ns` is nanoseconds until the bucket returns to idle (`tat_new - now_ns`).
     Allowed { remaining_burst: u64, new_tat_ns: u64, reset_after_ns: u64 },
+    // Returned only by `gcra_reserve_n`: capacity was reserved ahead of time (`cell.tat_ns` and
+    // `penalty_until_ns` updated to `new_tat_ns`). Caller must sleep `wait_ns` before proceeding.
     Reserved { wait_ns: u64, new_tat_ns: u64 },
+    // Request was denied without advancing `tat_ns` (clock-drift clamping may still lower it).
+    // For admission checks (`gcra_check_n`), `insufficient_capacity` is true when `cost_n` exceeds
+    // bucket capacity even when idle; for reservations (`gcra_reserve_n`), it tests whether
+    // `delta` exceeds `limit_window + max_wait_ns`.
     Rejected { retry_after_ns: u64, current_tat_ns: u64, insufficient_capacity: bool = false },
 }
 
@@ -68,8 +80,9 @@ fn is_allowed(decision: const RateLimitDecision&) -> bool {
     };
 }
 
-// Evaluates rate limit admission for a request consuming cost_n tokens at now_ns.
-// Returns Allowed with remaining capacity, or Rejected with retry_after_ns without mutating TAT.
+// Evaluates rate limit admission for a request consuming `cost_n` tokens at `now_ns`.
+// Rejects `cost_n == 0` and requests exceeding burst+1 without advancing `cell.tat_ns`.
+// Unlike `gcra_reserve_n`, this never returns `RateLimitDecision.Reserved`.
 fn gcra_check_n(quota: const GcraQuota&, cell: GcraCell&, cost_n: u64, now_ns: u64) -> RateLimitDecision {
     guard cost_n > 0 else {
         return RateLimitDecision.Rejected {
@@ -119,8 +132,9 @@ fn gcra_check_n(quota: const GcraQuota&, cell: GcraCell&, cost_n: u64, now_ns: u
     };
 }
 
-// Reserves cell capacity in advance up to max_wait_ns for multi-cost requests.
-// Returns Reserved if the caller can wait, Allowed if immediate, or Rejected if wait exceeds max_wait_ns.
+// Reserves cell capacity in advance up to `max_wait_ns` for multi-cost requests.
+// Returns `Allowed` if immediate, `Reserved` (mutating `tat_ns` and `penalty_until_ns`) if wait
+// fits within `max_wait_ns`, or `Rejected` if wait exceeds `max_wait_ns` or `cost_n == 0`.
 fn gcra_reserve_n(
     quota:       const GcraQuota&,
     cell:        GcraCell&,
@@ -222,9 +236,9 @@ fn format_gcra_key(key_str: const u8[:], hash_seed: u64 = 0) -> u8[..64] {
     return out;
 }
 
-// Checks and updates rate limit for a specific client key (IP, API-Key, Tenant).
-// Invariant(pgcra-single-cost-admit): Checks single-request cost_n against limit_window before
-// scaling TAT by sample_rate and enforces tat_curr on unsampled requests.
+// Exact per-key rate-limit check across the 256-shard table (IP, API-Key, or Tenant).
+// Keys longer than 64 bytes are truncated to 48 bytes plus a 16-hex-char keyed hash.
+// Unlike the `ProbabilisticGcra` overload, this never samples and never returns `Reserved`.
 fn check_rate_limit(
     limiter: ShardedGcraLimiter&,
     key_str: const u8[:],
@@ -279,7 +293,10 @@ fn new_probabilistic_gcra(quota: GcraQuota, sample_rate: u64 = 20) -> Probabilis
     };
 }
 
-// Stratified 1-in-rate sampled check: applies cost * sample_rate once per random slot in each rate-window.
+// Stratified 1-in-rate sampled check: applies `cost_n * sample_rate` once per random slot in each
+// window while still rejecting unsampled bursts against `tat_curr`.
+// Invariant(pgcra-single-cost-admit): Checks single-request cost_n against limit_window before
+// scaling TAT by sample_rate and enforces tat_curr on unsampled requests.
 fn check_rate_limit(pgcra: ProbabilisticGcra&, cost_n: u64, now_ns: u64) -> RateLimitDecision {
     guard cost_n > 0 else {
         return RateLimitDecision.Rejected {

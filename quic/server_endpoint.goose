@@ -62,12 +62,21 @@ const QUIC_SRV_MAX_GLOBAL_EVENTS:     i64 = 4096;
 
 // ---- Public Event & Handle Types -------------------------------------------
 
+// QuicServerEventKind classifies events returned by quic_server_poll_event for the
+// server-only endpoint (server_endpoint.goose). Unlike QuicEndpointEventKind (endpoint.goose),
+// it omits QAD, NAT traversal, migration, datagram, and multipath events. Default is None.
 enum QuicServerEventKind {
+    // Empty/no-event sentinel value (default in QuicServerEvent).
     None,
+    // Server TLS needs certificate/key credentials for `sni` before completing handshake.
     NeedSniCredentials,
+    // Connection handshake reached Established state.
     HandshakeComplete,
+    // At least one unread byte or FIN is available on `stream_id`.
     StreamReadable,
+    // Peer sent either RESET_STREAM or STOP_SENDING on `stream_id`; polling advances ResetRead.
     StreamReset,
+    // Connection entered closing/draining/closed with `error_code`.
     ConnectionClosed,
 }
 
@@ -990,9 +999,14 @@ fn handle_retire_conn_id_frame(
     return true;
 }
 
+// SrvPlainFrameAction tells handle_decrypted_plain_frames how to proceed after
+// dispatch_srv_plain_frame processes one decrypted 1-RTT/Handshake frame.
 enum SrvPlainFrameAction {
+    // Keep decoding subsequent frames in the current packet payload.
     Continue,
+    // Stop decoding this packet (CONNECTION_CLOSE seen), but still run post-packet loss/reclaim.
     StopPacket,
+    // Return immediately from handle_decrypted_plain_frames (fatal error or connection closed).
     AbortFunc,
 }
 

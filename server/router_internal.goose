@@ -74,10 +74,18 @@ inline fn srv_masks_to_pso_mask(ingress_mask: u64, egress_mask: u64) -> u64 {
     return pso;
 }
 
+// NodeType classifies a builder `RadixNode` inside `server/router_internal.goose`.
+// Compiled runtime trees in `server/packed_router.goose` use `PackedRoute` instead,
+// splitting static nodes into `Leaf` and `Branch`. Default on `RadixNode` is `Static`.
 enum NodeType {
+    // Tree root node.
     Root,
+    // Literal static path segment node.
     Static,
+    // Single-segment parameter node (`:name`). When `suffix` is true, matching splits
+    // before a static suffix following the parameter (matchit #83 fix).
     Param { suffix: bool },
+    // Wildcard catch-all node (`*name`) consuming the remainder of the path.
     CatchAll,
 }
 
@@ -381,9 +389,14 @@ fn insert_or_update_param_child(
     return true;
 }
 
+// RouteInsertStep reports the step outcome of inserting a dynamic route segment into
+// the builder `RadixTree` via `insert_route_dynamic_step`.
 enum RouteInsertStep {
+    // Route endpoint inserted successfully; stop walking segments.
     DoneOk,
+    // Conflict, invalid suffix after catch-all, or arena capacity error; abort insert.
     DoneErr,
+    // Parameter node inserted/updated with trailing static suffix; keep walking segments.
     Advance,
 }
 
@@ -666,9 +679,14 @@ inline fn make_found_route(n: const RadixNode&) -> server::RouteMatchResult {
     };
 }
 
+// BacktrackStatus reports the result of popping the explicit backtrack stack inside
+// `match_path_resolved` (`server/router.goose`).
 enum BacktrackStatus {
+    // Backtrack stack is empty; no alternative dynamic branch remains (return NotFound).
     Exhausted,
+    // Switched to an untried `Param` child; caller sets `skip_pfx = true` and continues.
     ParamBranch,
+    // Matched a `CatchAll` child; `res` holds the `RouteMatchResult.Found` payload.
     CatchAllMatched,
 }
 
@@ -801,9 +819,14 @@ inline fn try_advance_static_or_param_node(
     return false;
 }
 
+// RouteStep reports the result of evaluating one radix node in `step_route_node`
+// during iterative route matching.
 enum RouteStep {
+    // Terminal match found; `out_res` is populated.
     Matched,
+    // Moved to a child node; continue the match loop.
     Advanced,
+    // Current node failed to match; call `pop_route_backtrack`.
     Backtrack,
 }
 

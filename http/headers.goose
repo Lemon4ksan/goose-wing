@@ -365,18 +365,35 @@ const PERSIST_SANS_SECURITY_STATE: u32 = 8;
 
 // ---- header error enumeration ----------------------------------------------
 
+// Package-local error enum returned by HTTP/1.x header-block and start-line parsers.
+// `None` indicates success. Note that `Incomplete` is NOT emitted by `parse_headers*` in this
+// file; it is returned by `wire/h1.goose` framing scanners when more wire bytes are needed.
 enum HeaderParseError {
+    // Parsing succeeded with no error.
     None,
+    // Input slice was empty (`raw_input.len == 0`).
     EmptyInput,
+    // Header field name contained illegal bytes, CTL, whitespace, or was empty.
+    // (HTTP/1.x accepts uppercase letters such as `Content-Type`; lowercase-only checks live in
+    // the separate HTTP/2 and HTTP/3 validator in `http/headers/lexical.goose`.)
     InvalidHeaderName,
+    // Header field value contained forbidden control characters or invalid bytes.
     InvalidHeaderValue,
+    // Input contained a NUL (`0x00`) byte; reject to prevent C-string truncation smuggling.
     EmbeddedNull,
+    // A line contained only SP/HTAB before CRLF instead of being an empty header terminator.
     WhitespaceOnlyLine,
+    // Obsolete line folding (SP/HTAB continuation line) appeared with `allow_obs_fold == false`.
     ObsFoldForbidden,
+    // First header line started with SP/HTAB (RFC 9112 Section 5.2 forbids leading whitespace).
     LeadingWhitespaceOnFirstHeader,
+    // Input or header count exceeded inline `HeaderMap` / `OverflowArena` capacity (e.g. > 65535 B).
     CapacityExceeded,
+    // Wire buffer ended before headers completed (emitted by `wire/h1.goose`, not `parse_headers`).
     Incomplete,
+    // Request line or HTTP response status line failed syntax or version checks.
     MalformedStatusLine,
+    // `Content-Length` was non-numeric, negative, malformed, or conflicted with TE / another CL.
     InvalidContentLength,
 }
 
@@ -404,70 +421,139 @@ checkfree fn sanitize_untrusted_for_error<B>(input: const u8[:], out: B&) {
 
 // ---- well-known headers (64 static slots for O(1) envoy/qt dispatch) --------
 
+// Canonical 64-slot index enum backing `HeaderMap.inline_slots[64]` for O(1) header lookup.
+// Slots `0..62` correspond positionally to `WELL_KNOWN_HEADER_NAMES` (lowercase names); slot `63`
+// is `Unknown`. Use `well_known_to_slot` / `slot_to_well_known` to convert between enum and slot.
+// Differs from `KnownHeaderId` (`http/headers/perfect_hash.goose`), which covers only 15 hot-path
+// headers for a u32 presence mask.
 enum WellKnownHeader {
+    // HTTP `host` header (RFC 9110 Section 7.2).
     Host,                           // 0
+    // HTTP `content-type` header (RFC 9110 Section 8.3).
     ContentType,                    // 1
+    // HTTP `content-length` header (RFC 9110 Section 8.6).
     ContentLength,                  // 2
+    // HTTP `content-disposition` header (RFC 6266).
     ContentDisposition,             // 3
+    // HTTP `content-encoding` header (RFC 9110 Section 8.4).
     ContentEncoding,                // 4
+    // HTTP `content-language` header (RFC 9110 Section 8.5).
     ContentLanguage,                // 5
+    // HTTP `content-location` header (RFC 9110 Section 8.7).
     ContentLocation,                // 6
+    // HTTP `content-range` header (RFC 9110 Section 14.4).
     ContentRange,                   // 7
+    // HTTP `accept` header (RFC 9110 Section 12.5.1).
     Accept,                         // 8
+    // HTTP `accept-charset` header (RFC 9110 Section 12.5.2).
     AcceptCharset,                  // 9
+    // HTTP `accept-encoding` header (RFC 9110 Section 12.5.3).
     AcceptEncoding,                 // 10
+    // HTTP `accept-language` header (RFC 9110 Section 12.5.4).
     AcceptLanguage,                 // 11
+    // HTTP `accept-ranges` header (RFC 9110 Section 14.3).
     AcceptRanges,                   // 12
+    // HTTP `authorization` header (RFC 9110 Section 11.6.2).
     Authorization,                  // 13
+    // HTTP `proxy-authorization` header (RFC 9110 Section 11.7.2).
     ProxyAuthorization,             // 14
+    // HTTP `www-authenticate` header (RFC 9110 Section 11.6.1).
     WwwAuthenticate,                // 15
+    // HTTP `proxy-authenticate` header (RFC 9110 Section 11.7.1).
     ProxyAuthenticate,              // 16
+    // HTTP `cookie` request header (RFC 6265bis).
     Cookie,                         // 17
+    // HTTP `set-cookie` response header (RFC 6265bis).
     SetCookie,                      // 18
+    // Legacy `set-cookie2` response header (obsoleted RFC 2965).
     SetCookie2,                     // 19
+    // Fetch/W3C `clear-site-data` response header.
     ClearSiteData,                  // 20
+    // HTTP `cache-control` header (RFC 9111 Section 5.2).
     CacheControl,                   // 21
+    // HTTP `age` response header (RFC 9111 Section 5.1).
     Age,                            // 22
+    // HTTP `expires` response header (RFC 9111 Section 5.3).
     Expires,                        // 23
+    // HTTP `date` header (RFC 9110 Section 6.6.1).
     Date,                           // 24
+    // HTTP `etag` response header (RFC 9110 Section 8.8.3).
     ETag,                           // 25
+    // HTTP `if-match` precondition header (RFC 9110 Section 13.1.1).
     IfMatch,                        // 26
+    // HTTP `if-none-match` precondition header (RFC 9110 Section 13.1.2).
     IfNoneMatch,                    // 27
+    // HTTP `if-modified-since` precondition header (RFC 9110 Section 13.1.3).
     IfModifiedSince,                // 28
+    // HTTP `if-unmodified-since` precondition header (RFC 9110 Section 13.1.4).
     IfUnmodifiedSince,              // 29
+    // HTTP `if-range` conditional range header (RFC 9110 Section 13.1.5).
     IfRange,                        // 30
+    // HTTP `last-modified` response header (RFC 9110 Section 8.8.2).
     LastModified,                   // 31
+    // HTTP `location` response header (RFC 9110 Section 10.2.2).
     Location,                       // 32
+    // HTTP `range` request header (RFC 9110 Section 14.2).
     Range,                          // 33
+    // HTTP `vary` response header (RFC 9110 Section 12.5.5).
     Vary,                           // 34
+    // HTTP `via` header (RFC 9110 Section 7.6.3).
     Via,                            // 35
+    // HTTP `connection` hop-by-hop header (RFC 9110 Section 7.6.1).
     Connection,                     // 36
+    // HTTP `keep-alive` hop-by-hop header (RFC 9112 Section 9.3).
     KeepAlive,                      // 37
+    // HTTP `transfer-encoding` header (RFC 9112 Section 6.1).
     TransferEncoding,               // 38
+    // HTTP `te` request header (RFC 9110 Section 10.1.4).
     TE,                             // 39
+    // HTTP `trailer` header (RFC 9110 Section 6.6.2).
     Trailer,                        // 40
+    // HTTP `upgrade` header (RFC 9110 Section 7.8).
     Upgrade,                        // 41
+    // HTTP `user-agent` request header (RFC 9110 Section 10.1.5).
     UserAgent,                      // 42
+    // HTTP `server` response header (RFC 9110 Section 10.2.4).
     Server,                         // 43
+    // HTTP `referer` request header (RFC 9110 Section 10.1.3).
     Referer,                        // 44
+    // CORS/Fetch `origin` request header (RFC 6454).
     OriginHeader,                   // 45
+    // HSTS `strict-transport-security` response header (RFC 6797).
     StrictTransportSecurity,        // 46
+    // CSP `content-security-policy` response header.
     ContentSecurityPolicy,          // 47
+    // Fetch `x-content-type-options` response header (`nosniff`).
     XContentTypeOptions,            // 48
+    // Legacy clickjacking `x-frame-options` response header (RFC 7034).
     XFrameOptions,                  // 49
+    // Legacy WebKit `x-webkit-csp` response header.
     XWebkitCsp,                     // 50
+    // CORS `access-control-allow-origin` response header.
     AccessControlAllowOrigin,       // 51
+    // CORS `access-control-allow-credentials` response header.
     AccessControlAllowCredentials,  // 52
+    // CORS `access-control-allow-headers` response header.
     AccessControlAllowHeaders,      // 53
+    // CORS `access-control-allow-methods` response header.
     AccessControlAllowMethods,      // 54
+    // CORS `access-control-expose-headers` response header.
     AccessControlExposeHeaders,     // 55
+    // CORS `access-control-max-age` response header.
     AccessControlMaxAge,            // 56
+    // CORS preflight `access-control-request-headers` request header.
     AccessControlRequestHeaders,    // 57
+    // CORS preflight `access-control-request-method` request header.
     AccessControlRequestMethod,     // 58
+    // HTTP `alt-svc` response header (RFC 7838).
     AltSvc,                         // 59
+    // HTTP `retry-after` response header (RFC 9110 Section 10.2.3).
     RetryAfter,                     // 60
+    // HTTP `priority` header (RFC 9218).
     Priority,                       // 61
+    // HTTP `expect` request header (RFC 9110 Section 10.1.1).
     Expect,                         // 62
+    // Header name not in the 63-entry table; stored without an inline slot.
     Unknown,                        // 63
 }
 
@@ -888,15 +974,28 @@ fn validate_header_framing_conflicts_spill(
     return validate_header_framing_conflicts_resolved(map, wk_id, val_trimmed, is_dup_cl, existing_cl_str, state);
 }
 
+// Controls strictness of HTTP/1.x start-line, line-ending, and header-name parsing.
+// Defaults to `Strict` in `parse_headers`, `parse_response_headers`, and `parse_request_headers`.
+// Use `ClientCompat` only on client-side receive paths dealing with legacy origins; keep `Strict`
+// for servers and proxies to prevent HTTP request smuggling.
 enum H1ResponseParseMode {
+    // Enforces `HTTP/` status-line prefix (min length 13), CRLF on header lines, and no space before `:`.
+    // Note: `parse_response_headers` still accepts bare LF on the status line (`advance_crlf` defaults
+    // `allow_bare_lf = true`).
     Strict,
+    // Allows bare LF endings, `ICY ` status lines (min length 7), relaxed `HTTP/` status spacing
+    // (min length 12), and whitespace between a header name and `:`.
     ClientCompat,
+    // Allows bare LF endings while keeping strict status-line and header-name-colon rules; used
+    // when parsing multipart part headers (`http/multipart.goose`, `http/internal.goose`).
     AllowBareLf,
 }
 
 // Parses an HTTP/1.x header block into map (RFC 9112 Section 5.2).
 // Header names and values are indexed as offsets into the map's buffer.
 // Obsolete line folding (obs-fold) is rejected unless allow_obs_fold is set.
+// Fails with `CapacityExceeded` above 8192 B / 128 entries; call `parse_headers_with_overflow`
+// when larger blocks must spill into an `OverflowArena`.
 //
 // Example:
 //   raw_input = "Host: example.com\r\nContent-Length: 0\r\n\r\n", map = HeaderMap { .. }

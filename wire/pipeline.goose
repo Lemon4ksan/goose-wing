@@ -23,17 +23,27 @@ import core.ufcs_base;
 namespace core = wing_core;
 
 // Pipeline role separating client and server stage bitmasks and stage slots.
+// Default on WirePipeline is Client.
 enum PipelineRole {
+    // Outbound request pipeline using STAGE_CLI_IN_* and STAGE_CLI_OUT_* defaults.
     Client,
+    // Inbound request pipeline using STAGE_SRV_IN_* and STAGE_SRV_OUT_* defaults.
     Server,
 }
 
 // Uniform verdict returned by every Tier 2 L7 pipeline stage.
+// Distinct from wing_h1::StageVerdict (which has only 3 unit variants: Continue/ShortCircuit/Abort).
+// Default on PipelineState is Continue; step() ignores later verdicts once state leaves Continue.
 enum StageVerdict {
+    // Stage completed without intercepting; proceed to the next stage or inner service.
     Continue,
+    // Halt pipeline immediately and synthesize an HTTP response with status_code.
     ShortCircuit { status_code: u16 },
+    // Trigger authentication challenge handling / retry (also treated as transient by RetryService).
     RetryAuth,
+    // Signal the client loop to follow a redirect response rather than returning it directly.
     FollowRedirect,
+    // Abort pipeline execution with package/handler err_code (also treated as transient by RetryService).
     Abort { err_code: i32 },
 }
 
@@ -67,23 +77,36 @@ inline fn step(p: PipelineState&, next: StageVerdict) -> bool {
     return can_continue(p);
 }
 
-// Fixed compile-time generic hook phases for Server pipelines.
+// Fixed compile-time generic hook phases passed to Server <UserStage>.on_server_stage callbacks.
 enum ServerHookPhase {
+    // Before route matching on an incoming request.
     PreRoute,
+    // After ingress authentication stages have succeeded, before body/route dispatch.
     PostAuth,
+    // During WebSocket upgrade authentication in server/server_h1_internal.goose.
     WsUpgradeAuth,
+    // When processing an incremental request body chunk.
     BodyChunk,
+    // Dispatching a matched route handler.
     RouteHandler,
+    // Resuming an async/suspended handler from the reactor.
     ResumeHandler,
+    // After handler execution, before serializing the response onto the wire.
     PreSerialize,
+    // Error-handling phase invoked when building an error response (status >= 400).
     OnError,
+    // Cleanup/observability hook invoked in `complete_pipeline_egress_and_hooks`, before the
+    // response is serialized and sent on the wire.
     AfterResponse,
 }
 
-// Fixed compile-time generic hook phases for Client pipelines.
+// Fixed compile-time generic hook phases passed to Client invoke_stage_hook callbacks.
 enum ClientHookPhase {
+    // Before entering the per-hop wire retry/redirect loop.
     PreFlight,
+    // Immediately before transmitting each outbound wire hop (after built-in pre-hop stages).
     PreWireHop,
+    // After receiving a wire hop response, before subsequent hops or return.
     PostWireHop,
 }
 
@@ -388,41 +411,50 @@ inline fn is_egress_stage_enabled(pipe: const WirePipeline&, stage_id: u8) -> bo
     return (pipe.egress_mask & goose_core::shl_sat_u64(1, stage_id)) != 0;
 }
 
+// Enables ingress stage bitmask bits directly using a STAGE_* u64 mask (unlike the u8 overload,
+// which shifts 1 << stage_id for a STAGE_ID_* slot in 0..63).
 inline fn enable_ingress_stage(pipe: WirePipeline&, mask_bit: u64) {
     guard pipe.is_valid else { return; }
     pipe.ingress_mask = pipe.ingress_mask | (mask_bit & VALID_STAGE_MASK);
 }
 
+// Enables a single ingress stage slot (0..63) using a STAGE_ID_* u8 index (unlike the u64 mask overload).
 inline fn enable_ingress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
     pipe.ingress_mask = pipe.ingress_mask | goose_core::shl_sat_u64(1, stage_id);
 }
 
+// Disables ingress stage bitmask bits directly using a STAGE_* u64 mask (not a 0..63 slot ID).
 inline fn disable_ingress_stage(pipe: WirePipeline&, mask_bit: u64) {
     guard pipe.is_valid else { return; }
     pipe.ingress_mask = pipe.ingress_mask & (~mask_bit);
 }
 
+// Disables a single ingress stage slot (0..63) using a STAGE_ID_* u8 index (not a u64 mask).
 inline fn disable_ingress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
     pipe.ingress_mask = pipe.ingress_mask & (~goose_core::shl_sat_u64(1, stage_id));
 }
 
+// Enables egress stage bitmask bits directly using a STAGE_* u64 mask (not a 0..63 slot ID).
 inline fn enable_egress_stage(pipe: WirePipeline&, mask_bit: u64) {
     guard pipe.is_valid else { return; }
     pipe.egress_mask = pipe.egress_mask | (mask_bit & VALID_STAGE_MASK);
 }
 
+// Enables a single egress stage slot (0..63) using a STAGE_ID_* u8 index (not a u64 mask).
 inline fn enable_egress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
     pipe.egress_mask = pipe.egress_mask | goose_core::shl_sat_u64(1, stage_id);
 }
 
+// Disables egress stage bitmask bits directly using a STAGE_* u64 mask (not a 0..63 slot ID).
 inline fn disable_egress_stage(pipe: WirePipeline&, mask_bit: u64) {
     guard pipe.is_valid else { return; }
     pipe.egress_mask = pipe.egress_mask & (~mask_bit);
 }
 
+// Disables a single egress stage slot (0..63) using a STAGE_ID_* u8 index (not a u64 mask).
 inline fn disable_egress_stage(pipe: WirePipeline&, stage_id: u8) {
     guard pipe.is_valid && is_valid_stage_id(stage_id) else { return; }
     pipe.egress_mask = pipe.egress_mask & (~goose_core::shl_sat_u64(1, stage_id));

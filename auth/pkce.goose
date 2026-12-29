@@ -89,7 +89,9 @@ fn compute_code_challenge<B>(verifier: const u8[:], method: const u8[:], out: B&
     return false;
 }
 
-// RFC 7636 Section 4.6: Server Verifies the Code Verifier - constant-time check against `challenge`.
+// RFC 7636 Section 4.6: Verifies verifier against challenge in constant time. Accepts both
+// "S256" and legacy "plain"; use validate_code_challenge_strict (RFC 9700 Section 2.1.1) to
+// reject "plain" on modern OAuth 2.0 servers.
 fn validate_code_challenge(
     verifier:  const u8[:],
     challenge: const u8[:],
@@ -121,13 +123,15 @@ fn create_pkce_pair(entropy: const u8[:] = "", method: const u8[:] = "S256") -> 
     return pair, true;
 }
 
-// RFC 9700 Section 2.1.1: Proof Key for Code Exchange - strict validator permitting only S256.
+// RFC 9700 Section 2.1.1: Strict syntax validator permitting only "S256" (rejects "plain").
+// Use is_valid_code_challenge only if you must accept legacy RFC 7636 "plain" challenges.
 fn is_valid_code_challenge_strict(challenge: const u8[:], method: const u8[:] = "S256") -> bool {
     guard method == rfc::PKCE_METHOD_S256 else { return false; }
     return is_valid_code_challenge(challenge, method);
 }
 
-// RFC 9700 Section 2.1.1: Proof Key for Code Exchange - verifies verifier strictly under S256.
+// RFC 9700 Section 2.1.1: Verifies verifier strictly under "S256" (rejects "plain").
+// Prefer this over validate_code_challenge unless supporting legacy "plain" clients.
 fn validate_code_challenge_strict(
     verifier:  const u8[:],
     challenge: const u8[:],

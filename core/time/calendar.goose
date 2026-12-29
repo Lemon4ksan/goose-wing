@@ -7,28 +7,50 @@ namespace wing_core;
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 
+// Gregorian calendar month. `month_number` maps variants to 1..12; `month_name` and
+// `month_short_name` return English full and 3-letter names (matching HTTP-date IMF-fixdate).
 enum Month {
+    // Month 1 ("January" / "Jan").
     January,
+    // Month 2 ("February" / "Feb").
     February,
+    // Month 3 ("March" / "Mar").
     March,
+    // Month 4 ("April" / "Apr").
     April,
+    // Month 5 ("May" / "May").
     May,
+    // Month 6 ("June" / "Jun").
     June,
+    // Month 7 ("July" / "Jul").
     July,
+    // Month 8 ("August" / "Aug").
     August,
+    // Month 9 ("September" / "Sep").
     September,
+    // Month 10 ("October" / "Oct").
     October,
+    // Month 11 ("November" / "Nov").
     November,
+    // Month 12 ("December" / "Dec").
     December,
 }
 
+// Day of the week indexed from Sunday=0 through Saturday=6 by `weekday_from_number`.
 enum Weekday {
+    // Day 0 ("Sunday" / "Sun").
     Sunday,
+    // Day 1 ("Monday" / "Mon").
     Monday,
+    // Day 2 ("Tuesday" / "Tue").
     Tuesday,
+    // Day 3 ("Wednesday" / "Wed").
     Wednesday,
+    // Day 4 ("Thursday" / "Thu").
     Thursday,
+    // Day 5 ("Friday" / "Fri").
     Friday,
+    // Day 6 ("Saturday" / "Sat").
     Saturday,
 }
 
@@ -42,6 +64,9 @@ fn month_number(month_val: Month) -> i64 {
     return 1;
 }
 
+// Converts a 1-based month number to `Month` with Euclidean wrap-around mod 12
+// (0 and 12 wrap to `December`, 13 wraps to `January`). Never fails; callers that must reject
+// out-of-range inputs should check `1 <= month_num && month_num <= 12` before calling.
 fn month_from_number(month_num: i64) -> Month {
     let target = (goose_core::rem_euclid_i64(month_num, 12) + 11) % 12;
     var idx: i64 = 0;
@@ -66,6 +91,8 @@ fn month_short_name(month_val: Month) -> const u8[:] {
     return name[..3];
 }
 
+// Converts a 0-based weekday number (Sunday=0 .. Saturday=6) to `Weekday` using Euclidean
+// modulo 7 (so negative values wrap safely). Unlike `month_from_number`, this is 0-based.
 fn weekday_from_number(weekday_num: i64) -> Weekday {
     let norm = goose_core::rem_euclid_i64(weekday_num, 7);
     var idx: i64 = 0;

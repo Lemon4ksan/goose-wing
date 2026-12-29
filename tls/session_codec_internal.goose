@@ -290,8 +290,12 @@ fn frame_handshake_msg_4k<B>(msg_type: u8, payload: const u8[:], out_msg: B&) ->
     return true;
 }
 
+// Ticket lookup scope used by `try_match_single_psk_binder` when validating ClientHello PSKs.
+// Paired with `ServerPskPolicy` (which additionally has `DisableResumption`).
 enum ServerPskLookupMode {
+    // Check the stateful server ticket cache and stateless STEK decryption path.
     StatefulAndStateless,
+    // Decrypt stateless STEK tickets only without consulting the stateful cache.
     StatelessOnly,
 }
 
@@ -495,8 +499,13 @@ fn eval_client_hello_psk_entry(
     );
 }
 
+// Internal server-side policy controlling whether hybrid post-quantum key exchange
+// `X25519MLKEM768` (group 0x11EC) is permitted and preferred.
+// Mirrors the public `wing_tls::QuicServerPqMode` enum, with `Disabled` listed first.
 enum ServerPqPolicy {
+    // Accept and negotiate classical groups only (X25519, secp256r1, secp384r1).
     Disabled,
+    // Permit `X25519MLKEM768` and place it ahead of classical groups in default preference order.
     PreferX25519Mlkem768,
 }
 

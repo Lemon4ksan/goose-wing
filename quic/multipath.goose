@@ -36,17 +36,33 @@ const QUIC_MP_MAX_TRACKED_PATHS: i64 = 6;
 const QUIC_MP_INITIAL_CWND:      u64 = 14720;
 const QUIC_MP_MIN_CWND:          u64 = 2400;
 
+// QuicPathStatus represents the endpoint's scheduling preference for a multipath path
+// (draft-ietf-quic-multipath-21 Section 4.3). Encoded on the wire as PATH_STATUS_AVAILABLE
+// (0x3e77) or PATH_STATUS_BACKUP (0x3e76). Default in QuicPathSlot and QuicPathInfo is Available.
 enum QuicPathStatus {
+    // Path is eligible for normal packet scheduling (PATH_STATUS_AVAILABLE, 0x3e77).
     Available,
+    // Path should be avoided unless no Available paths remain (PATH_STATUS_BACKUP, 0x3e76).
     Backup,
 }
 
+// QuicMpPathLifecycle tracks the local lifecycle of a QuicMpPathSlot in QuicMultipathState
+// (draft-ietf-quic-multipath-21). Distinct from PathValidationState (migration.goose), which
+// only tracks single-path PATH_CHALLENGE/RESPONSE validation. Default is Unused.
 enum QuicMpPathLifecycle {
+    // Slot has no provisioned CID or path state yet.
     Unused,
+    // Local or peer CID is provisioned for this path_id, but no PATH_CHALLENGE has opened it.
     CidReady,
+    // Path validation is in progress (peer challenge received or local open_path initiated).
     Opening,
+    // Path is active for traffic. Normally entered after a matching PATH_RESPONSE, except
+    // `init_ep_conn_dgram_and_mp` sets path 0 to `Active` directly without PATH_RESPONSE; check
+    // the `validated` flag instead of inferring address validation from lifecycle state.
     Active,
+    // Path abandonment started (mp_begin_slot_drain); waits for drain_deadline_ns before release.
     Draining,
+    // Drain window expired; CID retired, secrets wiped, and slot marked inactive.
     Abandoned,
 }
 
@@ -445,6 +461,8 @@ fn mp_mark_path_abandoned(mp: QuicMultipathState&, path_id: u64) -> bool {
     return true;
 }
 
+// Returns the slot index for an active `path_id`, or -1 if missing.
+// Unlike mp_ensure_path_slot, this never allocates a slot or checks abandoned state.
 fn mp_find_path_slot(mp: const QuicMultipathState&, path_id: u64) -> i64 {
     for i in mp.paths.len {
         if mp.paths[i].active && mp.paths[i].path_id == path_id {
@@ -454,6 +472,8 @@ fn mp_find_path_slot(mp: const QuicMultipathState&, path_id: u64) -> i64 {
     return -1;
 }
 
+// Returns the slot index for `path_id`, activating an unused slot if absent.
+// Returns -1 if `path_id` is already abandoned or all QUIC_MP_MAX_TRACKED_PATHS slots are busy.
 fn mp_ensure_path_slot(mp: QuicMultipathState&, path_id: u64) -> i64 {
     guard !mp_is_path_abandoned(mp, path_id) else { return -1; }
     let existing = mp_find_path_slot(mp, path_id);
@@ -486,6 +506,9 @@ fn mp_count_open_paths(mp: const QuicMultipathState&) -> i64 {
     return open_cnt;
 }
 
+// Returns an existing open (Opening or Active, non-abandoned) path_id other than skip_path_id
+// that is ready to send (path 0 or has_peer_dcid). Distinct from mp_find_next_open_path_id,
+// which computes the next fresh path_id >= 1 to allocate for a new path.
 fn mp_next_open_path_id(mp: const QuicMultipathState&, skip_path_id: u64) -> u64, bool {
     for i in mp.paths.len {
         let p .= mp.paths[i];
@@ -527,6 +550,8 @@ inline fn mp_advance_past_busy_slot(mp: const QuicMultipathState&, start_id: u64
     return candidate;
 }
 
+// Returns the lowest path_id >= 1 that is neither abandoned nor busy in a non-CidReady slot.
+// Distinct from mp_next_open_path_id, which picks an already-open path for routing/fallback.
 fn mp_find_next_open_path_id(mp: const QuicMultipathState&) -> u64 {
     for cid_i in 1..64 {
         let cid = cid_i as u64;

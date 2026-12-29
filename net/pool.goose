@@ -35,12 +35,24 @@ namespace tls = wing_tls;
 
 // ---- pool key dimensions & enums ----------------------------------------
 
-// Transport scheme classification for connection grouping.
+// Origin URL scheme used to partition PoolKey and ConnectionGroup entries.
+// Unlike ProxyScheme (client-to-proxy protocol), PoolScheme identifies the
+// target origin transport. pool_key_equals compares PoolScheme strictly so
+// plaintext H2c never reuses an Https slot. Default on PoolKey is Http.
 enum PoolScheme {
+    // Plaintext HTTP/1.1 origin (non-cryptographic).
     Http,
+    // HTTP over TLS (ALPN h2 or http/1.1). Eligible for HTTP/2 IP coalescing
+    // and HTTPS ALPN probe gating.
     Https,
+    // Plaintext WebSocket origin (non-cryptographic). normalize_preconnect_scheme
+    // maps this to Http for preconnect pooling.
     Ws,
+    // WebSocket over TLS. normalize_preconnect_scheme maps this to Https for
+    // preconnect pooling.
     Wss,
+    // Cleartext HTTP/2 (RFC 9113). Non-cryptographic; kept isolated from Https
+    // and Http in PoolKey equality checks.
     H2c,
 }
 
@@ -78,18 +90,31 @@ fn origin_endpoint_equals(a: const OriginEndpoint&, b: const OriginEndpoint&) ->
     return a.port == b.port && a.host[..].eq_ascii_fold(b.host[..]);
 }
 
-// Client privacy mode governing client certificates and credential isolation.
+// Client privacy mode stored in TlsAndDnsPolicy to isolate pooled sockets
+// (Chromium PrivacyMode parity). In net/pool.goose, all four variants are
+// compared strictly by tls_and_dns_policy_equals; credential/cert behavior is
+// enforced by higher layers. Default is Disabled.
 enum PrivacyMode {
+    // Standard connection mode allowing credentials and client certificates.
     Disabled,
+    // Privacy mode enabled; sockets stay isolated from Disabled connections.
     Enabled,
+    // Privacy mode enabled without presenting client TLS certificates.
     EnabledWithoutClientCerts,
+    // Privacy mode enabled while allowing partitioned state (separate pool key).
     EnabledPartitionedStateAllowed,
 }
 
-// DNS-over-HTTPS (DoH) security mode.
+// DNS-over-HTTPS (DoH) policy stored in TlsAndDnsPolicy to prevent reusing
+// sockets resolved under different DNS privacy settings. In net/pool.goose,
+// all three variants are compared strictly by tls_and_dns_policy_equals; DoH
+// execution itself lives in dns/. Default is Allow.
 enum SecureDnsPolicy {
+    // Permit DNS-over-HTTPS resolution when configured.
     Allow,
+    // Disallow DNS-over-HTTPS for this connection group.
     Disable,
+    // Connection is used to bootstrap a DoH resolver itself.
     Bootstrap,
 }
 
@@ -184,9 +209,17 @@ fn pool_key_hash(k: const PoolKey&) -> u64 {
 
 // ---- pooled connection & liveness checks --------------------------------
 
+// Application protocol negotiated for a PooledConnection.
+// Default on PooledConnection.protocol is Http11.
 enum NegotiatedProtocol {
+    // HTTP/1.1 connection; rejects reuse when unread bytes exist in rx_buf (or
+    // non-TLS virtual pipes under RejectUnread) and applies H1RequestSafety.
     Http11,
+    // HTTP/2 connection; eligible for HTTPS IP coalescing in
+    // can_coalesce_h2_connection and resolves ProbeGateState to ResolvedHttp2.
     Http2,
+    // HTTP/3 over QUIC. Note: settle_alpn_probe treats any non-Http2 value
+    // (including Http3Quic) as ResolvedHttp11.
     Http3Quic,
 }
 
@@ -282,8 +315,14 @@ inline fn pooled_conn_socket_fd(t: const Transport&) -> i64 {
     };
 }
 
+// Controls how is_virtual_pipe_healthy treats unread bytes sitting in an idle
+// virtual pipe ring buffer during liveness probing.
 enum VirtualPipeIdleMode {
+    // Unread bytes mean unexpected data on an idle plaintext HTTP/1.1 pipe;
+    // report unhealthy so the connection is closed.
     RejectUnread,
+    // Allow unread bytes (used for multiplexed protocols or TLS-wrapped pipes
+    // where bytes may be post-handshake records such as NewSessionTicket).
     AllowUnread,
 }
 
@@ -544,15 +583,31 @@ fn can_coalesce_h2_connection(
 
 // ---- stream pool and connection group management ------------------------
 
+// Controls whether pool quota and soft-cap checks apply in
+// can_allocate_group_socket and register_connection/register_transport.
 enum RespectLimits {
+    // Enforce per-host, per-group, per-proxy-chain quotas and socket_soft_cap
+    // idle eviction.
     Enabled,
+    // Bypass group, host, proxy-chain, and soft-cap limits (slot table cap 64
+    // and overflow checks still apply).
     Disabled,
 }
 
+// State of the HTTPS ALPN probe gate on a ConnectionGroup.
+// Prevents a burst of parallel HTTPS dials from opening extra sockets before
+// the first TLS handshake reveals whether the origin supports h2.
+// Default on ConnectionGroup.probe_gate is Unprobed.
 enum ProbeGateState {
+    // No ALPN probe is currently active; reset here if the active probe fails.
     Unprobed,
+    // Connection probe_conn_id is handshaking ALPN. should_hold_for_alpn_probe
+    // returns true while dials_in_progress > 0 and allow_h2 is true.
     Probing { probe_conn_id: i32 },
+    // Active probe finished without negotiating Http2 (including Http11 or
+    // Http3Quic).
     ResolvedHttp11,
+    // Active probe negotiated Http2; callers may multiplex onto that socket.
     ResolvedHttp2,
 }
 
@@ -828,6 +883,9 @@ fn register_connection_locked(
     return install_new_pooled_conn(pool, key, slot_idx, grp_idx, proto, resolved_ip, max_streams, now_ns);
 }
 
+// Metadata-only registration overload (does not attach a Transport; leaves
+// conn.transport as Transport.Disconnected). Call the Transport& overload (or
+// register_transport) when transferring ownership of a live socket/TLS channel.
 // Defense(pool-slot-reclaim): Reclaims closed or idle slots at pool cap 64 and returns -1 when
 // all slots are active to prevent starvation.
 fn register_connection(
@@ -980,7 +1038,10 @@ fn should_hold_for_alpn_probe(
     };
 }
 
-// Updates `ProbeGateState` when a probe connection finishes TLS handshake or fails.
+// Updates ProbeGateState when conn_id matches the active Probing slot; calls
+// for other conn_ids or non-Probing states are ignored. Failed probes reset to
+// Unprobed; succeeded probes set ResolvedHttp2 for Http2 and ResolvedHttp11
+// for any other NegotiatedProtocol (including Http3Quic).
 fn settle_alpn_probe(
     gate:       ProbeGateState&,
     conn_id:    i32,
@@ -1009,10 +1070,19 @@ struct ConnLifecyclePolicy {
     max_pipelining:        i32 = 1,
 }
 
+// Safety class of an HTTP/1.1 request checked by can_dispatch_on_h1_conn
+// (RFC 9112 Section 9.3.2). When active_allocations == 0 any class may start;
+// when pipelining (0 < active_allocations < max_pipelining), only
+// SafeIdempotent is permitted.
 enum H1RequestSafety {
+    // Idempotent request (such as GET/HEAD) safe to pipeline on a busy H1 socket.
     SafeIdempotent,
+    // Non-idempotent request (such as POST) that must not be pipelined behind
+    // an active HTTP/1.1 exchange.
     NonIdempotent,
+    // Protocol upgrade or CONNECT tunnel request that takes over the socket.
     UpgradeOrConnect,
+    // Request carrying a body that cannot be rewound if the peer closes early.
     StreamingUnrewindableBody,
 }
 

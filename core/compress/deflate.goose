@@ -20,24 +20,50 @@ import core.ufcs;
 
 // ---- compression error codes -----------------------------------------------
 
+// Error codes shared across DEFLATE (RFC 1951), Zlib (RFC 1950), Gzip (RFC 1952), Zstd, and
+// Brotli decoders. Callers should treat any value other than None as a decode failure.
 enum CompressError {
+    // Decode succeeded without error.
     None,
+    // Container header or dictionary header failed validation (bad magic, reserved flags,
+    // Zlib mod-31 check, Brotli WBITS, or Zstd frame/dict header checks).
     InvalidHeader,
+    // Reserved block type encountered (DEFLATE BTYPE=11 or Zstd Block_Type=3).
     InvalidBlockType,
+    // Stored DEFLATE block failed its LEN == ~NLEN integrity check (RFC 1951 Section 3.2.4).
     LengthMismatch,
+    // Output would exceed the caller's fixed buffer capacity or configured output-size quota.
     OutputBufferOverflow,
+    // Input ended before completing the header, block, or trailer; streaming callers may buffer
+    // more bytes and retry.
     InputBufferTruncated,
+    // Catch-all for malformed bitstream syntax, invalid window state, or streaming misuse
+    // (such as exceeding empty-member or input-buffer caps).
     CorruptedBitstream,
+    // Huffman code did not match a valid symbol during decoding.
     InvalidHuffmanCode,
+    // LZ77 back-reference distance exceeded available history or the allowed window size.
     DistanceOutOfBounds,
+    // DEFLATE distance code fell outside the valid range (codes 30 and 31 are reserved).
     InvalidDistanceCode,
+    // Dynamic DEFLATE header declared more than 286 lit/len or 30 dist codes, or RLE repeat
+    // ran past the declared total code count.
     TooManyLengthOrDistanceCodes,
+    // Huffman code lengths oversubscribed the Kraft space (negative remaining slots).
     CodeLengthsOverSubscribed,
+    // Huffman code lengths left unused Kraft slots (except single-code Dist trees) or omitted
+    // the required end-of-block symbol 256.
     CodeLengthsIncomplete,
+    // Dynamic DEFLATE RLE repeat code 16 appeared before any previous code length.
     RepeatWithoutPreviousLength,
+    // Header CRC16 (Gzip) or trailer checksum (Adler-32, CRC32, or XXH64) did not match.
     ChecksumMismatch,
+    // Decoded output length did not match the container's recorded size (Gzip ISIZE or Zstd
+    // Frame_Content_Size).
     SizeMismatch,
+    // Stream requires a preset dictionary (Zlib FDICT or Zstd dict_id) and none was supplied.
     NeedDictionary,
+    // Supplied preset dictionary checksum or ID did not match the stream header.
     DictionaryMismatch,
 }
 
@@ -527,8 +553,14 @@ fn flush_bits<B>(w: BitWriter&, out: B&) {
 
 // ---- 2-level libdeflate-style canonical huffman tables ---------------------
 
+// Selects which RFC 1951 dynamic/fixed Huffman alphabet a 2-level lookup table encodes.
+// Controls symbol-to-extra-bits encoding and the incomplete single-symbol tree exception.
 enum HuffTableKind {
+    // Literal/length alphabet (symbols 0..255 literals, 256 end-of-block, 257..285 lengths).
+    // Uses a 9-bit root table and rejects incomplete code length sets.
     LitLen,
+    // Back-reference distance alphabet (symbols 0..29). Uses a 7-bit root table and permits
+    // an incomplete tree containing a single 1-bit code (RFC 1951 Section 3.2.7).
     Dist,
 }
 

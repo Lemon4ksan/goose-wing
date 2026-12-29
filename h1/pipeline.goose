@@ -27,9 +27,17 @@ import .router;
 
 namespace core = wing_core;
 
+// Outcome returned by wing_h1 Stage.on_ingress hooks in dispatch_request.
+// Distinct from wing_wire::StageVerdict (which has 5 variants including RetryAuth/FollowRedirect
+// and carries status_code/err_code payloads).
 enum StageVerdict {
+    // Proceed to subsequent chained stages and (if a route matched) Handler.handle_route.
     Continue,
+    // Stop running remaining ingress stages and skip Handler.handle_route; still runs on_egress
+    // and sends whatever response is currently populated in res.
     ShortCircuit,
+    // Stop remaining ingress stages, skip Handler.handle_route and on_egress, and make
+    // dispatch_request return false so serve_wire_pipelined closes the connection.
     Abort,
 }
 

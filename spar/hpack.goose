@@ -71,10 +71,15 @@ struct HpackDynTable {
     size_upd_pend: bool               = false,
 }
 
-// Distinguishes pseudo-header rules for RFC 9113 Sections 8.1 and 8.3.
+// Distinguishes pseudo-header validation rules for RFC 9113 Sections 8.1 and 8.3 when calling
+// `hpack_decode_block`. Defaults to `RequestHeaders` inside `HpackBlockState`.
 enum HpackBlockKind {
+    // Requires `:method`, plus `:scheme` and `:path` (or `:authority` alone for plain CONNECT,
+    // or all four for extended CONNECT with `:protocol`). Forbids `:status`.
     RequestHeaders,
+    // Requires `:status` (100..599, excluding 101) and forbids all request pseudo-headers.
     ResponseHeaders,
+    // Trailing header block: forbids all pseudo-headers and marks `QUILL_MSG_IS_TRAILER`.
     Trailers,
 }
 

@@ -180,9 +180,15 @@ fn notify_socket_writable<Callback: fn(i64, u64, u64) -> bool>(
 
 // ---- Request Body Streaming Backpressure (H1 / H2 / H3 Credit Control) ----
 
+// WindowProtocol identifies the HTTP protocol whose pull-rate receive windows a
+// `RequestStreamWindow` tracks. Separate from `StreamProtocol` (which backs outbound
+// `ResponseStream`). Default on `RequestStreamWindow` is `Http2`.
 enum WindowProtocol {
+    // HTTP/1.1 request body (no protocol-level WINDOW_UPDATE or MAX_DATA frames).
     Http1,
+    // HTTP/2 stream and connection receive windows (RFC 9113 Section 6.9).
     Http2,
+    // HTTP/3 over QUIC stream and connection credits (RFC 9000 Section 4.1).
     Http3,
 }
 

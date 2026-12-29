@@ -42,12 +42,23 @@ const H1_FLAG_CONN_KEEP_ALIVE: u16 = 1 << 5;
 const H1_FLAG_TE_CHUNKED:      u16 = 1 << 6;
 const H1_FLAG_TE_NON_CHUNKED:  u16 = 1 << 7;
 
+// Outcome of wing_h1 HTTP/1.1 request, response, header, and chunked wire parsers (RFC 9112).
+// Distinct from http::HeaderParseError in wing_http. Used to select HTTP error statuses in
+// write_parse_error_response (HeadersTooLarge -> 431, PayloadTooLarge -> 413,
+// NotImplemented -> 501, BadRequest -> 400).
 enum ParseStatus {
+    // Input contained a complete, valid syntactic unit; bytes_consumed or output spans are valid.
     Complete,
+    // Input ended mid-frame or mid-message without syntax errors. Buffer more bytes and retry.
     Incomplete,
+    // Input violated HTTP/1.1 syntax or framing rules (e.g. CRLF smuggling, bad CL/TE). Close socket.
     BadRequest,
+    // Head block exceeded MAX_H1_HEAD_BYTES, header count exceeded MAX_H1_HEADERS, or trailer caps hit.
     HeadersTooLarge,
+    // Content-Length, chunk size, or total decoded chunked body exceeded the configured body limit.
     PayloadTooLarge,
+    // Unsupported non-chunked Transfer-Encoding (returned by h1/fast.goose and mapped to HTTP 501
+    // in h1/pipeline.goose and h1/fast.goose). Not returned directly by h1/wire.goose parsers.
     NotImplemented,
 }
 
@@ -433,9 +444,15 @@ fn wants_close(req: const RequestView&) -> bool {
         ((req.flags & H1_FLAG_HTTP10) != 0 && (req.flags & H1_FLAG_CONN_KEEP_ALIVE) == 0);
 }
 
+// Match outcome for query string parameter lookups in query_param_raw and query_param.
+// Default/absent state is Missing.
 enum QueryMatch {
+    // Key was not found in req.query (also returned by query_param if percent-decoding or
+    // output buffer append fails).
     Missing,
+    // Key appeared without '=' (e.g. "?debug"). Returned value slice is empty.
     Valueless,
+    // Key appeared with '=' (e.g. "?a=1" or "?a="). Value may still be empty for "?a=".
     Value,
 }
 
@@ -492,6 +509,8 @@ fn query_param_raw(req: const RequestView&, key: const u8[:]) -> const u8[:], Qu
 }
 
 // Looks up and percent-decodes a query parameter from `req.query` into `out`.
+// Unlike query_param_raw, returns QueryMatch.Missing if decode_query_component fails due to
+// malformed %XX escapes or out capacity overflow, so callers cannot distinguish that from absent.
 fn query_param<B>(req: const RequestView&, key: const u8[:], out: B&) -> QueryMatch {
     out.clear();
     let raw_val, m = query_param_raw(req, key);

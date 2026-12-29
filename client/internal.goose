@@ -94,8 +94,15 @@ fn redirect_error_to_string(err: client::RedirectError) -> const u8[:] {
     };
 }
 
+// RedirectBodyAction reports whether a redirect status code requires stripping the
+// request body and representation headers after method rewriting (RFC 9110 Section 15.4).
+// Returned by `mutate_redirect_method` and mapped to `RedirectInfo.clear_body`.
 enum RedirectBodyAction {
+    // Preserve the current method and request body (e.g., 307/308, non-POST 301/302,
+    // GET/HEAD 303, or non-redirect status codes).
     Keep,
+    // Rewrite method to GET and strip body/payload headers (POST on 301/302, or any
+    // method other than GET/HEAD on 303).
     Clear,
 }
 

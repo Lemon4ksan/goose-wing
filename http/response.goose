@@ -31,16 +31,31 @@ namespace rfc = wing_rfc;
 
 // ---- error model & diagnostics ---------------------------------------------
 
+// Classifies HTTP client/response failures in `Error.kind`.
+// `make_error` resolves `stage` via `error_stage_to_kind` when `kind` is left as `None`,
+// mapping strings such as `"transport"`, `"tls"`, `"ssrf_guard"`, `"url"`/`"invalid_url"`,
+// `"protocol"`, `"timeout"`, `"stream"`, `"mock"`, and `"redirect"` to their variants.
+// `ok(err)` treats `Error` as success only when both `code == 0` and `kind == ErrorKind.None`.
 enum ErrorKind {
+    // No error (when `code == 0`), or `stage` did not match a known category in `make_error`.
     None,
+    // Underlying TCP/UDP/QUIC socket or connection failure (`stage = "transport"`).
     Transport,
+    // TLS handshake, certificate, or record-layer failure (`stage = "tls"`).
     Tls,
+    // Synthetic failure returned by a mock transport (`stage = "mock"`).
     Mock,
+    // Outbound target rejected by SSRF policy (`stage = "ssrf_guard"`).
     SsrfGuard,
+    // Wire syntax, framing, or HTTP semantic violation (`stage = "protocol"`).
     Protocol,
+    // Operation exceeded its deadline (`stage = "timeout"`).
     Timeout,
+    // Multiplexed stream reset or stream-level failure (`stage = "stream"`).
     Stream,
+    // Request or redirect URL failed parsing (`stage = "url"` or `"invalid_url"`).
     InvalidUrl,
+    // Redirect loop, excessive hop count, or disallowed redirect target (`stage = "redirect"`).
     Redirect,
 }
 
@@ -124,11 +139,20 @@ fn reset_response(res: Response&) {
     res.body_limit_exceeded = false;
 }
 
+// Parsed HTTP protocol version derived from `Response.protocol` by `http_version`.
+// `parse_http_version` matches exact strings (`"HTTP/1.0"`, `"HTTP/1.1"`/`"h1"`,
+// `"HTTP/2"`/`"HTTP/2.0"`/`"h2"`/`"h2c"`, `"HTTP/3"`/`"HTTP/3.0"`/`"h3"`).
+// Any unrecognized token returns `Unknown`.
 enum HttpVersion {
+    // Protocol string did not match a recognized HTTP version or ALPN token.
     Unknown,
+    // `"HTTP/1.0"` (note: no `"h10"` alias is accepted).
     Http10,
+    // `"HTTP/1.1"` or ALPN token `"h1"`.
     Http11,
+    // `"HTTP/2"`, `"HTTP/2.0"`, `"h2"`, or cleartext `"h2c"`.
     Http2,
+    // `"HTTP/3"`, `"HTTP/3.0"`, or ALPN token `"h3"`.
     Http3,
 }
 
@@ -307,6 +331,8 @@ fn find_matching_dict_entry(
 // in reverse application order (RFC 9110 §8.4: gzip, x-gzip, deflate, br, zstd, identity),
 // enforcing `max_decompressed_bytes` on every stacked layer (default 16 MiB).
 // Replaces res.body in-place with decompressed bytes and clears the Content-Encoding header.
+// Does not support dictionary encodings (`dcz`/`dcb`); use `decode_body_with_dictionary` or
+// `decode_body_with_dictionary_checked` when a `DictionaryCache` is available.
 //
 // Example:
 //   res.headers = [("content-encoding", "gzip")], res.body = <gzip_bytes>
@@ -436,6 +462,8 @@ fn decode_body_with_dictionary_checked_spill(
 // Automatically decompresses response.body across single or multi-token Content-Encoding chains,
 // supporting standard encodings (gzip, deflate, br, zstd) and Chrome 123+ shared dictionary
 // encodings (dcz, dcb) in reverse application order (RFC 9110 §8.4, RFC 9842).
+// Drops the `limit_exceeded` flag; call `decode_body_with_dictionary_checked` to distinguish
+// cap violations from malformed payloads or missing dictionaries.
 //
 // Example:
 //   res.headers = [("content-encoding", "dcz")], res.body = <dcz_payload>
@@ -450,8 +478,13 @@ fn decode_body_with_dictionary(
     return ok_dec;
 }
 
+// Controls whether `should_auto_decompress` allows automatic decompression of 4xx/5xx bodies.
+// Defaults to `Skip4xxAnd5xx` in `DecompressGuardPolicy`. Callers must opt into `DecompressAll`
+// explicitly; no code path in `http/` sets `DecompressAll` automatically.
 enum ErrorBodyDecompressMode {
+    // Skip automatic decompression when status >= 400 (default; limits error-page DoS exposure).
     Skip4xxAnd5xx,
+    // Allow automatic decompression on 4xx and 5xx responses as well as 2xx/3xx (opt-in only).
     DecompressAll,
 }
 

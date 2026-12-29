@@ -381,10 +381,16 @@ fn try_reject_invalid_ws_upgrade<B>(
     return true, ok_ser;
 }
 
+// WsUpgradeAttempt reports the outcome of `try_dispatch_h1_ws_upgrade` when checking
+// whether an incoming HTTP/1.1 request triggers a WebSocket route upgrade.
 enum WsUpgradeAttempt {
+    // Request is not a WebSocket upgrade or did not match a registered WS route.
     None,
+    // Upgrade succeeded (`101 Switching Protocols` written); `H1WsUpgradeHandoff` valid.
     Upgraded,
+    // Upgrade matched a WS route but auth/handshake rejected it (response written).
     Rejected,
+    // Upgrade response or rejection response overflowed `wire_out`.
     Overflow,
 }
 
@@ -690,9 +696,14 @@ fn check_pipelined_chunked_head<B>(
     return true;
 }
 
+// PipeStepResult reports whether the HTTP/1.1 connection pipe loop in `server/server.goose`
+// should keep draining requests, stop cleanly, or abort with an error.
 enum PipeStepResult {
+    // Step succeeded; continue draining remaining buffered bytes.
     Continue,
+    // Step ended the HTTP loop cleanly (e.g., connection close or upgrade handoff).
     Stop,
+    // Fatal parse, framing, or output error; abort connection handling.
     Error,
 }
 

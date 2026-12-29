@@ -28,28 +28,54 @@ import .dst_internal;
 namespace core = wing_core;
 namespace net_internal = wing_net_internal;
 
-// Directional selector on a bidirectional virtual link.
+// Directional selector on a bidirectional DstTcpLink or DstUdpLink.
+// Default on DstStepResult and DstEvent is AToB. Note: dst_step also records
+// AToB for Timer events and dst_jump_clock, and BToA for dst_step_wall_clock
+// in the trace digest.
 enum DstDir {
+    // Traffic flowing from endpoint ep_a toward endpoint ep_b.
     AToB,
+    // Traffic flowing from endpoint ep_b toward endpoint ep_a.
     BToA,
 }
 
-// Preset deterministic network fault-injection profiles.
+// Preset deterministic fault-injection profiles accepted by dst_fault_profile.
+// Each preset returns a populated DstFaultConfig value; callers can override
+// individual fields before passing it to dst_open_tcp_link or dst_open_udp_link.
 enum DstFaultProfile {
+    // Low latency (1-2 ms) with no drops, reordering, or resets. Keeps default
+    // tcp_frag_min_bytes = 1 and tcp_frag_max_bytes = 0, so multi-byte TCP sends
+    // can still split into multiple TcpData events.
     Clean,
+    // 0.5-3 ms latency with 1-byte TCP segmentation on every send.
     ByteFragmented,
+    // 2-12 ms latency with UDP drop (15%), reorder (25%), dup (10%), corrupt
+    // (5%), and NAT port rebind (10%) probabilities.
     LossyQuic,
+    // 0.5-2 ms latency with 1-7 byte TCP segments and an injected RST once
+    // 32 bytes have been sent in a direction.
     MidStreamRst,
+    // Combined hostile TCP and UDP profile: 1-25 ms latency, 1-13 byte TCP
+    // chunks, 2.5% RST chance, 512 B RX window, plus heavy UDP drop/reorder/
+    // dup/corrupt/NAT-rebind rates.
     AdversarialChaos,
 }
 
-// Discrete event kinds processed by `DstWorld`.
+// Discrete simulation event kinds queued inside DstWorld and returned in
+// DstStepResult.kind by dst_step. Default value is None (returned when the
+// world is inactive or no events are queued).
 enum DstEventKind {
+    // No event fired (world inactive or event queue empty).
     None,
+    // Fragmented TCP payload segment ready to deliver into rx ring or bridge pipe.
     TcpData,
+    // Graceful TCP half-close FIN (or unclean EOF when tls_unclean_eof is set).
     TcpFin,
+    // Abrupt TCP RST aborting the direction and closing bridged virtual pipes.
     TcpRst,
+    // Scheduled UDP datagram ready to append into world.udp_inbox.
     UdpDatagram,
+    // Virtual timer expiration carrying owner and tag; increments timers_fired.
     Timer,
 }
 
@@ -698,8 +724,9 @@ inline fn dst_udp_copy_payload(pkt: const net_internal::DstUdpInboxItem&, dst: u
     return copy_len;
 }
 
-// Pops the next delivered UDP datagram for `(link_id, dir)` into `dst`, populating `out_ecn` and
-// returning `(len, src_ip4, src_port, ok)`.
+// Pops the next delivered UDP datagram for (link_id, dir) into dst, writes its
+// ECN bits into out_ecn (cleared to 0 on miss), and returns (len, src_ip4,
+// src_port, ok). Use dst_udp_recv if ECN metadata is not needed.
 fn dst_udp_recv_ecn(
     world:   DstWorld&,
     link_id: u16,

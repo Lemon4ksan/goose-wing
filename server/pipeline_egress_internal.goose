@@ -52,8 +52,12 @@ namespace server = wing_server;
 namespace server_prof = wing_server_prof;
 namespace wire = wing_wire;
 
+// PipelineHeaderWriteMode controls the fallback action inside `set_known_pipeline_header`
+// when `append_known_pipeline_header` returns false. Default is `Append`.
 enum PipelineHeaderWriteMode {
+    // Append a new header entry via `http::append_header`.
     Append,
+    // Replace any existing entry with the same name via `http::set_or_replace`.
     Replace,
 }
 
@@ -177,9 +181,15 @@ fn finalize_compressed_response(res: http::Response&, encoding: const u8[:], suf
 
 const COMPRESS_INLINE_BODY_MAX: i64 = 7680;
 
+// EgressCompressAlgo selects the content-encoding compressor invoked by
+// `run_compress_algo` and `apply_compressed_encoding`.
 enum EgressCompressAlgo {
+    // Zstandard compression (`core::zstd_compress`).
     Zstd,
+    // Brotli compression at fixed quality 1 (`core::brotli_compress`).
     Brotli,
+    // Gzip compression at caller-supplied `level` (`core::gzip_compress`); also memoized
+    // for bodies and outputs <= 512 bytes.
     Gzip,
 }
 

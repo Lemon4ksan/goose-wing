@@ -749,8 +749,13 @@ fn decode_or_block_qpack_to_map(
     return decode_qpack_to_map(tbl, src, out_pseudo, out_headers, max_field_section);
 }
 
+// Controls whether `track_qpack_blocked_prefix` copies raw encoded field bytes into the blocked
+// stream buffer pool or records only the stream ID and Required Insert Count (RIC).
+// `decode_or_block_qpack_*` uses `BufferSection`; `decode_or_track_blocked_qpack_*` uses `TrackOnly`.
 enum QpackTrackMode {
+    // Record `(stream_id, ric)` without copying `src` (avoids 4096 B slot limit when caller buffers).
     TrackOnly,
+    // Copy `src` into the blocked-stream pool via `qpack_block_stream` for later replay.
     BufferSection,
 }
 
@@ -862,8 +867,16 @@ fn decode_or_track_blocked_qpack_to_map_spill(
 
 // ---- QPACK Field & Encoder Stream Encoding ---------------------------------
 
+// Send-side indexing policy for `encode_qpack_field` (RFC 9204 Section 4.5).
+// Simpler than `http2::HpackIndexing` because `encode_qpack_field_dynamic` separately decides
+// dynamic table insertion; `Default` allows static indexing and `NeverIndex` sets the N-bit.
+// Note: Huffman disabling is controlled by `is_qpack_sensitive_name` and `use_huffman`, not by
+// this policy; pass `use_huffman = false` for custom sensitive headers.
 enum QpackIndexingPolicy {
+    // Allow exact static-table indexing and Huffman coding (unless name is sensitive).
     Default,
+    // Force literal encoding with the never-indexed N-bit set. Does not disable Huffman on its own
+    // for non-sensitive custom names; pass `use_huffman = false` if Huffman must be skipped.
     NeverIndex,
 }
 

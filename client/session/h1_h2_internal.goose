@@ -824,10 +824,18 @@ fn dispatch_pooled_h1_hop(
     return true;
 }
 
+// H2RecvStatus reports the per-frame result of the single-request HTTP/2 response
+// receive state machine in `client/session/h1_h2_internal.goose`.
 enum H2RecvStatus {
+    // Frame was valid and non-terminal; continue reading frames for this stream.
     Continue,
+    // Response completed (normally `END_STREAM` with Content-Length verified; HEAD, empty-body,
+    // and extended CONNECT responses can also finish without `END_STREAM` and mark the
+    // connection for retirement, so do not assume reuse from `Complete` alone).
     Complete,
+    // Protocol, HPACK, flow-control, or framing error; abort this stream/exchange.
     Error,
+    // `Content-Length` or received body bytes exceeded `state.max_body_bytes`.
     BodyTooLarge,
 }
 
@@ -2202,13 +2210,26 @@ fn dispatch_pooled_h2_hop(
 
 // ---- Concurrent HTTP/2 Batch Multiplexing Engine ---------------------------
 
+// H2MuxStreamPhase tracks the lifecycle of one request slot inside `H2MuxBatchState`
+// for concurrent HTTP/2 batch multiplexing. Default phase is `Pending`.
 enum H2MuxStreamPhase {
+    // Queued to send request headers; not yet assigned an active stream on the wire.
     Pending,
+    // Request headers have been queued into `mux.tx_wire`; body DATA frames remain (not yet
+    // guaranteed transmitted to the transport).
     Sending,
+    // Request headers and body have been queued into `mux.tx_wire`; awaiting response frames.
+    // Neither `Sending` nor `Open` proves bytes reached the transport (the later write can fail).
     Open,
+    // Response completed (normally `END_STREAM`; HEAD and empty-body responses can finish without
+    // `END_STREAM` and mark the connection for retirement, so do not infer reuse from `Done` alone).
     Done,
+    // Server sent `RST_STREAM` for this stream; `mux_mark_slot_error` recorded the error.
     Reset,
+    // Unprocessed because of `GOAWAY` (either `Pending` or `stream_id > last_id`).
+    // Callers collect these `req_idx` values into `out_retries` for safe replay.
     Retryable,
+    // Terminal stream failure (e.g., response size limit or decode error); not retried.
     Failed,
 }
 

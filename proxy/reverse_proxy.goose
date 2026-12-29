@@ -56,8 +56,12 @@ namespace wire = wing_wire;
 
 const TARGET_NONE: i32 = -1;
 
+// UpgradePolicy controls whether incoming `Upgrade` requests are stripped or permitted
+// for WebSocket upgrades (RFC 6455 Section 4.1). Default on `Config` is `Strip`.
 enum UpgradePolicy {
+    // Strip hop-by-hop `Upgrade` headers and disallow WebSocket tunneling.
     Strip,
+    // Permit validated RFC 6455 WebSocket upgrade requests to tunnel through the proxy.
     AllowWebSocket,
 }
 
@@ -185,11 +189,19 @@ fn append_proxy_client_cert_stack(
     return true;
 }
 
+// ProxyPrepareStatus reports the outcome of preparing and validating an inbound request
+// for upstream forwarding. Callers must short-circuit and respond locally on any status
+// other than `Ok`.
 enum ProxyPrepareStatus {
+    // Request headers passed validation and forwarding filters; ready to send upstream.
     Ok,
+    // Forwarding loop detected via `Via` / loop guard; reply HTTP 508 Loop Detected.
     LoopDetected508,
+    // `Max-Forwards: 0` on TRACE/OPTIONS (RFC 9110 Section 7.6.2); reply locally.
     MaxForwardsZeroLocal,
+    // Ingress rate limiter rejected the request; reply HTTP 429 Too Many Requests.
     RateLimited429,
+    // Malformed request headers or conflicting framing; reply HTTP 400 Bad Request.
     BadRequest400,
 }
 
@@ -763,18 +775,30 @@ fn close_reverse_proxy(rp: ReverseProxy&, pool: net::StreamPool&) {
     }
 }
 
+// WirePrepareMode selects whether request wire preparation includes the request body or
+// formats headers only (for streaming relays that pump the body separately).
 enum WirePrepareMode {
+    // Serialize request line, headers, and buffered request body into the output buffer.
     FullRequest,
+    // Serialize only request line and headers; caller streams the body afterwards.
     HeadOnly,
 }
 
+// HeaderSpillPolicy controls whether filtered proxy headers must stay inside the fixed
+// stack `HeaderMap` or may spill into an `http::OverflowArena`.
 enum HeaderSpillPolicy {
+    // Keep all headers in `HeaderMap`'s fixed stack storage; fail if it overflows.
     StackOnly,
+    // Spill excess headers into `http::OverflowArena` when stack storage fills.
     AllowSpill,
 }
 
+// RateLimitPolicy tells wire preparation whether to run the gateway rate limiter or skip
+// it because the caller already checked rate limits for this request.
 enum RateLimitPolicy {
+    // Call `check_proxy_ingress_rate_limit` during preparation.
     Enforce,
+    // Skip rate-limit enforcement because the caller already performed it.
     AlreadyChecked,
 }
 
@@ -1503,12 +1527,20 @@ fn prepare_proxy_request<B>(
 
 // ---- Zero-Copy Streaming Forwarding & Kernel Splice Eligibility -----------
 
+// TransportKind classifies the proxied connection type for `can_use_kernel_splice` and
+// `StreamRelayConfig`. Default on `StreamRelayConfig` is `Unknown`.
 enum TransportKind {
+    // Unencrypted raw TCP stream; eligible for kernel `splice(2)` when `!is_encrypted`.
     PlainTcp,
+    // Plain HTTP/1.1 CONNECT tunnel; eligible for kernel `splice(2)` when `!is_encrypted`.
     Http1Connect,
+    // TLS-encrypted stream; must stay in userspace ring buffers.
     Tls,
+    // WebSocket tunnel (RFC 6455 XOR masking); must stay in userspace ring buffers.
     WebSocket,
+    // WebTransport session (UDP datagrams); must stay in userspace ring buffers.
     WebTransport,
+    // Unclassified or unknown transport; rejected by `can_use_kernel_splice`.
     Unknown,
 }
 
@@ -1609,8 +1641,12 @@ fn forward_userspace_stream_chunk(
 
 // ---- Live Pooled Upstream Execution ----------------------------------------
 
+// WireReuse reports whether an upstream connection may be returned to the keep-alive
+// pool after an exchange finishes.
 enum WireReuse {
+    // Close or retire the connection; do not reuse it for another request.
     Close,
+    // Exchange ended cleanly and connection may be returned to the pool.
     KeepAlive,
 }
 

@@ -53,27 +53,53 @@ fn compute_effective_cad_ms(
 
 // ---- DNS query models and candidate classification ----------------------
 
+// IP address family for Happy Eyeballs candidate racing and preference cache
+// (RFC 8305). Distinct from net::IpFamily (Auto/Ipv4Only/Ipv6Only) and
+// url::IpFamily (V4/V6). Default on DnsCandidate and AddressFamilyCacheEntry
+// is IPv6 (matching RFC 8305 asymmetric IPv6 preference).
 enum AddressFamily {
+    // IPv6 address candidate (AAAA record or literal containing ':').
     IPv6,
+    // IPv4 address candidate (A record or dotted-quad literal).
     IPv4,
 }
 
+// Layer-4 transport protocol assigned to a Happy Eyeballs DnsCandidate.
+// interleave_protocols_hev3 emits QuicUdp before Tcp for each input candidate.
+// Default on DnsCandidate.l4_proto is Tcp.
 enum L4Protocol {
+    // Stream transport over TCP (used for HTTP/1.1, HTTP/2, and HEv3 fallback).
     Tcp,
+    // Datagram transport over UDP for QUIC / HTTP/3 racing in HEv3.
     QuicUdp,
 }
 
+// Lifecycle status of an individual DNS lookup (AAAA, A, or HTTPS/SVCB) inside
+// DnsRaceTask. Default is Pending; new_dns_race_task initializes all three to
+// InFlight.
 enum DnsQueryStatus {
+    // Query not yet started (initial struct default before new_dns_race_task).
     Pending,
+    // Query has been dispatched and no response has arrived yet.
     InFlight,
+    // Query returned one or more usable address records.
     Success,
+    // Query completed with no usable records (empty answer / NODATA).
     Negative,
+    // Query failed (defined for callers; handlers in this file currently set
+    // Success or Negative only).
     Failed,
 }
 
+// Record mode extracted from an RFC 9460 HTTPS/SVCB DNS resource record by
+// extract_https_svcb_metadata. Default on ConnectionEndpointMetadata is None.
 enum SvcbMode {
+    // No usable mode (default, or AliasMode with "." or self-referential target).
     None,
+    // RFC 9460 Section 2.4.2 AliasMode (priority == 0); follow alias_target.
     AliasMode,
+    // RFC 9460 Section 2.5.2 ServiceMode (priority > 0); use target_name, ALPN,
+    // ECH, port, and IP hints.
     ServiceMode,
 }
 
@@ -335,12 +361,23 @@ fn inject_late_dns_candidates(
 
 // ---- Phase 3 & 4: AttemptManager, JobController & Last Resort -----------
 
+// Lifecycle state of a single ConnectionAttempt raced by AttemptManager.
+// Default on ConnectionAttempt.state is Queued. bind_winner_attempt refuses
+// to promote Failed or Cancelled attempts to Connected.
 enum AttemptState {
+    // Scheduled in pending/attempt queue before socket dial begins.
     Queued,
+    // L4 connect (TCP SYN or QUIC Initial) is in flight.
     Connecting,
+    // Defined for callers tracking post-TCP TLS handshake before declaring a
+    // winner; not assigned by helpers in net/happy_eyeballs.goose.
     TlsHandshaking,
+    // Winning attempt selected by bind_winner_attempt.
     Connected,
+    // Attempt failed before winning; cannot be promoted by bind_winner_attempt.
     Failed,
+    // Losing attempt cancelled when another attempt won in bind_winner_attempt;
+    // cannot be promoted later.
     Cancelled,
 }
 

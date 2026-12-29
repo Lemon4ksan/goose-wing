@@ -30,57 +30,116 @@ namespace server = wing_server;
 
 // ---- fetch metadata attribute taxonomy -------------------------------------
 
+// Parsed `Sec-Fetch-Site` request header value (W3C Fetch Metadata).
+// Defaults to `Missing` in `FetchContext`. Duplicate `Sec-Fetch-Site` headers collapse to
+// `CrossSite` during `extract_fetch_context` and `scan_request_sec_fetch_site`.
 enum SecFetchSite {
+    // Header was present but empty, unrecognized, or had malformed SF parameters.
+    // `evaluate_fetch_metadata` treats `Unknown` via `evaluate_crosssite_fetch` (fail-closed).
     Unknown,
+    // `same-origin`: request initiator shares scheme, host, and port with target. Allowed.
     SameOrigin,
+    // `same-site`: initiator shares registrable site; gated on `guard_cfg.allow_same_site`,
+    // safe methods, user activation, and embedding destination rules.
     SameSite,
+    // `cross-site`: initiator is a different site; blocks state mutations and embedding unless
+    // the origin is in `guard_cfg.trusted_origins` or the path is exempt.
     CrossSite,
+    // `none`: direct user-initiated request (address bar, bookmark). Allowed.
     None,
+    // Header was absent from the request; triggers fallback `Origin`/`Referer` checks (a matching
+    // `Origin` allows POST with a session cookie). Blocks unsafe requests carrying a session
+    // cookie only when both `Origin` and `Referer` are also absent.
     Missing,
 }
 
+// Parsed `Sec-Fetch-Mode` request header value (W3C Fetch Metadata).
+// Defaults to `Other` in `FetchContext`. Duplicate headers collapse to `Other`.
 enum SecFetchMode {
+    // `navigate`: top-level or nested document navigation.
     Navigate,
+    // `same-origin`: request restricted to the initiator's own origin.
     SameOrigin,
+    // `cors`: cross-origin fetch obeying CORS.
     Cors,
+    // `no-cors`: opaque cross-origin fetch (e.g., images, scripts, classic form submits).
     NoCors,
+    // `websocket`: WebSocket opening handshake request.
     WebSocket,
+    // Unrecognized, empty, absent, or duplicated `Sec-Fetch-Mode` value.
     Other,
 }
 
+// Parsed `Sec-Fetch-Dest` request header value (W3C Fetch Metadata).
+// Defaults to `Other` in `FetchContext`. Duplicate headers collapse to `Other`.
 enum SecFetchDest {
+    // `document`: top-level document navigation destination.
     Document,
+    // `nested-document`: nested document navigation destination.
     NestedDocument,
+    // `iframe`: embedding destination (blocked cross-site unless trusted/exempt).
     Iframe,
+    // `frame`: legacy frame embedding destination (blocked cross-site unless trusted/exempt).
     Frame,
+    // `embed`: plugin `<embed>` destination (blocked cross-site unless trusted/exempt).
     Embed,
+    // `object`: plugin `<object>` destination (blocked cross-site unless trusted/exempt).
     Object,
+    // `script`: classic/module script destination (blocked cross-site unless trusted/exempt).
     Script,
+    // `image`: static asset allowed cross-site when `allow_cross_site_static_assets` is true.
     Image,
+    // `style`: static asset allowed cross-site when `allow_cross_site_static_assets` is true.
     Style,
+    // `font`: static asset allowed cross-site when `allow_cross_site_static_assets` is true.
     Font,
+    // `empty`: `fetch()` / `XMLHttpRequest` / beacon destination.
     Empty,
+    // Unrecognized, empty, absent, or duplicated `Sec-Fetch-Dest` value.
     Other,
 }
 
+// Specific policy rule that caused `CsrfDecision.RejectForbidden`.
+// Format as text with `csrf_reject_reason_to_string`.
 enum CsrfRejectReason {
+    // Cross-site (or `Unknown` site) request used an unsafe method without a trusted origin.
     CrossSiteStateMutation,
+    // Same-site unsafe method rejected because `allow_same_site` is false and origin untrusted.
     DisallowedSameSiteSubdomain,
+    // Same-site or cross-site request targeted an embedding destination (`iframe`, `frame`,
+    // `embed`, `object`, or `script`).
     CrossSiteFramingOrXssi,
+    // Cross-site safe non-navigation request targeted a non-static-asset destination (or static
+    // assets are disabled in `CrossOriginGuard`).
     CrossSiteUnauthorizedSubresource,
+    // Fallback `Origin`/`Referer` host or scheme did not match `target_host`/`target_scheme` on
+    // an unsafe request and the origin is not in `trusted_origins`.
     OriginHostMismatch,
+    // Unsafe request carried a `Cookie` header without `Sec-Fetch-Site`, `Origin`, or `Referer`.
     MissingBrowserHeadersWithSessionCookie,
+    // Sensitive navigation route lacked `Sec-Fetch-User: ?1` while
+    // `require_user_activation_on_sensitive_nav` is true.
     MissingUserActivationOnSensitiveNav,
 }
 
+// Authorization verdict returned by `evaluate_fetch_metadata` and `evaluate_request_csrf`.
+// Check with `is_allowed(decision)` when you do not need to distinguish exempt routes.
 enum CsrfDecision {
+    // Request satisfied Fetch Metadata or fallback origin/referer policy.
     Allow,
+    // Request violated isolation policy; respond with HTTP 403 and log/inspect `reason`.
     RejectForbidden { reason: CsrfRejectReason },
+    // Request path matched `CrossOriginGuard.exempt_paths` on a `/` segment boundary and bypassed
+    // Fetch Metadata checks.
     AllowExempt,
 }
 
+// Target URI scheme passed to `extract_fetch_context` and `evaluate_request_csrf` for fallback
+// `Origin`/`Referer` comparison. Defaults to `Https`.
 enum CsrfTargetScheme {
+    // Expect `https://` in fallback `Origin`/`Referer` (strips default port `:443`).
     Https,
+    // Expect `http://` in fallback `Origin`/`Referer` (strips default port `:80`).
     Http,
 }
 
@@ -237,6 +296,7 @@ fn validate_csrf_token(cookie_token: const u8[:], request_token: const u8[:]) ->
 
 // Masks a CSRF token using a one-time pad XOR mask into out: [mask (N bytes) | masked_secret (N bytes)].
 // Rejects tokens < 16 bytes and all-zero masks (AUTH-21).
+// Use `generate_masked_csrf_token` unless supplying an explicit mask (e.g., deterministic tests).
 fn mask_csrf_token<B>(mask: const u8[:], raw_secret: const u8[:], out: B&) -> bool {
     guard mask.len >= MIN_CSRF_TOKEN_LEN && mask.len == raw_secret.len else { return false; }
     guard is_nonzero_csrf_mask(mask) else { return false; }
@@ -318,6 +378,7 @@ fn extract_origin_from_url(url_or_origin: const u8[:]) -> const u8[:] {
 
 // Extracts host from URL or Origin string (RFC 6454 / RFC 3986).
 // Requires valid http:// or https:// scheme prefix; returns empty slice for opaque origins (e.g. "null").
+// Default ports (`:443` for https, `:80` for http) are stripped via `extract_origin_from_url`.
 //
 // Example:
 //   url_or_origin = "https://example.com:8080/path"
@@ -433,7 +494,8 @@ fn extract_fetch_context<Req>(
 }
 
 // Evaluates Fetch Metadata CSRF policy directly against an incoming request.
-// Fast-paths safe methods (`GET`, `HEAD`, `OPTIONS`, `QUERY`) when `Sec-Fetch-Site` is not cross-site.
+// Fast-paths safe methods (`GET`, `HEAD`, `OPTIONS`, `QUERY`) when `!is_sensitive_nav`,
+// `guard_cfg.exempt_paths.len == 0`, and `Sec-Fetch-Site` is `SameOrigin`, `None`, or `Missing`.
 fn evaluate_request_csrf<Req>(
     guard_cfg:        const CrossOriginGuard&,
     req:              const Req&,

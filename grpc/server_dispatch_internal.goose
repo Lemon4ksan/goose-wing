@@ -502,9 +502,15 @@ struct GrpcH2StreamSlot {
     pending_wu:              u32                 = 0,
 }
 
+// Classification of a HEADERS (+ optional CONTINUATION) block inside GrpcH2MuxState.
+// Default on GrpcH2MuxState.cont_kind is InitialOpen.
 enum MuxHeaderKind {
+    // Opening HEADERS on a new odd client stream without END_STREAM; expects DATA/trailers later.
     InitialOpen,
+    // Opening HEADERS on a new odd client stream with END_STREAM already set (empty request body).
     InitialEndStream,
+    // Trailing HEADERS on an existing stream. handle_mux_headers_frame requires END_STREAM;
+    // finish_mux_header_block rejects :method and :path pseudo-headers with GOAWAY(PROTOCOL_ERROR).
     Trailers,
 }
 

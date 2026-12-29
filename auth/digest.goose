@@ -122,7 +122,9 @@ fn serialize_digest_auth<B>(
     return true;
 }
 
-// RFC 7616 Section 3.3: Synchronizes stored challenge with incoming `stale=true` nonce and resets `nc` to 1.
+// RFC 7616 Section 3.3: Updates stored with an already-parsed incoming challenge carrying
+// stale=true and resets nc to 1 (rejecting realm mismatches and auth-int -> auth downgrades).
+// Use refresh_digest_stale_nonce when starting from a raw WWW-Authenticate header string.
 // Defense(rfc-parity): Allows empty creds.password during stale-nonce sync; requiring
 // password.len > 0 breaks RFC 7616 Section 3.4 passwd = *OCTET accounts accepted by
 // compute_digest_response.
@@ -168,7 +170,8 @@ fn sync_digest_stale_challenge(
     return true;
 }
 
-// Parses a `WWW-Authenticate` header on 401 retry and updates `stored` + `nc` when `stale=true`.
+// Parses a raw WWW-Authenticate header on a 401 stale=true retry and delegates to
+// sync_digest_stale_challenge to update stored and reset nc to 1.
 fn refresh_digest_stale_nonce(
     stored:     DigestChallenge&,
     raw_header: const u8[:],

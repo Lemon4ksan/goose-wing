@@ -34,10 +34,17 @@ namespace rfc = wing_rfc;
 
 const DNS_CACHE_CAPACITY: i64 = 128;
 
+// Freshness classification returned by DNS Cache and AddrCache lookups (RFC 1035, 2308, 5861).
+// Cache evaluates all three states (positive entries can be Stale during stale_ttl_sec grace).
+// AddrCache never returns Stale; it returns only Fresh or Expired.
 enum CacheStatus {
-    Fresh,   // Within TTL
-    Stale,   // Expired past TTL, but within stale-while-revalidate window
-    Expired, // Beyond stale window or not found
+    // Elapsed time since inserted_at_sec is strictly less than the effective TTL. Safe to serve directly.
+    Fresh,
+    // Positive Cache entry is past TTL but within ttl + stale_ttl_sec. May be served while revalidating.
+    // Never returned for negative entries or by AddrCache.
+    Stale,
+    // Entry is absent, past its stale window, has zero TTL, or inserted_at_sec is ahead of now_sec.
+    Expired,
 }
 
 struct CacheEntry {
@@ -66,6 +73,8 @@ struct Cache {
 }
 
 // Looks up a cached entry (positive or RFC 2308 negative) by domain and query type (read-only).
+// Unlike lookup_mut, does not update lru_tick/LRU order and does not invalidate expired entries.
+// Returns (null, Expired) when missing or expired.
 fn lookup(
     cache:   const Cache&,
     domain:  const u8[:],
@@ -81,7 +90,7 @@ fn lookup(
 }
 
 // Looks up a cached entry (positive or RFC 2308 negative), updating `lru_tick` and LRU recency on hit.
-// Lazily invalidates expired matches.
+// Unlike lookup, lazily detaches and marks Expired matches invalid on lookup.
 fn lookup_mut(
     cache:   Cache&,
     domain:  const u8[:],
@@ -539,6 +548,8 @@ fn addr_cache_insert(cache: AddrCache&, entry: const AddrCacheEntry&) -> bool {
 }
 
 // Looks up a cached address entry in O(1) without mutating LRU state.
+// Unlike Cache.lookup, never returns Stale and also falls back to a fresh NXDOMAIN for the
+// paired A/AAAA qtype when the exact qtype misses.
 checkfree fn addr_cache_lookup(
     cache:   const AddrCache&,
     domain:  const u8[:],
@@ -574,6 +585,7 @@ checkfree fn addr_cache_lookup(
 }
 
 // Looks up a cached address entry in O(1), promoting fresh hits to MRU tail and evicting expired slots.
+// Unlike Cache.lookup_mut, never returns Stale and checks the paired A/AAAA qtype for fresh NXDOMAIN.
 checkfree fn addr_cache_lookup_mut(
     cache:   AddrCache&,
     domain:  const u8[:],

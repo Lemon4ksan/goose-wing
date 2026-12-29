@@ -124,14 +124,25 @@ fn has_subprotocol_token(list: const u8[:], target: const u8[:]) -> bool {
     return false;
 }
 
-// Client-side RFC 6455 §4.1 handshake verification error codes.
+// Client-side RFC 6455 §4.1 handshake verification error codes returned by
+// `validate_client_upgrade_response`. Server-side `ws_upgrade_request` sets HTTP status codes
+// directly on `out_resp` instead of returning `WsError`.
 enum WsError {
+    // Server 101 Switching Protocols response passed all WebSocket upgrade checks.
     None,
+    // Response status code was not `101`.
     InvalidStatusCode,
+    // Response lacked an `Upgrade: websocket` header token.
     MissingUpgradeHeader,
+    // Response lacked a `Connection: upgrade` header token.
     MissingConnectionHeader,
+    // `Sec-WebSocket-Accept` was missing, duplicated, or did not match the SHA-1 digest of
+    // `client_key` plus the RFC 6455 GUID.
     InvalidAcceptKey,
+    // `Sec-WebSocket-Protocol` was duplicated, contained a comma, was unsolicited, or did not
+    // match a token in `offered_protocols`.
     InvalidSubprotocol,
+    // Response negotiated a `Sec-WebSocket-Extensions` value not permitted by `offered_extensions`.
     InvalidExtension,
 }
 
@@ -231,6 +242,7 @@ fn ws_upgrade_request(
 
 // Validates a WebSocket upgrade request against a configured `security::CorsPolicy` Origin allowlist
 // before producing `101 Switching Protocols` (or `403 Forbidden` on disallowed Origin).
+// Prefer this over `ws_upgrade_request` when allowing multiple origin patterns via `CorsPolicy`.
 fn ws_upgrade_request_with_policy(
     req:         const http::Request&,
     out_resp:    http::Response&,
