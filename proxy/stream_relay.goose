@@ -529,7 +529,7 @@ struct StreamRelayConfig {
 // RelayStepStatus reports the outcome of one non-blocking pump iteration in the
 // bidirectional transport relay.
 enum RelayStepStatus {
-    // At least one byte was read or written in either direction; pump again.
+    // Bytes were read or written, or an endpoint signaled EOF in either direction; pump again.
     Progress,
     // No progress this step and relay not finished (socket would block, or rate-limit budget
     // exhausted without attempting a write). One direction may already be complete; wait for

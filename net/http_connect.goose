@@ -38,9 +38,11 @@ enum ConnectTunnelError {
     // Proxy returned 407 Proxy Authentication Required. Close socket and retry
     // only on a fresh connection with credentials.
     ProxyAuthRequired,
-    // Invalid target/request, transport send/recv failure, non-2xx/non-407
-    // status code, or exceeding the 5-block response budget (5 blocks total
-    // including the final response: 4x 100 + 200 succeeds; 5x 100 + 200 fails).
+    // Invalid target/request, transport send failure, non-2xx/non-407 status
+    // code, or exceeding the 5-block response budget (5 blocks total including
+    // the final response: 4x 100 + 200 succeeds; 5x 100 + 200 fails). Receive
+    // failures pass the buffered bytes to the verifier, so an empty or partial
+    // reply yields InvalidStatusLine or MalformedHeaders instead.
     ConnectFailed,
     // Trailing bytes appeared after the 2xx CRLFCRLF header block (or
     // sink_buffered_bytes > 0), or response exceeded the 4096-byte buffer.

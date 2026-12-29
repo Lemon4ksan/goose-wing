@@ -519,7 +519,9 @@ enum MultipartStreamState {
 enum MultipartStreamEvent {
     // Need more input via `feed_multipart_stream` (or `finish_multipart_stream` at EOF).
     NeedMore,
-    // A new part's metadata and headers were populated in `out_part`; expect `PartData` next.
+    // A new part's metadata and headers were populated in `out_part`. Expect zero or more
+    // `PartData` events before `PartEnd` (with `NeedMore` possible between reads; empty parts
+    // transition directly to `PartEnd`).
     PartHeader,
     // `out_data` was cleared and replaced with the current chunk of the part body. Copy each chunk
     // out before the next step if you need to accumulate the full body.

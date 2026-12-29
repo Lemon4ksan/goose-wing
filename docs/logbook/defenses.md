@@ -494,20 +494,20 @@ manually.
 
 ## connect-err-poison
 
-- [net/http_connect.goose:160](../../net/http_connect.goose#L160) (`should_close_connection_on_connect_error`):
+- [net/http_connect.goose:162](../../net/http_connect.goose#L162) (`should_close_connection_on_connect_error`):
   Marks failed or 407 CONNECT sockets for closure so untrusted proxy state
   cannot return to pool.
 
 ## connect-header-snapshot
 
-- [net/http_connect.goose:86](../../net/http_connect.goose#L86) (`sanitize_tunnel_headers_for_origin`):
+- [net/http_connect.goose:88](../../net/http_connect.goose#L88) (`sanitize_tunnel_headers_for_origin`):
   Checks Connection nominations against an immutable copy and zeroizes
   scratch/raw_buf on compaction; in-place writes corrupt Connection values and
   leak Proxy-Authorization.
 
 ## connect-prefix-smuggle
 
-- [net/http_connect.goose:117](../../net/http_connect.goose#L117) (`verify_connect_tunnel_response`):
+- [net/http_connect.goose:119](../../net/http_connect.goose#L119) (`verify_connect_tunnel_response`):
   Fails closed with TunnelBufferedTooManyBytes on trailing bytes after CONNECT
   200 CRLFCRLF and rejects non-200 replies.
 
@@ -1264,7 +1264,7 @@ manually.
 - [http2/connection.goose:635](../../http2/connection.goose#L635) (`validate_data_stream_state`):
   Rejects non-empty DATA frames on 205 and any DATA on 204/304/1xx responses
   (RFC 9113 §8.1.1, RFC 9110 §15.3.6); empty 205 completion DATA stays valid.
-- [proxy/h2_upstream.goose:1914](../../proxy/h2_upstream.goose#L1914) (`validate_up_data_stream_state`):
+- [proxy/h2_upstream.goose:1916](../../proxy/h2_upstream.goose#L1916) (`validate_up_data_stream_state`):
   Rejects upstream DATA frames on 204/205/304/1xx responses before queuing body
   events so the proxy cannot forward content for bodyless statuses.
 
@@ -1457,7 +1457,7 @@ manually.
 
 ## h2-up-ev-slice-lifetime
 
-- [proxy/h2_upstream.goose:333](../../proxy/h2_upstream.goose#L333) (`h2_upstream_trim_pools_locked`):
+- [proxy/h2_upstream.goose:335](../../proxy/h2_upstream.goose#L335) (`h2_upstream_trim_pools_locked`):
   Keeps `g_h2_up_slots` arena backing alive across close because
   `h2_upstream_poll_event` returns `ev.data` slices into `slot.ev_data_buf`
   (§5.1); slot buffers are zeroized and reset on release in `h2_upstream_close`.
@@ -1993,7 +1993,7 @@ manually.
 
 ## multipart-cte-and-mem
 
-- [http/multipart.goose:896](../../http/multipart.goose#L896) (`parse_multipart`):
+- [http/multipart.goose:898](../../http/multipart.goose#L898) (`parse_multipart`):
   Rejects Content-Transfer-Encoding (RFC 7578 Section 4.7) and counts part
   header bytes toward max_memory_bytes.
 
@@ -2422,7 +2422,7 @@ manually.
 
 ## range-len-cap
 
-- [http/multipart.goose:1064](../../http/multipart.goose#L1064) (`parse_range_header`):
+- [http/multipart.goose:1066](../../http/multipart.goose#L1066) (`parse_range_header`):
   Rejects Range headers over 1024 bytes with ExceededMaxRanges to prevent
   multi-range CPU floods.
 
@@ -2867,7 +2867,7 @@ manually.
 
 ## stream-close-eol
 
-- [http/multipart.goose:733](../../http/multipart.goose#L733):
+- [http/multipart.goose:735](../../http/multipart.goose#L735):
   Unlike buffered parse_multipart, streaming cannot accept bare "--" or
   "--<LWS>" until EOF is signaled or CRLF/LF arrives, or suffixes get truncated.
 

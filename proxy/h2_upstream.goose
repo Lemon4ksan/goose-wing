@@ -124,7 +124,9 @@ enum H2UpstreamEventKind {
     ResponseTrailers,
     // Response stream ended cleanly (`END_STREAM` received).
     ResponseEnd,
-    // Peer sent `RST_STREAM` for `stream_id`; `error_code` holds the H2 error code.
+    // `RST_STREAM` for `stream_id` (either received from the peer or sent locally on a
+    // stream-level protocol error such as a zero `WINDOW_UPDATE` increment); `error_code` holds
+    // the H2 error code.
     StreamReset,
     // Peer sent `GOAWAY`; `last_stream_id` and `error_code` report the peer shutdown state.
     GoAway,
