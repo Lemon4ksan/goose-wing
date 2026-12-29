@@ -1890,10 +1890,10 @@ manually.
 
 ## lock-order
 
-- [tls/backend_pure_internal.goose:1753](../../tls/backend_pure_internal.goose#L1753):
+- [tls/backend_pure_internal.goose:1767](../../tls/backend_pure_internal.goose#L1767):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
-- [tls/backend_pure_internal.goose:1986](../../tls/backend_pure_internal.goose#L1986):
+- [tls/backend_pure_internal.goose:2000](../../tls/backend_pure_internal.goose#L2000):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
 
@@ -2288,9 +2288,9 @@ manually.
 
 ## pure-tls-scaling
 
-- [tls/backend_pure_internal.goose:1938](../../tls/backend_pure_internal.goose#L1938):
+- [tls/backend_pure_internal.goose:1952](../../tls/backend_pure_internal.goose#L1952):
   Seal app-data outside global TLS_LOCK_* once `in_step` pins this slot.
-- [tls/backend_pure_internal.goose:2335](../../tls/backend_pure_internal.goose#L2335):
+- [tls/backend_pure_internal.goose:2349](../../tls/backend_pure_internal.goose#L2349):
   Decrypt app-data records outside global TLS_LOCK_* once `in_step` pins this
   slot.
 
@@ -2464,7 +2464,7 @@ manually.
 
 ## reassembly-overhead
 
-- [tls/backend_pure_internal.goose:1271](../../tls/backend_pure_internal.goose#L1271) (`pure_decrypt_one_hs_record_buf`):
+- [tls/backend_pure_internal.goose:1273](../../tls/backend_pure_internal.goose#L1273) (`pure_decrypt_one_hs_record_buf`):
   Checks decrypted dec_len against hs_plain capacity after AEAD open; checking
   pre-decrypt ciphertext length rejects valid near-cap multi-record flights (RFC
   8446 Section 5.1).
@@ -2924,7 +2924,7 @@ manually.
 
 ## tls-app-fatal-alert
 
-- [tls/backend_pure_internal.goose:2008](../../tls/backend_pure_internal.goose#L2008) (`pure_seal_app_fatal_alert`):
+- [tls/backend_pure_internal.goose:2022](../../tls/backend_pure_internal.goose#L2022) (`pure_seal_app_fatal_alert`):
   Sets slot.last_alert and seals an RFC 8446 Section 6.2 encrypted fatal alert
   onto io.wire_out before latching fatal closure so peers receive the exact
   alert code.
@@ -2963,7 +2963,7 @@ manually.
 
 ## tls-fatal-latch
 
-- [tls/backend_pure_internal.goose:2193](../../tls/backend_pure_internal.goose#L2193) (`mark_pure_slot_fatal`):
+- [tls/backend_pure_internal.goose:2207](../../tls/backend_pure_internal.goose#L2207) (`mark_pure_slot_fatal`):
   Latches slot.stage=Failed alongside slot.peer_closed, cs.peer_closed, and
   cs.fatal_closed so write_app and close_notify refuse sealing after fatal read
   errors (RFC 8446 Section 6.2).

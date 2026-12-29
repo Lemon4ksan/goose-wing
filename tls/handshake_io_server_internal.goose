@@ -670,13 +670,12 @@ fn generate_server_handshake_keys_for_group(
     out_server_share.clear();
     core::secure_zeroize_slice(out_ecdhe_secret[..]);
     out_ecdhe_secret.clear();
-    guard random_bytes_32_checked(out_random) else { return false; }
 
     if selected_group == rfc::GROUP_X25519 {
         guard client_share.len == 32 else { return false; }
         var server_priv: u8[32] = [0; 32];
         defer core::secure_zeroize_32(server_priv);
-        guard random_bytes_32_checked(server_priv) else { return false; }
+        guard random_bytes_64_checked(out_random, server_priv) else { return false; }
         var cli_pub: u8[32] = [0; 32];
         core::ct_copy_bytes(cli_pub[..], client_share);
         let srv_pub = core::x25519_base_scalarmult(server_priv);
@@ -688,6 +687,8 @@ fn generate_server_handshake_keys_for_group(
         committed = true;
         return true;
     }
+
+    guard random_bytes_32_checked(out_random) else { return false; }
 
     if selected_group == rfc::GROUP_SECP256R1 {
         guard derive_server_p256_ecdhe(client_share, out_server_share, out_ecdhe_secret) else {

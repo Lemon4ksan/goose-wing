@@ -362,8 +362,58 @@ fn check_rfc8448_trace() {
     assert(!replay_ok && replay_alert == tls::Alert.BadRecordMac);
 }
 
+fn check_precomputed_zero_psk_secrets() {
+    let z256: u8[32] = [0; 32];
+    let e256 = core::hkdf_extract(z256[..], z256[..]);
+    assert(core::ct_eq_bytes(e256[..], tls_internal::ZERO_PSK_EARLY_SHA256[..32]));
+    var rb256: u8[32] = [0; 32];
+    var dv256: u8[32] = [0; 32];
+    assert(tls_internal::derive_secret(
+        tls_internal::HASH_SHA256, 32, e256[..], "res binder", [], rb256[..],
+    ));
+    assert(tls_internal::derive_secret(
+        tls_internal::HASH_SHA256, 32, e256[..], "derived", [], dv256[..],
+    ));
+    assert(core::ct_eq_bytes(rb256[..], tls_internal::ZERO_PSK_RES_BINDER_SHA256[..32]));
+    assert(core::ct_eq_bytes(dv256[..], tls_internal::ZERO_PSK_DERIVED_SHA256[..32]));
+
+    let z384: u8[48] = [0; 48];
+    let e384 = core::hkdf_extract_384(z384[..], z384[..]);
+    assert(core::ct_eq_bytes(e384[..], tls_internal::ZERO_PSK_EARLY_SHA384[..48]));
+    var rb384: u8[48] = [0; 48];
+    var dv384: u8[48] = [0; 48];
+    assert(tls_internal::derive_secret(
+        tls_internal::HASH_SHA384, 48, e384[..], "res binder", [], rb384[..],
+    ));
+    assert(tls_internal::derive_secret(
+        tls_internal::HASH_SHA384, 48, e384[..], "derived", [], dv384[..],
+    ));
+    assert(core::ct_eq_bytes(rb384[..], tls_internal::ZERO_PSK_RES_BINDER_SHA384[..48]));
+    assert(core::ct_eq_bytes(dv384[..], tls_internal::ZERO_PSK_DERIVED_SHA384[..48]));
+
+    var ks256, ok256 = tls_internal::ks_init(rfc::TLS_CIPHER_AES_128_GCM_SHA256);
+    assert(ok256 && tls_internal::ks_init_early_secret(ks256, []));
+    assert(ks256.is_zero_psk);
+    assert(core::ct_eq_bytes(ks256.current_secret[..32], e256[..]));
+    assert(core::ct_eq_bytes(ks256.binder_key[..32], rb256[..]));
+
+    var ks384, ok384 = tls_internal::ks_init(rfc::TLS_CIPHER_AES_256_GCM_SHA384);
+    assert(ok384 && tls_internal::ks_init_early_secret(ks384, []));
+    assert(ks384.is_zero_psk);
+    assert(core::ct_eq_bytes(ks384.current_secret[..48], e384[..]));
+    assert(core::ct_eq_bytes(ks384.binder_key[..48], rb384[..]));
+    let ecdhe: u8[32] = [0x42; 32];
+    let exp_hs384 = core::hkdf_extract_384(dv384[..], ecdhe[..]);
+    assert(tls_internal::ks_advance_to_handshake(ks384, ecdhe[..]));
+    assert(!ks384.is_zero_psk);
+    assert(core::ct_eq_bytes(ks384.current_secret[..48], exp_hs384[..]));
+    // CHECK: OK precomputed zero-PSK SHA-256 and SHA-384 secrets match live HKDF
+    print("OK precomputed zero-PSK SHA-256 and SHA-384 secrets match live HKDF");
+}
+
 fn main() {
     check_rfc8448_trace();
+    check_precomputed_zero_psk_secrets();
     // CHECK: OK RFC 8448 Section 3 TLS 1.3 trace verified
     print("OK RFC 8448 Section 3 TLS 1.3 trace verified");
 }

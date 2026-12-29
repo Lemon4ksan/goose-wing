@@ -723,12 +723,13 @@ fn pure_store_client_ech_retry_configs(slot: PureTlsSlot&, data: const u8[:]) {
 }
 
 fn alloc_pure_hs_scratch() -> i32 {
-    let h, ok = core::nest_arena_acquire(
+    let h, ok = core::nest_arena_acquire_with(
         g_pure_tls_hs_pool,
         g_pure_tls_hs_pool_fs,
         MAX_PURE_TLS_SLOTS as! i32,
-        PureTlsHsScratch { .. },
-    );
+    ) { hs =>
+        reset_pure_hs_scratch_light(hs);
+    };
     guard ok && h.slot_idx >= 0 && h.slot_idx < g_pure_tls_hs_pool.len else { return -1; }
     return h.slot_idx as! i32;
 }
@@ -901,12 +902,13 @@ fn alloc_pure_tls_slot() -> i32, u32 {
     if g_pure_tls_slots_fs.next_gen == 0 || g_pure_tls_slots_fs.next_gen >= 0xFFFFFFFF {
         g_pure_tls_slots_fs.next_gen = 1;
     }
-    let h, ok = core::nest_arena_acquire(
+    let h, ok = core::nest_arena_acquire_with(
         g_pure_tls_slots,
         g_pure_tls_slots_fs,
         MAX_PURE_TLS_SLOTS as! i32,
-        PureTlsSlot { hs_scratch_idx: hs_idx, .. },
-    );
+    ) { slot =>
+        slot.hs_scratch_idx = hs_idx;
+    };
     guard ok && h.slot_idx >= 0 && h.slot_idx < g_pure_tls_slots.len else {
         release_pure_hs_scratch_by_idx(hs_idx);
         return -1, 0;
@@ -1574,31 +1576,42 @@ fn pure_derive_hs_traffic_keys(
     ecdhe_secret: const u8[:],
     early_ikm:    const u8[:] = "",
 ) -> bool {
-    var ks, ok_ks = ks_init(slot.cipher_suite);
-    defer ks_zeroize(ks);
-    guard ok_ks &&
-        ks_init_early_secret(ks, early_ikm) &&
-        ks_advance_to_handshake(ks, ecdhe_secret) else {
+    var committed = false;
+    defer if !committed { ks_zeroize(slot.ks); };
+    ks_zeroize(slot.ks);
+    let suite = slot.cipher_suite;
+    if suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 || suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 {
+        slot.ks.cipher_suite = suite;
+        slot.ks.hash_id = HASH_SHA256;
+        slot.ks.hash_len = rfc::tls13_cipher_suite_hash_len(suite);
+    } else if suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 {
+        slot.ks.cipher_suite = suite;
+        slot.ks.hash_id = HASH_SHA384;
+        slot.ks.hash_len = rfc::tls13_cipher_suite_hash_len(suite);
+    } else {
+        return false;
+    }
+    guard ks_init_early_secret(slot.ks, early_ikm) &&
+        ks_advance_to_handshake(slot.ks, ecdhe_secret) else {
         return false;
     }
     var ch_sh_hash: u8[..48] = [];
-    transcript_current_hash(slot.transcript, ks.hash_id, ch_sh_hash);
-    guard ks_derive_handshake_traffic(ks, ch_sh_hash[..]) else {
+    transcript_current_hash(slot.transcript, slot.ks.hash_id, ch_sh_hash);
+    guard ks_derive_handshake_traffic(slot.ks, ch_sh_hash[..]) else {
         return false;
     }
-    let klen_u16 = rfc::tls13_cipher_suite_key_len(slot.cipher_suite);
+    let klen_u16 = rfc::tls13_cipher_suite_key_len(suite);
     let klen = klen_u16 as i64;
-    let hlen = ks.hash_len as i64;
+    let hlen = slot.ks.hash_len as i64;
     guard klen >= 0 && klen <= 32 && hlen >= 0 && hlen <= 48 else { return false; }
-    let tx_sec = if slot.is_server { ks.server_hs_traffic[..hlen] } else { ks.client_hs_traffic[..hlen] };
-    let rx_sec = if slot.is_server { ks.client_hs_traffic[..hlen] } else { ks.server_hs_traffic[..hlen] };
-    let ok_tx = ks_derive_key_iv(ks.hash_id, tx_sec, klen_u16, slot.hs_tx_key[..klen], slot.hs_tx_iv);
-    let ok_rx = ks_derive_key_iv(ks.hash_id, rx_sec, klen_u16, slot.hs_rx_key[..klen], slot.hs_rx_iv);
+    let tx_sec = if slot.is_server { slot.ks.server_hs_traffic[..hlen] } else { slot.ks.client_hs_traffic[..hlen] };
+    let rx_sec = if slot.is_server { slot.ks.client_hs_traffic[..hlen] } else { slot.ks.server_hs_traffic[..hlen] };
+    let ok_tx = ks_derive_key_iv(slot.ks.hash_id, tx_sec, klen_u16, slot.hs_tx_key[..klen], slot.hs_tx_iv);
+    let ok_rx = ks_derive_key_iv(slot.ks.hash_id, rx_sec, klen_u16, slot.hs_rx_key[..klen], slot.hs_rx_iv);
     guard ok_tx && ok_rx else {
         return false;
     }
     slot.key_len = klen_u16;
-    slot.ks = ks;
     slot.hs_tx_seq = 0;
     slot.hs_rx_seq = 0;
     slot.hs_keys_active = true;
@@ -1609,6 +1622,7 @@ fn pure_derive_hs_traffic_keys(
             emit_tls13_hs_keylog(hs.keylog_file[..], slot.client_random, slot.ks);
         }
     }
+    committed = true;
     return true;
 }
 
@@ -1793,10 +1807,10 @@ fn pure_server_emit_nst_if_enabled(slot: PureTlsSlot&) {
     }
     let hlen = slot.ks.hash_len as i64;
     guard hlen >= 0 && hlen <= 48 && (hlen == 32 || hlen == 48) else { return; }
-    var nonce:     u8[8] = [0; 8];
-    var age_bytes: u8[4] = [0; 4];
-    guard core::csprng_fill(nonce[..]) && core::csprng_fill(age_bytes[..]) else { return; }
-    let age_add = goose_core::read_be_u32(age_bytes[..], 0);
+    var rnd12: u8[12] = [0; 12];
+    guard core::csprng_fill(rnd12[..]) else { return; }
+    let nonce = rnd12[..8];
+    let age_add = goose_core::read_be_u32(rnd12[..], 8);
 
     var psk: u8[48] = [0; 48];
     defer core::secure_zeroize_48(psk);

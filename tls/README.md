@@ -485,8 +485,11 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `should_route_to_pure_backend` | `tls/backend_native_internal.goose` | Decides whether `cfg` requires the PureGoose TLS 1.3 backend |
 | `sync_endpoint_hs_status` | `tls/backend_native_internal.goose` | Syncs `established` and `peer_closed` flags after handshake step |
 | `sync_endpoint_peer_close` | `tls/backend_native_internal.goose` | Syncs `peer_closed` on `Closed` or `UnexpectedEof` status |
+| `extract_ch_sni_fast` | `tls/backend_pure_hs_internal.goose` | Zero-alloc ClientHello SNI scanner for deferred credential lookup |
 | `open_endpoint_with_role` | `tls/backend_pure_hs_internal.goose` | Opens a PureGoose sans-IO `TlsEndpoint` for client or server role |
+| `pure_build_finished_msg` | `tls/backend_pure_hs_internal.goose` | Formats a framed TLS 1.3 Finished handshake message |
 | `pure_check_zero_rtt_replay` | `tls/backend_pure_hs_internal.goose` | Checks a 0-RTT ticket ID against the global strike register |
+| `pure_flight_push_hs_msg` | `tls/backend_pure_hs_internal.goose` | Buffers server handshake messages into one 16 KiB TLS 1.3 record |
 | `pure_step_handshake_loop` | `tls/backend_pure_hs_internal.goose` | Advances the PureGoose client or server handshake state machine |
 | `alloc_pure_peer_cert_slot_mt` | `tls/backend_pure_internal.goose` | Allocates a peer certificate storage slot for a PureGoose endpoint |
 | `alloc_pure_tls_slot` | `tls/backend_pure_internal.goose` | Allocates a generation-tagged `PureTlsSlot` from the Nest arena |
@@ -841,6 +844,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `ensure_cipher_slot_aux_locked` | `tls/session_internal.goose` | Lazily allocates `CipherSlotAux` for a live slot (locked) |
 | `peek_ciphertext_record_len` | `tls/session_internal.goose` | Reads header length of next TLS ciphertext record in `rem` |
 | `random_bytes_32_checked` | `tls/session_internal.goose` | Fills 32 bytes from OS CSPRNG failing closed on error |
+| `random_bytes_64_checked` | `tls/session_internal.goose` | Fills two 32-byte buffers from one OS CSPRNG call and lock |
 | `select_tls_outbound_chunk_len` | `tls/session_internal.goose` | Chooses outbound TLS record chunk length for pacing |
 | `tls_drain_rx_buf` | `tls/session_internal.goose` | Copies staged decrypted plaintext from slot aux to `dst` |
 | `tls_stage_rx_buf_locked` | `tls/session_internal.goose` | Stages overflow decrypted plaintext in slot aux (locked) |
