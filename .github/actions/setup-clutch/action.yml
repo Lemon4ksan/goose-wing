@@ -1,0 +1,87 @@
+name: Setup clutch C-backend driver (v0.2.1)
+description: Downloads, SHA256-verifies, and caches Lemon4ksan/clutch v0.2.1 for sharded cached C builds.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache clutch v0.2.1 binary
+      id: clutch_cache
+      if: (runner.os == 'Linux' && runner.arch == 'X64') || (runner.os == 'macOS' && runner.arch == 'ARM64') || (runner.os == 'Windows' && runner.arch == 'X64')
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/clutch-bin
+        key: clutch-v0.2.1-release-v2-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Download and verify clutch v0.2.1 (Unix)
+      if: steps.clutch_cache.outputs.cache-hit != 'true' && ((runner.os == 'Linux' && runner.arch == 'X64') || (runner.os == 'macOS' && runner.arch == 'ARM64'))
+      shell: bash
+      run: |
+        set -euo pipefail
+        VERSION="v0.2.1"
+        if [ "${{ runner.os }}" = "Linux" ]; then
+          ASSET="clutch-${VERSION}-linux-x64.tar.gz"
+          EXPECTED_SHA="2a1014b2ce5dc33369969493d88981d4b5778f4d77a8e98f4a72c2a32cbe4370"
+        else
+          ASSET="clutch-${VERSION}-macos-arm64.tar.gz"
+          EXPECTED_SHA="bc97758cf3f5a0ce3284ba95b208cce04359b59f758cb37817338d736ab88520"
+        fi
+        rm -rf "${RUNNER_TEMP}/clutch-bin"
+        mkdir -p "${RUNNER_TEMP}/clutch-bin"
+        curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+          -o "${RUNNER_TEMP}/${ASSET}" \
+          "https://github.com/Lemon4ksan/clutch/releases/download/${VERSION}/${ASSET}"
+        if command -v sha256sum >/dev/null 2>&1; then
+          echo "${EXPECTED_SHA}  ${RUNNER_TEMP}/${ASSET}" | sha256sum -c -
+        else
+          echo "${EXPECTED_SHA}  ${RUNNER_TEMP}/${ASSET}" | shasum -a 256 -c -
+        fi
+        tar -xzf "${RUNNER_TEMP}/${ASSET}" -C "${RUNNER_TEMP}/clutch-bin"
+        chmod +x "${RUNNER_TEMP}/clutch-bin/clutch"
+        rm -f "${RUNNER_TEMP}/${ASSET}"
+
+    - name: Download and verify clutch v0.2.1 (Windows)
+      if: steps.clutch_cache.outputs.cache-hit != 'true' && runner.os == 'Windows' && runner.arch == 'X64'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $version = "v0.2.1"
+        $asset = "clutch-$version-windows-x64.zip"
+        $expectedSha = "ce8d53bf6ccc1e8ab026fc1410c29a8845128686d047ba2925f3269401a7fde4"
+        $zipPath = Join-Path $env:RUNNER_TEMP $asset
+        $binDir = Join-Path $env:RUNNER_TEMP "clutch-bin"
+        Remove-Item -Recurse -Force $binDir -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+        curl.exe -fsSL --retry 5 --retry-delay 2 --retry-connrefused `
+          -o $zipPath `
+          "https://github.com/Lemon4ksan/clutch/releases/download/$version/$asset"
+        $actualSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+        if ($actualSha -ne $expectedSha) {
+          throw "SHA256 mismatch for ${asset}: expected $expectedSha, got $actualSha"
+        }
+        Expand-Archive -Path $zipPath -DestinationPath $binDir -Force
+        Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+
+    - name: Add clutch binary to PATH and export env
+      if: (runner.os == 'Linux' && runner.arch == 'X64') || (runner.os == 'macOS' && runner.arch == 'ARM64') || (runner.os == 'Windows' && runner.arch == 'X64')
+      shell: bash
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/clutch-bin"
+        echo "${BIN_DIR}" >> "$GITHUB_PATH"
+        if [ "${{ runner.os }}" = "Windows" ]; then
+          CLUTCH_EXE="${BIN_DIR}/clutch.exe"
+          echo "CLUTCH_BIN=${CLUTCH_EXE}" >> "$GITHUB_ENV"
+          echo "CLUTCH_REAL_CC=gcc" >> "$GITHUB_ENV"
+          echo "GOOSE_CC=${CLUTCH_EXE}" >> "$GITHUB_ENV"
+        elif [ "${{ runner.os }}" = "macOS" ]; then
+          CLUTCH_EXE="${BIN_DIR}/clutch"
+          chmod +x "${CLUTCH_EXE}"
+          echo "CLUTCH_BIN=${CLUTCH_EXE}" >> "$GITHUB_ENV"
+          echo "CLUTCH_REAL_CC=clang" >> "$GITHUB_ENV"
+        else
+          CLUTCH_EXE="${BIN_DIR}/clutch"
+          chmod +x "${CLUTCH_EXE}"
+          echo "CLUTCH_BIN=${CLUTCH_EXE}" >> "$GITHUB_ENV"
+          echo "CLUTCH_REAL_CC=gcc" >> "$GITHUB_ENV"
+        fi
+        "${CLUTCH_EXE}" version
