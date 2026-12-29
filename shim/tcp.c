@@ -5217,16 +5217,9 @@ int64_t wing_unix_seq_listen(wing_bytes_ro path, int32_t backlog) {
         slice_to_cstr(path, path_str, sizeof(path_str)) != 0 || path_str[0] == '\0') {
         return -1;
     }
-    struct stat st;
-    if (lstat(path_str, &st) == 0) {
-        if (!S_ISSOCK(st.st_mode)) {
-            errno = EEXIST;
-            return -1;
-        }
-        if (unlink(path_str) != 0) return -1;
-    } else if (errno != ENOENT) {
-        return -1;
-    }
+    // Defense(toctou-unix-bind): Bind directly without lstat()+unlink() (CWE-367).
+    // Kernel bind() is atomic and fails with EADDRINUSE if any entry already exists,
+    // avoiding symlink/regular-file replacement races between check and unlink.
     int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (s < 0) return -1;
     s = wing_avoid_fd_zero(s);

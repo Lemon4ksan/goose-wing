@@ -948,6 +948,33 @@ fn test_v08_net_os_primitives(t: lit::T&) {
     };
 }
 
+fn test_unix_seq_listen_no_toctou(t: lit::T&) {
+    t.run("CodeQL #1027: unix_seq_listen binds atomically without lstat+unlink TOCTOU") { sub =>
+        sub.assert_lt(net::unix_seq_listen("", 16), 0, "rejects empty path");
+        guard net_internal::detect_target_platform() == net_internal::TargetPlatform.Linux else {
+            return;
+        }
+        let existing_path = "tmp_wing_seq_toctou_existing.sock";
+        let _ = delete_file(existing_path);
+        defer { let _ = delete_file(existing_path); };
+        sub.require_true(write_file(existing_path, "keep"), "seed regular file at socket path");
+        sub.assert_lt(net::unix_seq_listen(existing_path, 16), 0, "refuses to bind over existing file");
+        var got: u8[>..] = [];
+        sub.assert_true(
+            read_file(existing_path, got) && got[..] == "keep",
+            "existing regular file remains intact (not unlinked)",
+        );
+
+        let sock_path = "tmp_wing_seq_toctou_bind.sock";
+        let _ = delete_file(sock_path);
+        defer { let _ = delete_file(sock_path); };
+        let lfd1 = net::unix_seq_listen(sock_path, 16);
+        sub.require_true(lfd1 > 0, "fresh AF_UNIX SOCK_SEQPACKET bind succeeds");
+        defer net::tcp_close(lfd1);
+        sub.assert_lt(net::unix_seq_listen(sock_path, 16), 0, "second bind fails with EADDRINUSE");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("Anti-Cut-Corners Wave 1 & Wave 2 Regression Suite");
     lit::run_case(runner, "1. DPDK/SmartNIC -ENOSYS Probes", test_driver_probes_return_enosys);
@@ -964,5 +991,6 @@ fn run() -> i32 {
     lit::run_case(runner, "12. Proxy H2 Max-Forwards & Event Purge", test_proxy_h2_max_forwards_and_ev_purge);
     lit::run_case(runner, "13. X.509 Cycle/SPKI & QUIC TLS Wipe", test_x509_cycle_spki_and_quic_tls_wipe);
     lit::run_case(runner, "14. v0.8 Net/OS Primitives (Items 1,2,6,7,8,11,12,13,20)", test_v08_net_os_primitives);
+    lit::run_case(runner, "15. unix_seq_listen Atomic Bind (CodeQL #1027)", test_unix_seq_listen_no_toctou);
     return if lit::finish(runner) { 0 } else { 1 };
 }
