@@ -768,6 +768,7 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `handle_connection_page_ring_scratch_h2` | `server/server.goose` | `wing_server` | Handles H2 connection over page-ring scratch |
 | `handle_connection_pipe` | `server/server.goose` | `wing_server` | Handles connection over `core` pipe streams |
 | `handle_connection_wire_pipelined_stream` | `server/server.goose` | `wing_server` | Runs pipelined H1/H2 wire turn loop |
+| `handle_connection_wire_pipelined_stream_append` | `server/server.goose` | `wing_server` | Appends pipelined H1/H2 wire responses without clearing output |
 | `handle_wire_pipelined_stream_inner` | `server/server.goose` | `wing_server` | Executes inner pipelined stream turn loop |
 | `handle_wire_pipelined_stream_reused` | `server/server.goose` | `wing_server` | Runs pipelined loop reusing request storage |
 | `has_ready_http1_request` | `server/server.goose` | `wing_server` | Checks buffer for complete HTTP/1.1 request |
