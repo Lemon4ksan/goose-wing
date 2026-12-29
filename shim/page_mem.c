@@ -45,6 +45,7 @@ int32_t wing_tcp_send(int64_t sock_fd, wing_bytes_ro data);
 #include <windows.h>
 #include <winsock2.h>
 #include <mswsock.h>
+#include <io.h>
 
 #elif defined(__APPLE__)
 #include <mach/mach.h>
@@ -714,5 +715,209 @@ int32_t wing_write_file_nofollow(wing_bytes_ro path, wing_bytes_ro data, int32_t
     }
     close(fd);
     return 0;
+#endif
+}
+
+typedef struct {
+#if defined(_WIN32)
+    HANDLE file_handle;
+#else
+    int file_fd;
+#endif
+} wing_file_writer_t;
+
+#define WING_FWRITER_MAX_SLOTS 256u
+static wing_hslot_t g_fwriter_slots[WING_FWRITER_MAX_SLOTS];
+static wing_htable_t g_fwriter_table = {WING_HT_LOCK_INIT, WING_FWRITER_MAX_SLOTS, 1u, 0u, g_fwriter_slots};
+
+static void fwriter_free_resources(wing_file_writer_t *fw) {
+    if (!fw) return;
+#if defined(_WIN32)
+    if (fw->file_handle && fw->file_handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(fw->file_handle);
+        fw->file_handle = INVALID_HANDLE_VALUE;
+    }
+#elif !defined(__wasm__)
+    if (fw->file_fd >= 0) {
+        close(fw->file_fd);
+        fw->file_fd = -1;
+    }
+#endif
+    free(fw);
+}
+
+int32_t wing_file_writer_open(wing_bytes_ro path, int32_t mode, uint64_t *out_handle) {
+    if (!out_handle || !path.data || path.len <= 0 || path.len >= 4096 ||
+        memchr(path.data, 0, (size_t)path.len) != NULL) {
+        return -1;
+    }
+    if (mode < 0 || mode > 2) {
+        return -1;
+    }
+    *out_handle = 0;
+#if defined(__wasm__)
+    (void)mode;
+    return -1;
+#elif defined(_WIN32)
+    char path_buf[4096];
+    memcpy(path_buf, path.data, (size_t)path.len);
+    path_buf[path.len] = '\0';
+    wchar_t wpath[4096];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path_buf, -1, wpath, 4096) <= 0) {
+        return -1;
+    }
+    DWORD attrs = GetFileAttributesW(wpath);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return -1;
+    }
+    DWORD access = (mode == 1) ? FILE_APPEND_DATA : GENERIC_WRITE;
+    DWORD disp = (mode == 2) ? CREATE_NEW : OPEN_ALWAYS;
+    HANDLE h = CreateFileW(wpath, access, 0, NULL, disp, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(h);
+        return -1;
+    }
+    if (mode == 0) {
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+            CloseHandle(h);
+            return -1;
+        }
+    }
+    wing_file_writer_t *fw = (wing_file_writer_t *)calloc(1, sizeof(wing_file_writer_t));
+    if (!fw) {
+        CloseHandle(h);
+        return -2;
+    }
+    fw->file_handle = h;
+    uint64_t handle = wing_ht_insert(&g_fwriter_table, fw);
+    if (handle == 0) {
+        fwriter_free_resources(fw);
+        return -7;
+    }
+    *out_handle = handle;
+    return 0;
+#else
+    char path_buf[4096];
+    memcpy(path_buf, path.data, (size_t)path.len);
+    path_buf[path.len] = '\0';
+    int flags = O_WRONLY | O_CREAT;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_NONBLOCK
+    flags |= O_NONBLOCK;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    if (mode == 1) {
+        flags |= O_APPEND;
+    } else if (mode == 2) {
+        flags |= O_EXCL;
+    }
+    int fd = open(path_buf, flags, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    if (mode == 0 && ftruncate(fd, 0) != 0) {
+        close(fd);
+        return -1;
+    }
+    (void)fchmod(fd, 0600);
+    wing_file_writer_t *fw = (wing_file_writer_t *)calloc(1, sizeof(wing_file_writer_t));
+    if (!fw) {
+        close(fd);
+        return -2;
+    }
+    fw->file_fd = fd;
+    uint64_t handle = wing_ht_insert(&g_fwriter_table, fw);
+    if (handle == 0) {
+        fwriter_free_resources(fw);
+        return -7;
+    }
+    *out_handle = handle;
+    return 0;
+#endif
+}
+
+int32_t wing_file_writer_write(uint64_t handle, wing_bytes_ro data) {
+    if (handle == 0 || data.len < 0 || (data.len > 0 && !data.data)) {
+        return -1;
+    }
+    if (data.len == 0) {
+        return 0;
+    }
+#if defined(__wasm__)
+    return -1;
+#else
+    wing_hslot_t *slot = NULL;
+    wing_file_writer_t *fw = (wing_file_writer_t *)wing_ht_acquire(&g_fwriter_table, handle, &slot);
+    if (!fw) {
+        wing_ht_release(slot);
+        return -1;
+    }
+    int32_t rc = 0;
+    int64_t off = 0;
+#if defined(_WIN32)
+    while (off < data.len) {
+        int64_t rem = data.len - off;
+        DWORD chunk = (rem > 0x7FFFFFFFLL) ? 0x7FFFFFFFUL : (DWORD)rem;
+        DWORD written = 0;
+        if (!WriteFile(fw->file_handle, data.data + off, chunk, &written, NULL) || written == 0) {
+            rc = -1;
+            break;
+        }
+        off += (int64_t)written;
+    }
+#else
+    while (off < data.len) {
+        ssize_t w = write(fw->file_fd, data.data + off, (size_t)(data.len - off));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            rc = -1;
+            break;
+        }
+        if (w == 0) {
+            rc = -1;
+            break;
+        }
+        off += (int64_t)w;
+    }
+#endif
+    wing_ht_release(slot);
+    return rc;
+#endif
+}
+
+void wing_file_writer_close(uint64_t handle) {
+    wing_hslot_t *slot = NULL;
+    wing_file_writer_t *fw = (wing_file_writer_t *)wing_ht_take_for_close(&g_fwriter_table, handle, &slot);
+    if (!fw) return;
+    fwriter_free_resources(fw);
+    wing_ht_finish_close(slot);
+}
+
+int32_t wing_is_tty(int32_t fd) {
+    if (fd < 0 || fd > 2) {
+        return 0;
+    }
+#if defined(__wasm__)
+    return 0;
+#elif defined(_WIN32)
+    return _isatty(fd) != 0 ? 1 : 0;
+#else
+    return isatty(fd) != 0 ? 1 : 0;
 #endif
 }

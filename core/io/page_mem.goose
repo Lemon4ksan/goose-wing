@@ -44,6 +44,20 @@ extern fn native_write_file_nofollow(
     append: i32,
 ) -> i32 = "wing_write_file_nofollow";
 
+extern fn native_file_writer_open(
+    path:       const u8[:],
+    mode:       i32,
+    out_handle: u64&,
+) -> i32 = "wing_file_writer_open";
+
+extern fn native_file_writer_write(
+    handle: u64,
+    data:   const u8[:],
+) -> i32 = "wing_file_writer_write";
+
+extern fn native_file_writer_close(handle: u64) = "wing_file_writer_close";
+extern fn native_is_tty(fd: i32) -> i32 = "wing_is_tty";
+
 // Memory-mapped read-only file view for zero-copy file serving.
 struct MmapFile {
     handle: u64 = 0,
@@ -138,4 +152,54 @@ fn write_file_nofollow(path: const u8[:], data: const u8[:], append: bool) -> bo
         return false;
     }
     return native_write_file_nofollow(path, data, if append { 1 } else { 0 }) == 0;
+}
+
+enum FileWriteMode {
+    Truncate,
+    Append,
+    CreateNew,
+}
+
+// Persistent streaming file handle opened with symlink/reparse-point rejection.
+struct SafeFileWriter {
+    handle: u64 = 0,
+}
+
+// Opens `path` for streaming writes without following symlinks or reparse points.
+fn safe_file_writer_open(path: const u8[:], mode: FileWriteMode) -> SafeFileWriter, bool {
+    guard path.len > 0 && path.len < 4096 && !goose_core::contains_byte(path, 0) else {
+        return SafeFileWriter {}, false;
+    }
+    let mode_i32: i32 = match mode {
+        Truncate => 0,
+        Append => 1,
+        CreateNew => 2,
+    };
+    var handle: u64 = 0;
+    let rc = native_file_writer_open(path, mode_i32, handle);
+    guard rc == 0 && handle != 0 else {
+        return SafeFileWriter {}, false;
+    }
+    return SafeFileWriter { handle: handle }, true;
+}
+
+// Writes all bytes of `data` to an open `SafeFileWriter`.
+fn safe_file_writer_write(writer: const SafeFileWriter&, data: const u8[:]) -> bool {
+    guard writer.handle != 0 else { return false; }
+    guard data.len > 0 else { return true; }
+    return native_file_writer_write(writer.handle, data) == 0;
+}
+
+// Closes an open `SafeFileWriter` idempotently.
+fn safe_file_writer_close(writer: SafeFileWriter&) {
+    if writer.handle != 0 {
+        native_file_writer_close(writer.handle);
+        writer.handle = 0;
+    }
+}
+
+// Returns true when standard descriptor `fd` (0=stdin, 1=stdout, 2=stderr) refers to a TTY.
+fn is_tty(fd: i32) -> bool {
+    guard fd >= 0 && fd <= 2 else { return false; }
+    return native_is_tty(fd) != 0;
 }

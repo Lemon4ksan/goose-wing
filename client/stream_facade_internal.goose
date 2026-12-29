@@ -368,7 +368,7 @@ fn apply_profile(c: client::Client&, profile: const fingerprint::ClientProfile&)
 }
 
 fn is_trusted_location_host(session: const client::Session&, host_name: const u8[:]) -> bool {
-    return session.trusted_location_hosts.any() { it[..].eq_ascii_fold(host_name) };
+    return session.trusted_location_hosts.any() { it[..] == "*" || it[..].eq_ascii_fold(host_name) };
 }
 
 // Creates an isolated `Client` copying only transport, TLS verification, SSRF policy,

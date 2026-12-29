@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Command-line argument structures and parser for the standalone wing CLI.
+// Command-line argument parser populating unbounded `CliPlan` and compatibility `CliConfig`.
+// ============================================================================
+// CLI Argument Parser (cli/args.goose)
+// ----------------------------------------------------------------------------
+//   parse_cli_plan(argv, plan) -> [~/.wingrc] -> cli::Scanner -> TransferSpec[]
+//     +-- --config / -K (depth <= 4, stdin '-')
+//     +-- --next / -:   (starts isolated TransferSpec)
+//     +-- URL globbing  ({a,b}, [01-05:step], [a-z]; skipped with -g/--globoff)
+//   parse_cli_args(argv, cfg) -> parse_cli_plan(no_rc=true) -> project to CliConfig
+//
+// Usage:
+//   var plan = CliPlan { .. };
+//   defer zeroize_cli_plan(plan);
+//   let ok = parse_cli_plan(argv, plan);
+// ============================================================================
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
@@ -10,33 +24,16 @@ import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
 import wing from "..";
+import .plan;
 
 namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
-
-// Top-level execution mode selected from the leading CLI arguments in parse_cli_args.
-// Default in CliConfig is Help, which prints usage when argv has no command or -h/--help.
-enum CliMode {
-    // Print CLI usage text and exit without opening sockets. Also the default mode.
-    Help,
-    // Print build/version information and exit (triggered by "version", "-V", or "--version").
-    Version,
-    // Perform an outbound HTTP/HTTPS/WS request (default whenever the first arg is not a built-in verb).
-    Client,
-    // Run the local HTTP server using --route/--file rules (triggered by "serve" or "server").
-    Serve,
-}
+namespace tls = wing_tls;
 
 struct HeaderPair {
     name:  u8[..128]  = [],
-    value: u8[..1024] = [],
-}
-
-struct ResolveEntry {
-    host: u8[..128] = [],
-    port: u16       = 0,
-    ip:   u8[..64]  = [],
+    value: u8[..4096] = [],
 }
 
 struct FormFieldSpec {
@@ -47,399 +44,84 @@ struct FormFieldSpec {
     is_file:      bool       = false,
 }
 
-struct CliConfig {
-    mode:                  CliMode             = CliMode.Help,
-    method:                u8[..16]            = "GET",
-    has_explicit_m:        bool                = false,
-    get_query_mode:        bool                = false,
-    head_only:             bool                = false,
-    fail_on_error:         bool                = false,
-    fail_with_body:        bool                = false,
-    silent:                bool                = false,
-    show_error:            bool                = false,
-    url:                   u8[..2048]          = [],
-    has_body:              bool                = false,
-    upload_file:           u8[..512]           = [],
-    output_file:           u8[..512]           = [],
-    dump_header_file:      u8[..512]           = [],
-    remote_name:           bool                = false,
-    user_agent:            u8[..256]           = [],
-    referer:               u8[..512]           = [],
-    range_spec:            u8[..128]           = [],
-    resume_from:           i64                 = 0,
-    auto_resume:           bool                = false,
-    cookie_header:         u8[..1024]          = [],
-    cookie_jar_in:         u8[..512]           = [],
-    cookie_jar_out:        u8[..512]           = [],
-    cacert_file:           u8[..512]           = [],
-    cert_file:             u8[..512]           = [],
-    key_file:              u8[..512]           = [],
-    doh_url:               u8[..512]           = [],
-    dot_host:              u8[..256]           = [],
-    write_out:             u8[..256]           = [],
-    headers:               HeaderPair[..16]    = [],
-    resolves:              ResolveEntry[..8]   = [],
-    form_fields:           FormFieldSpec[..16] = [],
-    bearer_token:          u8[..4096]          = [],
-    basic_user:            u8[..64]            = [],
-    basic_pass:            u8[..64]            = [],
-    proxy_url:             u8[..256]           = [],
-    no_proxy:              u8[..512]           = [],
-    timeout_ms:            i64                 = 10000,
-    connect_timeout_ms:    i64                 = 0,
-    max_redirects:         i64                 = 10,
-    max_retries:           i32                 = 0,
-    follow_redirects:      bool                = true,
-    insecure_tls:          bool                = false,
-    http1_0:               bool                = false,
-    http2:                 bool                = false,
-    http2_prior:           bool                = false,
-    http1_1_only:          bool                = false,
-    http3:                 bool                = false,
-    ip_family:             net::IpFamily       = net::IpFamily.Auto,
-    enable_doh:            bool                = false,
-    enable_dot:            bool                = false,
-    enable_ech:            bool                = false,
-    compressed:            bool                = true,
-    show_headers:          bool                = false,
-    verbose:               bool                = false,
-    no_color:              bool                = false,
-    raw_profile:           bool                = false,
-    raw_output:            bool                = false,
-    ssrf_guard:            bool                = false,
-    allow_loopback:        bool                = false,
-    allow_remote_shutdown: bool                = false,
-    bind_host:             u8[..64]            = "127.0.0.1",
-    port:                  u16                 = 8080,
-    max_reqs:              u64                 = 0,
-    scenario_file:         u8[..512]           = [],
-    inline_routes:         u8[..512][..32]     = [],
-    err_msg:               u8[..256]           = [],
-    body:                  u8[>..]             = [],
+root struct CliConfig {
+    mode:                  CliMode            = CliMode.Help,
+    method:                u8[..16]           = "GET",
+    has_explicit_m:        bool               = false,
+    get_query_mode:        bool               = false,
+    head_only:             bool               = false,
+    fail_on_error:         bool               = false,
+    fail_with_body:        bool               = false,
+    silent:                bool               = false,
+    show_error:            bool               = false,
+    url:                   u8[..2048]         = [],
+    has_body:              bool               = false,
+    upload_file:           u8[..512]          = [],
+    output_file:           u8[..512]          = [],
+    dump_header_file:      u8[..512]          = [],
+    remote_name:           bool               = false,
+    user_agent:            u8[..256]          = [],
+    referer:               u8[..512]          = [],
+    range_spec:            u8[..128]          = [],
+    resume_from:           i64                = 0,
+    auto_resume:           bool               = false,
+    cookie_header:         u8[..1024]         = [],
+    cookie_jar_in:         u8[..512]          = [],
+    cookie_jar_out:        u8[..512]          = [],
+    cacert_file:           u8[..512]          = [],
+    cert_file:             u8[..512]          = [],
+    key_file:              u8[..512]          = [],
+    doh_url:               u8[..512]          = [],
+    dot_host:              u8[..256]          = [],
+    write_out:             u8[..256]          = [],
+    bearer_token:          u8[..4096]         = [],
+    basic_user:            u8[..128]          = [],
+    basic_pass:            u8[..128]          = [],
+    proxy_url:             u8[..256]          = [],
+    no_proxy:              u8[..512]          = [],
+    timeout_ms:            i64                = DEFAULT_CLI_TIMEOUT_MS,
+    connect_timeout_ms:    i64                = 0,
+    max_redirects:         i64                = 10,
+    max_retries:           i32                = 0,
+    follow_redirects:      bool               = true,
+    insecure_tls:          bool               = false,
+    http1_0:               bool               = false,
+    http2:                 bool               = false,
+    http2_prior:           bool               = false,
+    http1_1_only:          bool               = false,
+    http3:                 bool               = false,
+    ip_family:             net::IpFamily      = net::IpFamily.Auto,
+    enable_doh:            bool               = false,
+    enable_dot:            bool               = false,
+    enable_ech:            bool               = false,
+    compressed:            bool               = true,
+    show_headers:          bool               = false,
+    verbose:               bool               = false,
+    no_color:              bool               = false,
+    raw_profile:           bool               = false,
+    raw_output:            bool               = false,
+    ssrf_guard:            bool               = false,
+    allow_loopback:        bool               = false,
+    allow_remote_shutdown: bool               = false,
+    bind_host:             u8[..64]           = "127.0.0.1",
+    port:                  u16                = 8080,
+    max_reqs:              u64                = 0,
+    scenario_file:         u8[..512]          = [],
+    err_msg:               u8[..256]          = [],
+    headers:               HeaderPair[>..]    = [],
+    resolves:              ResolveEntry[>..]  = [],
+    form_fields:           FormFieldSpec[>..] = [],
+    inline_routes:         u8[..512][>..]     = [],
+    body:                  u8[>..]            = [],
 }
 
-fn set_cli_error(cfg: CliConfig&, msg: const u8[:], arg: const u8[:] = "") -> bool {
-    let _ = cfg.err_msg.try_set(msg);
-    let mark = cfg.err_msg.len;
-    if arg.len > 0 && !(cfg.err_msg.try_append(": ") && cfg.err_msg.try_append(arg)) {
-        cfg.err_msg.resize(mark);
-    }
-    return false;
+struct ParseCtx {
+    cur:              TransferSpec = TransferSpec { .. },
+    pending_cfg_path: TextSpan     = TextSpan {},
+    has_data_mode:    bool         = false,
 }
 
-// Parses a `-H / --header "Name: Value"` argument into `cfg.headers`.
-//
-// Example:
-//   raw = "Accept: application/json"
-//   returns: true, pushes HeaderPair { name: "Accept", value: "application/json" }
-fn parse_header_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
-    let raw_name, raw_val, has_col = raw.split_once_byte(':');
-    guard has_col && raw_name.len > 0 else {
-        return set_cli_error(cfg, "invalid header format, expected 'Name: Value'");
-    }
-    let name = raw_name.trim_lws();
-    let val = raw_val.trim_lws();
-    guard http::is_valid_header_name(name) && http::is_valid_header_value(val) else {
-        return set_cli_error(cfg, "invalid header name or value");
-    }
-    var pair = HeaderPair { .. };
-    guard pair.name.try_set(name) && pair.value.try_set(val) else {
-        return set_cli_error(cfg, "header name or value exceeds buffer capacity");
-    }
-    guard cfg.headers.try_push(pair) else {
-        return set_cli_error(cfg, "too many -H headers (max 16)");
-    }
-    return true;
-}
-
-fn load_headers_from_text(content: const u8[:], cfg: CliConfig&) -> bool {
-    var tok = goose_core::make_byte_tokenizer(content, '\n');
-    loop {
-        let line, has_more = goose_core::token_next(tok);
-        guard has_more else { break; }
-        let trimmed = line.trim_end_byte('\r').trim_lws();
-        if trimmed.len > 0 && trimmed[0] != '#' {
-            guard parse_header_flag(trimmed, cfg) else { return false; }
-        }
-    }
-    return true;
-}
-
-// Loads `-H @filename` header lines or a single inline `Name: Value` header.
-fn apply_header_or_file_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
-    if raw.len > 1 && raw[0] == '@' {
-        let path = raw[1..];
-        var content: u8[>..] = [];
-        guard read_file(path, content) else {
-            return set_cli_error(cfg, "cannot read header file", path);
-        }
-        return load_headers_from_text(content[..], cfg);
-    }
-    return parse_header_flag(raw, cfg);
-}
-
-// Parses a `-u / --user "user:password"` Basic/Digest Auth argument into `cfg`.
-//
-// Example:
-//   raw = "admin:secret123"
-//   returns: true, sets cfg.basic_user = "admin", cfg.basic_pass = "secret123"
-fn parse_user_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
-    let user, pass, has_col = raw.split_once_byte(':');
-    guard has_col && user.len > 0 else {
-        return set_cli_error(cfg, "invalid -u credentials, expected 'user:password'");
-    }
-    guard cfg.basic_user.try_set(user) && cfg.basic_pass.try_set(pass) else {
-        return set_cli_error(cfg, "credentials exceed capacity");
-    }
-    return true;
-}
-
-fn load_secret_file(path: const u8[:], out: u8[>..]&, cfg: CliConfig&) -> bool {
-    out.clear();
-    guard path.len > 0 && read_file(path, out) else {
-        return set_cli_error(cfg, "cannot read secret file", path);
-    }
-    return true;
-}
-
-fn normalize_noproxy_host(raw: const u8[:]) -> const u8[:] {
-    var h = raw.trim_lws();
-    if h.len >= 2 && h[0] == '[' {
-        let close_br = h.index_of_byte(']');
-        if close_br > 1 {
-            h = h[1..close_br];
-        }
-    } else {
-        let host_part, port_part, has_col = h.split_once_byte(':');
-        if has_col && host_part.len > 0 && !port_part.contains_byte(':') {
-            h = host_part;
-        }
-    }
-    return h.trim_end_byte('.');
-}
-
-fn host_matches_noproxy_token(host: const u8[:], token: const u8[:]) -> bool {
-    let clean = token.trim_lws();
-    guard clean.len > 0 else { return false; }
-    if clean == "*" { return true; }
-    let raw_dom = if clean[0] == '.' { clean[1..] } else { clean };
-    let dom = normalize_noproxy_host(raw_dom);
-    let norm_host = normalize_noproxy_host(host);
-    guard dom.len > 0 && norm_host.len > 0 else { return false; }
-    if norm_host.eq_ascii_fold(dom) { return true; }
-    if norm_host.len > dom.len {
-        let suffix_start = goose_core::sub_sat_i64(norm_host.len, dom.len);
-        let dot_pos = goose_core::sub_sat_i64(suffix_start, 1);
-        if norm_host[dot_pos] == '.' && norm_host[suffix_start..].eq_ascii_fold(dom) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Splits the leading `host:` or `[host]:` prefix from a `--resolve` value.
-//
-// Example:
-//   raw = "[::1]:443:127.0.0.1"
-//   returns: "::1", "443:127.0.0.1", true
-fn split_resolve_host(raw: const u8[:]) -> const u8[:], const u8[:], bool {
-    if raw.len >= 3 && raw[0] == '[' {
-        let host_part, after_br, has_br = raw[1..].split_once_byte(']');
-        guard has_br && host_part.len > 0 && after_br.len >= 2 && after_br[0] == ':' else {
-            return "", "", false;
-        }
-        return host_part, after_br[1..], true;
-    }
-    let host_part, rest, has_c1 = raw.split_once_byte(':');
-    guard has_c1 && host_part.len > 0 && rest.len > 0 else { return "", "", false; }
-    return host_part, rest, true;
-}
-
-// Parses curl-style `--resolve host:port:ip` entry (supports IPv4 and IPv6).
-//
-// Example:
-//   raw = "example.com:443:[::1]"
-//   returns: true, pushes ResolveEntry { host: "example.com", port: 443, ip: "::1" }
-fn parse_resolve_flag(raw: const u8[:], cfg: CliConfig&) -> bool {
-    let host_part, rest, has_host = split_resolve_host(raw);
-    guard has_host else {
-        return set_cli_error(cfg, "invalid --resolve format, expected 'host:port:ip'", raw);
-    }
-    let port_part, ip_part, has_c2 = rest.split_once_byte(':');
-    guard has_c2 && port_part.len > 0 && ip_part.len > 0 else {
-        return set_cli_error(cfg, "invalid --resolve format, expected 'host:port:ip'", raw);
-    }
-    let port_u64, ok_p = port_part.parse_u64_dec();
-    let _, ok_ip = url::parse_ip_addr(ip_part);
-    guard ok_p && port_u64 > 0 && port_u64 <= 65535 && ok_ip else {
-        return set_cli_error(cfg, "invalid port or IP address in --resolve", raw);
-    }
-    let ip_clean = if ip_part.len >= 2 && ip_part[0] == '[' && ip_part[ip_part.len - 1] == ']' {
-        ip_part[1..ip_part.len - 1]
-    } else {
-        ip_part
-    };
-    var entry = ResolveEntry { port: port_u64 as u16, .. };
-    guard entry.host.try_set(host_part) && entry.ip.try_set(ip_clean) else {
-        return set_cli_error(cfg, "--resolve host or IP exceeds capacity");
-    }
-    guard cfg.resolves.try_push(entry) else {
-        return set_cli_error(cfg, "too many --resolve entries (max 8)");
-    }
-    return true;
-}
-
-fn apply_form_modifiers(modifiers: const u8[:], field: FormFieldSpec&) -> bool {
-    var rem_mod = modifiers;
-    while rem_mod.len > 0 {
-        let item, tail, _ = rem_mod.split_once_byte(';');
-        rem_mod = tail;
-        let trimmed = item.trim_lws();
-        if trimmed.starts_with_fold("type=") && trimmed.len >= 5 {
-            let ct_val = trimmed[5..];
-            guard http::is_valid_header_value(ct_val) && field.content_type.try_set(ct_val) else {
-                return false;
-            }
-        } else if trimmed.starts_with_fold("filename=") && trimmed.len >= 9 {
-            let fn_val = trimmed[9..];
-            guard http::is_valid_header_value(fn_val) && field.filename.try_set(fn_val) else {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-// Parses a curl-style `-F / --form` specification (`name=value` or `name=@file;type=...;filename=...`).
-//
-// Example:
-//   raw = "avatar=@photo.png;type=image/png;filename=avatar.png"
-//   returns: true, pushes FormFieldSpec { name: "avatar", value: "photo.png", is_file: true, ... }
-fn parse_form_flag(raw: const u8[:], cfg: CliConfig&, literal_only: bool = false) -> bool {
-    let name_part, rhs_raw, has_eq = raw.split_once_byte('=');
-    guard has_eq && name_part.len > 0 else {
-        return set_cli_error(cfg, "invalid -F form field, expected 'name=value'", raw);
-    }
-
-    var field = FormFieldSpec { .. };
-    guard field.name.try_set(name_part) else {
-        return set_cli_error(cfg, "-F field name too long");
-    }
-
-    var rhs = rhs_raw;
-    var modifiers = rhs[rhs.len..];
-    if !literal_only {
-        let lhs, mod_tail, has_semi = rhs.split_once_byte(';');
-        if has_semi {
-            rhs = lhs;
-            modifiers = mod_tail;
-        }
-    }
-
-    if !literal_only && rhs.len > 0 && rhs[0] == '@' {
-        field.is_file = true;
-        let fpath = rhs[1..];
-        let base_fn = extract_path_basename(fpath);
-        guard fpath.len > 0 && field.value.try_set(fpath) && field.filename.try_set(base_fn[..]) else {
-            return set_cli_error(cfg, "-F file path invalid or too long");
-        }
-    } else {
-        guard field.value.try_set(rhs) else {
-            return set_cli_error(cfg, "-F value too long");
-        }
-    }
-
-    guard apply_form_modifiers(modifiers, field) else {
-        return set_cli_error(cfg, "invalid -F modifier");
-    }
-    guard cfg.form_fields.try_push(field) else {
-        return set_cli_error(cfg, "too many -F form fields (max 16)");
-    }
-    if !cfg.has_explicit_m {
-        let _ = cfg.method.try_set("POST");
-    }
-    return true;
-}
-
-fn read_source_bytes(raw: const u8[:], allow_at_file: bool, out: u8[>..]&, cfg: CliConfig&) -> bool {
-    out.clear();
-    if allow_at_file && raw.len > 0 && raw[0] == '@' {
-        let path = raw[1..];
-        guard path.len > 0 else {
-            return set_cli_error(cfg, "empty payload file path");
-        }
-        if path == "-" {
-            read_stdin(out);
-            return true;
-        }
-        guard read_file(path, out) else {
-            return set_cli_error(cfg, "cannot read payload file", path);
-        }
-        return true;
-    }
-    out.append(raw);
-    return true;
-}
-
-fn load_data_arg(raw: const u8[:], allow_at_file: bool, cfg: CliConfig&) -> bool {
-    var chunk: u8[>..] = [];
-    guard read_source_bytes(raw, allow_at_file, chunk, cfg) else { return false; }
-    if cfg.has_body && cfg.body.len > 0 {
-        cfg.body.push('&');
-    }
-    cfg.body.append(chunk[..]);
-    cfg.has_body = true;
-    return true;
-}
-
-fn append_percent_encoded_bytes<B>(src: const u8[:], out: B&) {
-    for &b in src {
-        if goose_core::is_uri_unreserved(b) {
-            out.push(b);
-        } else {
-            out.push('%');
-            goose_core::format_u8_hex(b, out, true);
-        }
-    }
-}
-
-// Encodes a `--data-urlencode` item (`name=val`, `=val`, `name@file`, `@file`) into `cfg.body`.
-fn apply_data_urlencode_arg(raw: const u8[:], cfg: CliConfig&) -> bool {
-    var prefix_name = raw[..0];
-    var source_part = raw;
-    var is_file_ref = false;
-
-    let eq_idx = raw.index_of_byte('=');
-    let at_idx = raw.index_of_byte('@');
-
-    if eq_idx >= 0 && eq_idx <= raw.len && (at_idx < 0 || eq_idx < at_idx) {
-        let eq_next = eq_idx + 1;
-        guard eq_next >= 0 && eq_next <= raw.len else { return false; }
-        prefix_name = raw[0..eq_idx];
-        source_part = raw[eq_next..];
-    } else if at_idx >= 0 && at_idx <= raw.len {
-        prefix_name = raw[0..at_idx];
-        source_part = raw[at_idx..];
-        is_file_ref = true;
-    }
-
-    var raw_bytes: u8[>..] = [];
-    guard read_source_bytes(source_part, is_file_ref, raw_bytes, cfg) else { return false; }
-
-    if cfg.has_body && cfg.body.len > 0 {
-        cfg.body.push('&');
-    }
-    if prefix_name.len > 0 {
-        cfg.body.append(prefix_name);
-        cfg.body.push('=');
-    }
-    append_percent_encoded_bytes(raw_bytes[..], cfg.body);
-    cfg.has_body = true;
-    if !cfg.has_explicit_m && !cfg.get_query_mode {
-        let _ = cfg.method.try_set("POST");
-    }
-    return true;
-}
+// ---- Shared Filename & Percent-Decoding Helpers ----------------------------
 
 // Single-pass URL percent-decoder rejecting raw NULs, `%00`, and malformed `%XX` escapes.
 //
@@ -539,428 +221,7 @@ fn extract_remote_filename(url: const u8[:]) -> u8[..256] {
     return extract_path_basename(clean);
 }
 
-fn apply_cli_output_bool_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool {
-    if cli::match_flag(tok, "verbose", 'v') {
-        cfg.verbose = true;
-        cfg.show_headers = true;
-        return true;
-    }
-    if cli::match_flag(tok, "include", 'i') {
-        cfg.show_headers = true;
-        return true;
-    }
-    if cli::match_flag(tok, "head", 'I') {
-        cfg.head_only = true;
-        cfg.show_headers = true;
-        if !cfg.has_explicit_m { let _ = cfg.method.try_set("HEAD"); }
-        return true;
-    }
-    if cli::match_flag(tok, "silent", 's') {
-        cfg.silent = true;
-        return true;
-    }
-    if cli::match_flag(tok, "show-error", 'S') {
-        cfg.show_error = true;
-        return true;
-    }
-    if (cfg.mode == CliMode.Client && cli::match_flag(tok, "", 'f')) ||
-        cli::match_flag(tok, "fail") {
-        cfg.fail_on_error = true;
-        cfg.fail_with_body = false;
-        return true;
-    }
-    if cli::match_flag(tok, "fail-with-body") {
-        cfg.fail_on_error = true;
-        cfg.fail_with_body = true;
-        return true;
-    }
-    return false;
-}
-
-fn apply_cli_protocol_bool_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool {
-    if cli::match_flag(tok, "insecure", 'k') {
-        cfg.insecure_tls = true;
-        return true;
-    }
-    if cli::match_flag(tok, "h2c") || cli::match_flag(tok, "http2-prior-knowledge") {
-        cfg.http2_prior = true;
-        cfg.http2 = true;
-        cfg.http1_0 = false;
-        cfg.http1_1_only = false;
-        cfg.http3 = false;
-        return true;
-    }
-    if cli::match_flag(tok, "http2") {
-        cfg.http2 = true;
-        cfg.http2_prior = false;
-        cfg.http1_0 = false;
-        cfg.http1_1_only = false;
-        cfg.http3 = false;
-        return true;
-    }
-    if cli::match_flag(tok, "http1.1") {
-        cfg.http1_1_only = true;
-        cfg.http1_0 = false;
-        cfg.http2 = false;
-        cfg.http2_prior = false;
-        cfg.http3 = false;
-        return true;
-    }
-    if cli::match_flag(tok, "http1.0", '0') {
-        cfg.http1_0 = true;
-        cfg.http1_1_only = false;
-        cfg.http2 = false;
-        cfg.http2_prior = false;
-        cfg.http3 = false;
-        return true;
-    }
-    if cli::match_flag(tok, "http3") || cli::match_flag(tok, "http3-only") {
-        cfg.http3 = true;
-        cfg.http1_0 = false;
-        cfg.http1_1_only = false;
-        cfg.http2 = false;
-        cfg.http2_prior = false;
-        return true;
-    }
-    if cli::match_flag(tok, "ipv4", '4') {
-        cfg.ip_family = net::IpFamily.Ipv4Only;
-        return true;
-    }
-    if cli::match_flag(tok, "ipv6", '6') {
-        cfg.ip_family = net::IpFamily.Ipv6Only;
-        return true;
-    }
-    if cli::match_flag(tok, "ech") {
-        cfg.enable_ech = true;
-        return true;
-    }
-    if cli::match_flag(tok, "compressed") || cli::match_flag(tok, "no-compressed") {
-        cfg.compressed = cli::match_flag(tok, "compressed");
-        return true;
-    }
-    if cli::match_flag(tok, "location", 'L') || cli::match_flag(tok, "no-follow") ||
-        cli::match_flag(tok, "no-location") {
-        cfg.follow_redirects = cli::match_flag(tok, "location", 'L');
-        return true;
-    }
-    return false;
-}
-
-fn apply_cli_behavior_bool_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool {
-    if cli::match_flag(tok, "get", 'G') {
-        cfg.get_query_mode = true;
-        if !cfg.has_explicit_m { let _ = cfg.method.try_set("GET"); }
-        return true;
-    }
-    if cli::match_flag(tok, "remote-name", 'O') {
-        cfg.remote_name = true;
-        return true;
-    }
-    if cli::match_flag(tok, "no-color") {
-        cfg.no_color = true;
-        return true;
-    }
-    if cli::match_flag(tok, "raw-profile") {
-        cfg.raw_profile = true;
-        return true;
-    }
-    if cli::match_flag(tok, "raw") {
-        cfg.raw_output = true;
-        return true;
-    }
-    if cli::match_flag(tok, "ssrf-guard") {
-        cfg.ssrf_guard = true;
-        return true;
-    }
-    if cli::match_flag(tok, "allow-loopback") {
-        cfg.allow_loopback = true;
-        return true;
-    }
-    if cli::match_flag(tok, "allow-remote-shutdown") {
-        cfg.allow_remote_shutdown = true;
-        return true;
-    }
-    return false;
-}
-
-fn apply_cli_boolean_flag(tok: const cli::Token&, cfg: CliConfig&) -> bool, bool {
-    if !apply_cli_output_bool_flag(tok, cfg) &&
-        !apply_cli_protocol_bool_flag(tok, cfg) &&
-        !apply_cli_behavior_bool_flag(tok, cfg) {
-        return false, false;
-    }
-    if cli::expect_no_value(tok) != cli::Error.Ok {
-        return true, set_cli_error(cfg, "unexpected value for flag", tok.raw);
-    }
-    return true, true;
-}
-
-fn take_cli_opt_value<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> const u8[:], bool {
-    let val, err = cli::take_value(sc, argv);
-    if err == cli::Error.Ok { return val, true; }
-    let msg = if err == cli::Error.MissingValue {
-        "missing value for option"
-    } else {
-        "invalid value for option"
-    };
-    let _ = set_cli_error(cfg, msg, tok.raw);
-    return "", false;
-}
-
-fn take_cli_str_opt<S, B>(
-    sc:      cli::Scanner&,
-    argv:    const S[:],
-    tok:     const cli::Token&,
-    cfg:     CliConfig&,
-    dst:     B&,
-    err_msg: const u8[:],
-) -> bool, bool {
-    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-    guard ok else { return true, false; }
-    return true, dst.try_set(val) || set_cli_error(cfg, err_msg);
-}
-
-fn apply_cookie_arg(val: const u8[:], cfg: CliConfig&) -> bool {
-    if val.contains_byte('=') {
-        if cfg.cookie_header.len > 0 {
-            guard cfg.cookie_header.try_append("; ") else {
-                return set_cli_error(cfg, "cookie header string too long");
-            }
-        }
-        guard cfg.cookie_header.try_append(val) else {
-            return set_cli_error(cfg, "cookie header string too long");
-        }
-        return true;
-    }
-    return cfg.cookie_jar_in.try_set(val) || set_cli_error(cfg, "cookie jar path too long");
-}
-
-fn apply_cli_io_string_opt<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> bool, bool {
-    if cli::match_flag(tok, "output", 'o') {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.output_file, "output path too long");
-    }
-    if cli::match_flag(tok, "dump-header", 'D') {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.dump_header_file, "dump-header path too long");
-    }
-    if cli::match_flag(tok, "cookie", 'b') {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        return true, ok && apply_cookie_arg(val, cfg);
-    }
-    if cli::match_flag(tok, "cookie-jar", 'c') {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.cookie_jar_out, "cookie-jar path too long");
-    }
-    if cli::match_flag(tok, "write-out", 'w') {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.write_out, "write-out format too long");
-    }
-    return false, false;
-}
-
-fn apply_cli_req_meta_string_opt<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> bool, bool {
-    if cli::match_flag(tok, "user-agent", 'A') {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.user_agent, "User-Agent too long");
-    }
-    if cli::match_flag(tok, "referer", 'e') {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.referer, "Referer too long");
-    }
-    if (cfg.mode == CliMode.Client && cli::match_flag(tok, "", 'r')) ||
-        cli::match_flag(tok, "range") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.range_spec, "Range spec too long");
-    }
-    if cli::match_flag(tok, "resolve") {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        return true, ok && parse_resolve_flag(val, cfg);
-    }
-    if cli::match_flag(tok, "request", 'X') {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        guard ok else { return true, false; }
-        guard cfg.method.try_set(val) else { return true, set_cli_error(cfg, "method too long"); }
-        cfg.has_explicit_m = true;
-        return true, true;
-    }
-    return false, false;
-}
-
-fn apply_cli_secret_file_opt(is_bearer: bool, val: const u8[:], cfg: CliConfig&) -> bool {
-    var raw: u8[>..] = [];
-    defer core::secure_zeroize_slice(raw[..]);
-    guard load_secret_file(val, raw, cfg) else { return false; }
-    let trimmed = raw[..].trim_end_bytes("\r\n");
-    if is_bearer {
-        guard trimmed.len > 0 else { return set_cli_error(cfg, "bearer token file is empty"); }
-        return cfg.bearer_token.try_set(trimmed) || set_cli_error(cfg, "token too long");
-    }
-    return parse_user_flag(trimmed, cfg);
-}
-
-fn apply_cli_auth_or_serve_string_opt<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> bool, bool {
-    if cli::match_flag(tok, "header", 'H') {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        return true, ok && apply_header_or_file_flag(val, cfg);
-    }
-    if cli::match_flag(tok, "bearer") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.bearer_token, "token too long");
-    }
-    if cli::match_flag(tok, "bearer-file") || cli::match_flag(tok, "user-file") {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        return true, ok && apply_cli_secret_file_opt(cli::match_flag(tok, "bearer-file"), val, cfg);
-    }
-    if cli::match_flag(tok, "user", 'u') {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        return true, ok && parse_user_flag(val, cfg);
-    }
-    if cli::match_flag(tok, "proxy", 'x') {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.proxy_url, "proxy URL too long");
-    }
-    if cli::match_flag(tok, "noproxy") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.no_proxy, "noproxy list too long");
-    }
-    if cli::match_flag(tok, "cacert") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.cacert_file, "cacert path too long");
-    }
-    if cli::match_flag(tok, "cert") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.cert_file, "cert path too long");
-    }
-    if cli::match_flag(tok, "key") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.key_file, "key path too long");
-    }
-    if cli::match_flag(tok, "doh") {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        guard ok else { return true, false; }
-        cfg.enable_doh = true;
-        guard val.len > 0 && val.len <= 256 else {
-            return true, set_cli_error(cfg, "DoH URL invalid or exceeds 256 bytes");
-        }
-        return true, cfg.doh_url.try_set(val) || set_cli_error(cfg, "DoH URL too long");
-    }
-    if cli::match_flag(tok, "dot") {
-        let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-        guard ok else { return true, false; }
-        cfg.enable_dot = true;
-        guard val.len > 0 && val.len <= 128 else {
-            return true, set_cli_error(cfg, "DoT host invalid or exceeds 128 bytes");
-        }
-        return true, cfg.dot_host.try_set(val) || set_cli_error(cfg, "DoT host too long");
-    }
-    if cli::match_flag(tok, "host") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.bind_host, "host too long");
-    }
-    if (cfg.mode == CliMode.Serve && cli::match_flag(tok, "", 'f')) ||
-        cli::match_flag(tok, "file") {
-        return take_cli_str_opt(sc, argv, tok, cfg, cfg.scenario_file, "file path too long");
-    }
-    return false, false;
-}
-
-fn apply_cli_string_opt<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> bool, bool {
-    let m1, ok1 = apply_cli_io_string_opt(sc, argv, tok, cfg);
-    if m1 { return true, ok1; }
-    let m2, ok2 = apply_cli_req_meta_string_opt(sc, argv, tok, cfg);
-    if m2 { return true, ok2; }
-    return apply_cli_auth_or_serve_string_opt(sc, argv, tok, cfg);
-}
-
-fn apply_cli_data_opt<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> bool, bool {
-    let is_data = cli::match_flag(tok, "data", 'd') || cli::match_flag(tok, "data-ascii") ||
-        cli::match_flag(tok, "data-binary");
-    let is_raw = cli::match_flag(tok, "data-raw");
-    let is_enc = cli::match_flag(tok, "data-urlencode");
-    let is_json = cli::match_flag(tok, "json");
-    guard is_data || is_raw || is_enc || is_json else { return false, false; }
-    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-    guard ok else { return true, false; }
-    if is_enc { return true, apply_data_urlencode_arg(val, cfg); }
-    guard load_data_arg(val, !is_raw, cfg) else { return true, false; }
-    if !cfg.has_explicit_m && (is_json || !cfg.get_query_mode) {
-        let _ = cfg.method.try_set("POST");
-    }
-    if is_json {
-        return true, parse_header_flag("Content-Type: application/json", cfg) &&
-            parse_header_flag("Accept: application/json", cfg);
-    }
-    return true, true;
-}
-
-fn apply_upload_file_opt(val: const u8[:], cfg: CliConfig&) -> bool {
-    let clean_val = val.trim_start_byte('@');
-    guard clean_val.len > 0 && cfg.upload_file.try_set(clean_val) else {
-        return set_cli_error(cfg, "upload-file path invalid or too long");
-    }
-    if clean_val == "-" {
-        guard load_data_arg("@-", true, cfg) else { return false; }
-    }
-    if !cfg.has_explicit_m { let _ = cfg.method.try_set("PUT"); }
-    return true;
-}
-
-fn apply_route_opt(val: const u8[:], cfg: CliConfig&) -> bool {
-    var r_buf: u8[..512] = [];
-    guard r_buf.try_set(val) else {
-        return set_cli_error(cfg, "route rule exceeds 512 chars");
-    }
-    guard cfg.inline_routes.try_push(r_buf) else {
-        return set_cli_error(cfg, "too many --route definitions (max 32)");
-    }
-    return true;
-}
-
-fn apply_cli_upload_or_route_opt<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> bool, bool {
-    let is_form = cli::match_flag(tok, "form", 'F') || cli::match_flag(tok, "form-string");
-    let is_upload = cli::match_flag(tok, "upload-file", 'T');
-    let is_route = (cfg.mode == CliMode.Serve && cli::match_flag(tok, "", 'r')) ||
-        cli::match_flag(tok, "route");
-    guard is_form || is_upload || is_route else { return false, false; }
-    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
-    guard ok else { return true, false; }
-    if is_form { return true, parse_form_flag(val, cfg, cli::match_flag(tok, "form-string")); }
-    if is_upload { return true, apply_upload_file_opt(val, cfg); }
-    return true, apply_route_opt(val, cfg);
-}
-
-fn apply_cli_payload_opt<S>(
-    sc:   cli::Scanner&,
-    argv: const S[:],
-    tok:  const cli::Token&,
-    cfg:  CliConfig&,
-) -> bool, bool {
-    let m1, ok1 = apply_cli_data_opt(sc, argv, tok, cfg);
-    if m1 { return true, ok1; }
-    return apply_cli_upload_or_route_opt(sc, argv, tok, cfg);
-}
+// ---- Timing & Credential Helpers -------------------------------------------
 
 // Parses positive decimal seconds (`"2"`, `"2.5"`, `"0.25"`) into milliseconds (`1..i64::MAX`).
 //
@@ -995,227 +256,1605 @@ fn parse_seconds_to_ms(val: const u8[:]) -> i64, bool {
     return ms, true;
 }
 
-fn apply_continue_at_opt(val: const u8[:], cfg: CliConfig&) -> bool {
-    if val == "-" {
-        cfg.auto_resume = true;
-        cfg.resume_from = 0;
-        return true;
+// Splits the leading `host:` or `[host]:` prefix from a `--resolve` / `--connect-to` value.
+//
+// Example:
+//   raw = "[::1]:443:127.0.0.1"
+//   returns: "::1", "443:127.0.0.1", true
+fn split_resolve_host(raw: const u8[:]) -> const u8[:], const u8[:], bool {
+    if raw.len >= 3 && raw[0] == '[' {
+        let host_part, after_br, has_br = raw[1..].split_once_byte(']');
+        guard has_br && host_part.len > 0 && after_br.len >= 2 && after_br[0] == ':' else {
+            return "", "", false;
+        }
+        return host_part, after_br[1..], true;
     }
-    let off, err = cli::parse_u64_range(val, 0, 0x7FFFFFFFFFFFFFFF);
-    guard err == cli::Error.Ok else {
-        return set_cli_error(cfg, "invalid -C offset", val);
-    }
-    cfg.auto_resume = false;
-    cfg.resume_from = off as i64;
-    return true;
+    let host_part, rest, has_c1 = raw.split_once_byte(':');
+    guard has_c1 && host_part.len > 0 && rest.len > 0 else { return "", "", false; }
+    return host_part, rest, true;
 }
 
-fn apply_parsed_numeric_val(tok: const cli::Token&, val: const u8[:], cfg: CliConfig&) -> bool {
-    if cli::match_flag(tok, "continue-at", 'C') {
-        return apply_continue_at_opt(val, cfg);
+// Splits `host:port` allowing optional empty host or port (`""`, `"443"`, `"[::1]:8443"`).
+//
+// Example:
+//   raw = "[::1]:8443" -> returns "::1", 8443, true
+fn split_host_and_opt_port(raw: const u8[:]) -> const u8[:], u16, bool {
+    if raw.len == 0 { return "", 0, true; }
+    if raw[0] == '[' {
+        let host_part, after_br, has_br = raw[1..].split_once_byte(']');
+        guard has_br && host_part.len > 0 else { return "", 0, false; }
+        if after_br.len == 0 { return host_part, 0, true; }
+        guard after_br[0] == ':' else { return "", 0, false; }
+        if after_br.len == 1 { return host_part, 0, true; }
+        let p_u64, ok_p = after_br[1..].parse_u64_dec();
+        guard ok_p && p_u64 <= 65535 else { return "", 0, false; }
+        return host_part, p_u64 as u16, true;
     }
-    if cli::match_flag(tok, "max-time", 'm') || cli::match_flag(tok, "connect-timeout") {
-        let ms, ok = parse_seconds_to_ms(val);
-        guard ok else { return set_cli_error(cfg, "invalid timeout value", val); }
-        if cli::match_flag(tok, "connect-timeout") {
-            cfg.connect_timeout_ms = ms;
+    let host_part, port_part, has_col = raw.split_once_byte(':');
+    if !has_col { return raw, 0, true; }
+    if port_part.len == 0 { return host_part, 0, true; }
+    let p_u64, ok_p = port_part.parse_u64_dec();
+    guard ok_p && p_u64 <= 65535 else { return "", 0, false; }
+    return host_part, p_u64 as u16, true;
+}
+
+// ---- Header, Form, Resolve, Connect-To, Data Parsers for CliPlan -----------
+
+// Parses a `-H / --header` specification supporting `Name: Value`, `Name:` (remove),
+// and `Name;` (send empty value), appending into `plan.headers`.
+//
+// Example:
+//   raw = "User-Agent:" -> appends HeaderOp { name: "User-Agent", kind: HeaderOpKind.Remove }
+fn parse_plan_header_flag(
+    raw:      const u8[:],
+    plan:     CliPlan&,
+    is_proxy: bool,
+) -> bool {
+    let col_idx = raw.index_of_byte(':');
+    if col_idx >= 0 && col_idx < raw.len {
+        let name = raw[..col_idx].trim_lws();
+        let val = raw[col_idx + 1..].trim_lws();
+        guard name.len > 0 && http::is_valid_header_name(name) else {
+            return set_plan_error(plan, "invalid header name", raw);
+        }
+        if val.len == 0 {
+            plan.headers.push(HeaderOp {
+                name:     arena_put(plan.arena, name),
+                value:    TextSpan {},
+                kind:     HeaderOpKind.Remove,
+                is_proxy: is_proxy,
+            });
+            return true;
+        }
+        guard http::is_valid_header_value(val) else {
+            return set_plan_error(plan, "invalid header value");
+        }
+        let is_secret = name.eq_ascii_fold("authorization") ||
+            name.eq_ascii_fold("proxy-authorization") ||
+            name.eq_ascii_fold("cookie");
+        let val_sp = if is_secret {
+            arena_put_secret(plan.arena, plan.secret_spans, val)
         } else {
-            cfg.timeout_ms = ms;
+            arena_put(plan.arena, val)
+        };
+        plan.headers.push(HeaderOp {
+            name:     arena_put(plan.arena, name),
+            value:    val_sp,
+            kind:     HeaderOpKind.Set,
+            is_proxy: is_proxy,
+        });
+        return true;
+    }
+    if goose_core::ends_with(raw, ";") && raw.len > 1 {
+        let name = raw[..raw.len - 1].trim_lws();
+        guard name.len > 0 && http::is_valid_header_name(name) else {
+            return set_plan_error(plan, "invalid header name", raw);
         }
+        plan.headers.push(HeaderOp {
+            name:     arena_put(plan.arena, name),
+            value:    TextSpan {},
+            kind:     HeaderOpKind.Empty,
+            is_proxy: is_proxy,
+        });
         return true;
     }
-    let num, err = cli::parse_u64(val);
-    guard err == cli::Error.Ok else { return set_cli_error(cfg, "invalid numeric option", val); }
-    if cli::match_flag(tok, "timeout") {
-        guard num > 0 && num <= 0x7FFFFFFFFFFFFFFF else {
-            return set_cli_error(cfg, "invalid timeout value", val);
+    return set_plan_error(plan, "invalid header format, expected 'Name: Value'");
+}
+
+fn load_plan_headers_from_text(
+    content:  const u8[:],
+    plan:     CliPlan&,
+    is_proxy: bool,
+) -> bool {
+    var tok = goose_core::make_byte_tokenizer(content, '\n');
+    loop {
+        let line, has_more = goose_core::token_next(tok);
+        guard has_more else { break; }
+        let trimmed = line.trim_end_byte('\r').trim_lws();
+        if trimmed.len > 0 && trimmed[0] != '#' {
+            guard parse_plan_header_flag(trimmed, plan, is_proxy) else { return false; }
         }
-        cfg.timeout_ms = num as i64;
-        return true;
     }
-    if cli::match_flag(tok, "retry") {
-        guard num <= 16 else { return set_cli_error(cfg, "invalid retry count (0..16)", val); }
-        cfg.max_retries = num as i32;
-        return true;
-    }
-    if cli::match_flag(tok, "max-redirs") {
-        guard num <= 64 else { return set_cli_error(cfg, "invalid --max-redirs (0..64)", val); }
-        cfg.max_redirects = num as i64;
-        return true;
-    }
-    if cli::match_flag(tok, "port", 'p') {
-        guard num <= 65535 else { return set_cli_error(cfg, "invalid port (0..65535)", val); }
-        cfg.port = num as u16;
-        return true;
-    }
-    cfg.max_reqs = num;
     return true;
 }
 
-fn is_numeric_cli_flag(tok: const cli::Token&) -> bool {
-    if cli::match_flag(tok, "continue-at", 'C') || cli::match_flag(tok, "timeout") ||
-        cli::match_flag(tok, "max-time", 'm') || cli::match_flag(tok, "connect-timeout") {
+fn apply_plan_header_opt(
+    raw:      const u8[:],
+    plan:     CliPlan&,
+    is_proxy: bool,
+) -> bool {
+    if raw.len > 1 && raw[0] == '@' {
+        let path = raw[1..];
+        var content: u8[>..] = [];
+        guard read_file(path, content) else {
+            return set_plan_error(plan, "cannot read header file", path);
+        }
+        return load_plan_headers_from_text(content[..], plan, is_proxy);
+    }
+    return parse_plan_header_flag(raw, plan, is_proxy);
+}
+
+// Parses `-u / --user` (`user:password` or `user` with empty password).
+//
+// Example:
+//   raw = "alice:secret" -> sets basic_user="alice", basic_pass="secret"
+fn parse_plan_user_flag(
+    raw:     const u8[:],
+    plan:    CliPlan&,
+    is_prxy: bool,
+    cur:     TransferSpec&,
+) -> bool {
+    guard raw.len > 0 else {
+        return set_plan_error(plan, "invalid credentials, expected 'user[:password]'");
+    }
+    let user, pass, has_col = raw.split_once_byte(':');
+    let eff_user = if has_col { user } else { raw };
+    let eff_pass = if has_col { pass } else { "" };
+    guard eff_user.len > 0 else {
+        return set_plan_error(plan, "invalid credentials, empty username");
+    }
+    let u_sp = arena_put_secret(plan.arena, plan.secret_spans, eff_user);
+    let p_sp = arena_put_secret(plan.arena, plan.secret_spans, eff_pass);
+    if is_prxy {
+        cur.proxy_user = u_sp;
+        cur.proxy_pass = p_sp;
+    } else {
+        cur.basic_user = u_sp;
+        cur.basic_pass = p_sp;
+    }
+    return true;
+}
+
+// Parses curl-style `--resolve host:port:ip` (supports IPv4 and bracketed IPv6).
+//
+// Example:
+//   raw = "example.com:443:[::1]" -> appends ResolveEntry { host: "example.com", port: 443, ip: "::1" }
+fn parse_plan_resolve_flag(raw: const u8[:], plan: CliPlan&) -> bool {
+    let host_part, rest, has_host = split_resolve_host(raw);
+    guard has_host else {
+        return set_plan_error(plan, "invalid --resolve format, expected 'host:port:ip'", raw);
+    }
+    let port_part, ip_part, has_c2 = rest.split_once_byte(':');
+    guard has_c2 && port_part.len > 0 && ip_part.len > 0 else {
+        return set_plan_error(plan, "invalid --resolve format, expected 'host:port:ip'", raw);
+    }
+    let port_u64, ok_p = port_part.parse_u64_dec();
+    let _, ok_ip = url::parse_ip_addr(ip_part);
+    guard ok_p && port_u64 > 0 && port_u64 <= 65535 && ok_ip else {
+        return set_plan_error(plan, "invalid port or IP address in --resolve", raw);
+    }
+    let ip_clean = if ip_part.len >= 2 && ip_part[0] == '[' && ip_part[ip_part.len - 1] == ']' {
+        ip_part[1..ip_part.len - 1]
+    } else {
+        ip_part
+    };
+    var entry = ResolveEntry { port: port_u64 as u16, .. };
+    guard entry.host.try_set(host_part) && entry.ip.try_set(ip_clean) else {
+        return set_plan_error(plan, "--resolve host or IP exceeds capacity");
+    }
+    plan.resolves.push(entry);
+    return true;
+}
+
+// Parses curl `--connect-to HOST1:PORT1:HOST2:PORT2`.
+//
+// Example:
+//   raw = "api.test:443:127.0.0.1:8443" -> appends ConnectToEntry
+fn parse_connect_to_flag(raw: const u8[:], plan: CliPlan&) -> bool {
+    let src_host, r1, ok1 = split_resolve_host(raw);
+    var s_host = src_host;
+    var rest = r1;
+    if !ok1 {
+        let h_raw, tail, has_c = raw.split_once_byte(':');
+        guard has_c else {
+            return set_plan_error(plan, "invalid --connect-to, expected 'H1:P1:H2:P2'", raw);
+        }
+        s_host = h_raw;
+        rest = tail;
+    }
+    let sp_raw, dst_raw, has_c2 = rest.split_once_byte(':');
+    guard has_c2 else {
+        return set_plan_error(plan, "invalid --connect-to, expected 'H1:P1:H2:P2'", raw);
+    }
+    var src_port: u16 = 0;
+    if sp_raw.len > 0 {
+        let p_u, ok_p = sp_raw.parse_u64_dec();
+        guard ok_p && p_u <= 65535 else {
+            return set_plan_error(plan, "invalid source port in --connect-to", raw);
+        }
+        src_port = p_u as u16;
+    }
+    let dst_host, dst_port, ok_d = split_host_and_opt_port(dst_raw);
+    guard ok_d && (dst_host.len > 0 || dst_port > 0) else {
+        return set_plan_error(plan, "invalid target in --connect-to", raw);
+    }
+    plan.connect_tos.push(ConnectToEntry {
+        src_host: arena_put(plan.arena, s_host),
+        src_port: src_port,
+        dst_host: arena_put(plan.arena, dst_host),
+        dst_port: dst_port,
+    });
+    return true;
+}
+
+// Parses semicolon-delimited `-F` modifiers (`type=...;filename=...`) into `field`.
+//
+// Example:
+//   modifiers = "type=image/png;filename=a.png" -> returns true, sets content_type & filename
+fn parse_plan_form_modifiers(
+    modifiers: const u8[:],
+    plan:      CliPlan&,
+    field:     PlanFormField&,
+) -> bool {
+    var rem_mod = modifiers;
+    while rem_mod.len > 0 {
+        let item, tail, _ = rem_mod.split_once_byte(';');
+        rem_mod = tail;
+        let trimmed = item.trim_lws();
+        if trimmed.starts_with_fold("type=") && trimmed.len >= 5 {
+            let ct_val = trimmed[5..];
+            guard http::is_valid_header_value(ct_val) else { return false; }
+            field.content_type = arena_put(plan.arena, ct_val);
+        } else if trimmed.starts_with_fold("filename=") && trimmed.len >= 9 {
+            let fn_val = trimmed[9..];
+            guard http::is_valid_header_value(fn_val) else { return false; }
+            field.filename = arena_put(plan.arena, fn_val);
+        }
+    }
+    return true;
+}
+
+// Parses `-F / --form` or `--form-string` into `plan.forms`.
+//
+// Example:
+//   raw = "avatar=@photo.png;type=image/png" -> pushes PlanFormField { is_file: true, ... }
+fn parse_plan_form_flag(
+    raw:          const u8[:],
+    plan:         CliPlan&,
+    cur:          TransferSpec&,
+    literal_only: bool,
+) -> bool {
+    let name_part, rhs_raw, has_eq = raw.split_once_byte('=');
+    guard has_eq && name_part.len > 0 else {
+        return set_plan_error(plan, "invalid -F form field, expected 'name=value'", raw);
+    }
+    var rhs = rhs_raw;
+    var modifiers = rhs[rhs.len..];
+    if !literal_only {
+        let lhs, mod_tail, has_semi = rhs.split_once_byte(';');
+        if has_semi {
+            rhs = lhs;
+            modifiers = mod_tail;
+        }
+    }
+    var field = PlanFormField { name: arena_put(plan.arena, name_part), .. };
+    if !literal_only && rhs.len > 0 && rhs[0] == '@' {
+        field.is_file = true;
+        let fpath = rhs[1..];
+        guard fpath.len > 0 else {
+            return set_plan_error(plan, "-F file path invalid");
+        }
+        let base_fn = extract_path_basename(fpath);
+        field.value = arena_put(plan.arena, fpath);
+        field.filename = arena_put(plan.arena, base_fn[..]);
+    } else {
+        field.value = arena_put(plan.arena, rhs);
+    }
+    guard parse_plan_form_modifiers(modifiers, plan, field) else {
+        return set_plan_error(plan, "invalid -F modifier");
+    }
+    plan.forms.push(field);
+    if !cur.has_explicit_m {
+        let _ = cur.method.try_set("POST");
+    }
+    return true;
+}
+
+enum ReadDataPolicy {
+    InlineOnly,
+    FileVerbatim,
+    FileStripCrlf,
+}
+
+fn read_data_source_bytes(
+    raw:    const u8[:],
+    policy: ReadDataPolicy,
+    out:    u8[>..]&,
+    plan:   CliPlan&,
+) -> bool {
+    out.clear();
+    let allow_at_file = policy != ReadDataPolicy.InlineOnly;
+    let strip_crlf = policy == ReadDataPolicy.FileStripCrlf;
+    if allow_at_file && raw.len > 0 && raw[0] == '@' {
+        let path = raw[1..];
+        guard path.len > 0 else {
+            return set_plan_error(plan, "empty payload file path");
+        }
+        var raw_file: u8[>..] = [];
+        if path == "-" {
+            read_stdin(raw_file);
+        } else {
+            guard read_file(path, raw_file) else {
+                return set_plan_error(plan, "cannot read payload file", path);
+            }
+        }
+        if !strip_crlf {
+            out.append(raw_file[..]);
+            return true;
+        }
+        for &b in raw_file {
+            if b != '\r' && b != '\n' {
+                out.push(b);
+            }
+        }
         return true;
     }
-    if cli::match_flag(tok, "retry") || cli::match_flag(tok, "max-redirs") {
+    out.append(raw);
+    return true;
+}
+
+fn append_percent_encoded<B>(src: const u8[:], out: B&) {
+    for &b in src {
+        if goose_core::is_uri_unreserved(b) {
+            out.push(b);
+        } else {
+            out.push('%');
+            goose_core::format_u8_hex(b, out, true);
+        }
+    }
+}
+
+fn apply_plan_data_opt(
+    val:  const u8[:],
+    mode: DataMode,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool {
+    var chunk: u8[>..] = [];
+    if mode == DataMode.UrlEncode {
+        var prefix_name = val[..0];
+        var source_part = val;
+        var is_file_ref = false;
+        let eq_idx = val.index_of_byte('=');
+        let at_idx = val.index_of_byte('@');
+        if eq_idx >= 0 && eq_idx < val.len && (at_idx < 0 || eq_idx < at_idx) {
+            let next_eq = eq_idx + 1;
+            guard next_eq >= 0 && next_eq <= val.len else { return false; }
+            prefix_name = val[0..eq_idx];
+            source_part = val[next_eq..];
+        } else if at_idx >= 0 && at_idx <= val.len {
+            prefix_name = val[0..at_idx];
+            source_part = val[at_idx..];
+            is_file_ref = true;
+        }
+        var raw_b: u8[>..] = [];
+        let rp = if is_file_ref { ReadDataPolicy.FileVerbatim } else { ReadDataPolicy.InlineOnly };
+        guard read_data_source_bytes(source_part, rp, raw_b, plan) else {
+            return false;
+        }
+        if prefix_name.len > 0 {
+            chunk.append(prefix_name);
+            chunk.push('=');
+        }
+        append_percent_encoded(raw_b[..], chunk);
+    } else {
+        let rp = if mode == DataMode.Raw {
+            ReadDataPolicy.InlineOnly
+        } else if mode == DataMode.Ascii {
+            ReadDataPolicy.FileStripCrlf
+        } else {
+            ReadDataPolicy.FileVerbatim
+        };
+        guard read_data_source_bytes(val, rp, chunk, plan) else {
+            return false;
+        }
+    }
+
+    if mode == DataMode.Json {
+        cur.body_span = arena_concat(plan.arena, cur.body_span, "", chunk[..]);
+        cur.json_mode = true;
+        cur.body_default_ct = arena_put(plan.arena, "application/json");
+    } else {
+        let sep: const u8[:] = if cur.has_body && cur.body_span.len > 0 { "&" } else { "" };
+        cur.body_span = arena_concat(plan.arena, cur.body_span, sep, chunk[..]);
+        if cur.body_default_ct.len == 0 {
+            cur.body_default_ct = arena_put(plan.arena, "application/x-www-form-urlencoded");
+        }
+    }
+    cur.has_body = true;
+    if !cur.has_explicit_m && (mode == DataMode.Json || !cur.get_query_mode) {
+        let _ = cur.method.try_set("POST");
+    }
+    return true;
+}
+
+// ---- Finalize Transfer & Assign URLs ---------------------------------------
+
+fn finalize_transfer_query_mode(plan: CliPlan&, cur: TransferSpec&) -> bool {
+    guard cur.get_query_mode else { return true; }
+    if !cur.has_explicit_m {
+        let _ = cur.method.try_set("GET");
+    }
+    if cur.upload_file.len > 0 {
+        var up_path: u8[>..] = [];
+        up_path.append(span_view(plan.arena[..], cur.upload_file));
+        if up_path[..] != "-" {
+            var up_bytes: u8[>..] = [];
+            guard read_file(up_path[..], up_bytes) else {
+                return set_plan_error(plan, "cannot read upload file", up_path[..]);
+            }
+            let sep: const u8[:] = if cur.has_body && cur.body_span.len > 0 && up_bytes.len > 0 {
+                "&"
+            } else {
+                ""
+            };
+            cur.body_span = arena_concat(plan.arena, cur.body_span, sep, up_bytes[..]);
+            cur.has_body = true;
+        }
+        cur.upload_file = TextSpan {};
+    }
+    guard cur.has_body && cur.body_span.len > 0 else {
+        cur.has_body = false;
+        return true;
+    }
+    var q_copy: u8[>..] = [];
+    q_copy.append(span_view(plan.arena[..], cur.body_span));
+    var rebuilt: u8[>..] = [];
+    for idx in cur.url_count {
+        let u_idx = cur.url_start + idx;
+        guard u_idx >= 0 && u_idx < plan.urls.len else { break; }
+        let u_str = span_view(plan.arena[..], plan.urls[u_idx]);
+        let h_idx = u_str.index_of_byte('#');
+        let base_end = if h_idx >= 0 && h_idx <= u_str.len { h_idx } else { u_str.len };
+        let sep: u8 = if u_str[0..base_end].contains_byte('?') { '&' } else { '?' };
+        let frag = if h_idx >= 0 && h_idx <= u_str.len { u_str[h_idx..] } else { "" };
+        rebuilt.clear();
+        rebuilt.append(u_str[0..base_end]);
+        rebuilt.push(sep);
+        rebuilt.append(q_copy[..]);
+        rebuilt.append(frag);
+        plan.urls[u_idx] = arena_put(plan.arena, rebuilt[..]);
+    }
+    cur.body_span = TextSpan {};
+    cur.has_body = false;
+    return true;
+}
+
+fn finalize_current_transfer(plan: CliPlan&, cur: TransferSpec&) -> bool {
+    cur.url_count = plan.urls.len - cur.url_start;
+    cur.output_count = plan.outputs.len - cur.output_start;
+    cur.hdr_count = plan.headers.len - cur.hdr_start;
+    cur.form_count = plan.forms.len - cur.form_start;
+    cur.resolve_count = plan.resolves.len - cur.resolve_start;
+    cur.connect_to_count = plan.connect_tos.len - cur.connect_to_start;
+    if plan.mode == CliMode.Client && cur.url_count == 0 {
+        return set_plan_error(plan, "missing target URL (try 'wing --help')");
+    }
+    guard finalize_transfer_query_mode(plan, cur) else { return false; }
+    if cur.http2 && !cur.http2_prior && cur.url_count > 0 {
+        let u0 = cur.url_start;
+        if u0 >= 0 && u0 < plan.urls.len {
+            let first_url = span_view(plan.arena[..], plan.urls[u0]);
+            if first_url.starts_with_fold("http://") {
+                cur.http2_prior = true;
+            }
+        }
+    }
+    plan.transfers.push(cur);
+    return true;
+}
+
+fn reset_next_transfer(plan: CliPlan&, cur: TransferSpec&) {
+    cur = TransferSpec {
+        url_start:        plan.urls.len,
+        output_start:     plan.outputs.len,
+        hdr_start:        plan.headers.len,
+        form_start:       plan.forms.len,
+        resolve_start:    plan.resolves.len,
+        connect_to_start: plan.connect_tos.len,
+        ..
+    };
+}
+
+fn assign_plan_url(arg: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
+    let has_scheme = goose_core::contains(arg, "://");
+    var full: u8[>..] = [];
+    if !has_scheme {
+        if cur.proto_default.len > 0 {
+            full.append(cur.proto_default[..]);
+            full.append("://");
+        } else {
+            full.append("http://");
+        }
+    }
+    full.append(arg);
+    guard expand_url_glob(full[..], plan.urls, plan.arena, cur.globoff) else {
+        return set_plan_error(plan, "URL glob expansion exceeded limit", arg);
+    }
+    return true;
+}
+
+// ---- Flag Dispatchers ------------------------------------------------------
+
+fn apply_plan_bool_output_or_behavior(
+    tok:  const cli::Token&,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool {
+    if cli::match_flag(tok, "verbose", 'v') {
+        cur.verbose = true;
+        cur.show_headers = true;
+        return true;
+    }
+    if cli::match_flag(tok, "include", 'i') {
+        cur.show_headers = true;
+        return true;
+    }
+    if cli::match_flag(tok, "head", 'I') {
+        cur.head_only = true;
+        cur.show_headers = true;
+        if !cur.has_explicit_m { let _ = cur.method.try_set("HEAD"); }
+        return true;
+    }
+    if cli::match_flag(tok, "silent", 's') { cur.silent = true; return true; }
+    if cli::match_flag(tok, "show-error", 'S') { cur.show_error = true; return true; }
+    if (plan.mode == CliMode.Client && cli::match_flag(tok, "", 'f')) || cli::match_flag(tok, "fail") {
+        cur.fail_on_error = true;
+        cur.fail_with_body = false;
+        return true;
+    }
+    if cli::match_flag(tok, "fail-with-body") {
+        cur.fail_on_error = true;
+        cur.fail_with_body = true;
+        return true;
+    }
+    if cli::match_flag(tok, "get", 'G') {
+        cur.get_query_mode = true;
+        if !cur.has_explicit_m { let _ = cur.method.try_set("GET"); }
+        return true;
+    }
+    if cli::match_flag(tok, "remote-name", 'O') { cur.remote_name = true; return true; }
+    if cli::match_flag(tok, "remote-header-name", 'J') { cur.remote_header_name = true; return true; }
+    if cli::match_flag(tok, "create-dirs") { cur.create_dirs = true; return true; }
+    if cli::match_flag(tok, "no-buffer", 'N') { cur.no_buffer = true; return true; }
+    if cli::match_flag(tok, "progress-bar", '#') { cur.progress_bar = true; return true; }
+    if cli::match_flag(tok, "globoff", 'g') { cur.globoff = true; return true; }
+    if cli::match_flag(tok, "parallel", 'Z') { plan.parallel = true; return true; }
+    if cli::match_flag(tok, "parallel-immediate") { plan.parallel_immediate = true; return true; }
+    if cli::match_flag(tok, "no-color") { plan.no_color = true; return true; }
+    if cli::match_flag(tok, "raw") { plan.raw_output = true; return true; }
+    if cli::match_flag(tok, "disable", 'q') { plan.no_rc_file = true; return true; }
+    if cli::match_flag(tok, "raw-profile") { cur.impersonate = ImpersonateKind.None; return true; }
+    if cli::match_flag(tok, "ssrf-guard") { cur.ssrf_guard = true; return true; }
+    if cli::match_flag(tok, "allow-loopback") { cur.allow_loopback = true; return true; }
+    if cli::match_flag(tok, "allow-remote-shutdown") { plan.allow_remote_shutdown = true; return true; }
+    return false;
+}
+
+fn apply_plan_bool_proto_or_tls(tok: const cli::Token&, plan: CliPlan&, cur: TransferSpec&) -> bool {
+    if cli::match_flag(tok, "insecure", 'k') { cur.insecure_tls = true; return true; }
+    if cli::match_flag(tok, "h2c") || cli::match_flag(tok, "http2-prior-knowledge") {
+        cur.http2_prior = true;
+        cur.http2 = true;
+        cur.http1_0 = false;
+        cur.http1_1_only = false;
+        cur.http3 = false;
+        return true;
+    }
+    if cli::match_flag(tok, "http2") {
+        cur.http2 = true;
+        cur.http2_prior = false;
+        cur.http1_0 = false;
+        cur.http1_1_only = false;
+        cur.http3 = false;
+        return true;
+    }
+    if cli::match_flag(tok, "http1.1") {
+        cur.http1_1_only = true;
+        cur.http1_0 = false;
+        cur.http2 = false;
+        cur.http2_prior = false;
+        cur.http3 = false;
+        return true;
+    }
+    if cli::match_flag(tok, "http1.0", '0') {
+        cur.http1_0 = true;
+        cur.http1_1_only = false;
+        cur.http2 = false;
+        cur.http2_prior = false;
+        cur.http3 = false;
+        return true;
+    }
+    if cli::match_flag(tok, "http3") || cli::match_flag(tok, "http3-only") {
+        cur.http3 = true;
+        cur.http1_0 = false;
+        cur.http1_1_only = false;
+        cur.http2 = false;
+        cur.http2_prior = false;
+        return true;
+    }
+    if cli::match_flag(tok, "ipv4", '4') { cur.ip_family = net::IpFamily.Ipv4Only; return true; }
+    if cli::match_flag(tok, "ipv6", '6') { cur.ip_family = net::IpFamily.Ipv6Only; return true; }
+    if cli::match_flag(tok, "ech") { cur.enable_ech = true; return true; }
+    if cli::match_flag(tok, "compressed") || cli::match_flag(tok, "no-compressed") {
+        cur.compressed = cli::match_flag(tok, "compressed");
+        return true;
+    }
+    if cli::match_flag(tok, "location", 'L') || cli::match_flag(tok, "no-follow") ||
+        cli::match_flag(tok, "no-location") {
+        cur.follow_redirects = cli::match_flag(tok, "location", 'L');
+        return true;
+    }
+    if cli::match_flag(tok, "location-trusted") {
+        cur.follow_redirects = true;
+        cur.location_trusted = true;
+        return true;
+    }
+    if cli::match_flag(tok, "post301") { cur.post_redirect_keep_mask |= 1; return true; }
+    if cli::match_flag(tok, "post302") { cur.post_redirect_keep_mask |= 2; return true; }
+    if cli::match_flag(tok, "post303") { cur.post_redirect_keep_mask |= 4; return true; }
+    if cli::match_flag(tok, "basic") { cur.auth_mode = AuthMode.Basic; return true; }
+    if cli::match_flag(tok, "digest") { cur.auth_mode = AuthMode.Digest; return true; }
+    if cli::match_flag(tok, "anyauth") { cur.auth_mode = AuthMode.Auto; return true; }
+    if (plan.mode == CliMode.Client && cli::match_flag(tok, "", 'n')) || cli::match_flag(tok, "netrc") {
+        cur.netrc_mode = NetrcMode.Required;
+        return true;
+    }
+    if cli::match_flag(tok, "netrc-optional") { cur.netrc_mode = NetrcMode.Optional; return true; }
+    if cli::match_flag(tok, "no-keepalive") { cur.no_keepalive = true; return true; }
+    if cli::match_flag(tok, "tcp-nodelay") { cur.tcp_nodelay = true; return true; }
+    if cli::match_flag(tok, "no-tcp-nodelay") { cur.tcp_nodelay = false; return true; }
+    if cli::match_flag(tok, "retry-all-errors") { cur.retry_all_errors = true; return true; }
+    if cli::match_flag(tok, "https-only") { cur.https_only = true; return true; }
+    if cli::match_flag(tok, "tlsv1.2") { cur.tls_min_version = tls::TlsMinVersion.Tls12; return true; }
+    if cli::match_flag(tok, "tlsv1.3") { cur.tls_min_version = tls::TlsMinVersion.Tls13; return true; }
+    if cli::match_flag(tok, "pq-hybrid") { cur.pq_hybrid = true; return true; }
+    if cli::match_flag(tok, "cert-status") { cur.cert_status = true; return true; }
+    if cli::match_flag(tok, "early-data") { cur.early_data = true; return true; }
+    if cli::match_flag(tok, "ktls") { cur.ktls = true; return true; }
+    if cli::match_flag(tok, "no-sessionid") { cur.no_sessionid = true; return true; }
+    if cli::match_flag(tok, "no-alpn") { cur.no_alpn = true; return true; }
+    if cli::match_flag(tok, "cache") { cur.enable_cache = true; return true; }
+    if cli::match_flag(tok, "no-altsvc") { cur.enable_altsvc = false; return true; }
+    if cli::match_flag(tok, "no-quic-race") { cur.enable_quic_race = false; return true; }
+    if cli::match_flag(tok, "no-compression-dict") { cur.enable_compression_dict = false; return true; }
+    if cli::match_flag(tok, "verify-digest") { cur.verify_digest = true; return true; }
+    if cli::match_flag(tok, "strict-decoding") { cur.strict_decoding = true; return true; }
+    if cli::match_flag(tok, "sse") { cur.sse_mode = true; return true; }
+    return false;
+}
+
+fn apply_plan_bool_flag(tok: const cli::Token&, plan: CliPlan&, cur: TransferSpec&) -> bool, bool {
+    if !apply_plan_bool_output_or_behavior(tok, plan, cur) &&
+        !apply_plan_bool_proto_or_tls(tok, plan, cur) {
+        return false, false;
+    }
+    if cli::expect_no_value(tok) != cli::Error.Ok {
+        return true, set_plan_error(plan, "unexpected value for flag", tok.raw);
+    }
+    return true, true;
+}
+
+fn take_plan_opt_value<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    plan: CliPlan&,
+) -> const u8[:], bool {
+    let val, err = cli::take_value(sc, argv);
+    if err == cli::Error.Ok { return val, true; }
+    let msg = if err == cli::Error.MissingValue {
+        "missing value for option"
+    } else {
+        "invalid value for option"
+    };
+    let _ = set_plan_error(plan, msg, tok.raw);
+    return "", false;
+}
+
+fn apply_plan_cookie_val(val: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
+    if val.contains_byte('=') {
+        let sp = arena_concat(plan.arena, cur.cookie_header, "; ", val);
+        plan.secret_spans.push(sp);
+        cur.cookie_header = sp;
+        return true;
+    }
+    cur.cookie_jar_in = arena_put(plan.arena, val);
+    return true;
+}
+
+fn apply_plan_secret_file(
+    is_bearer: bool,
+    path:      const u8[:],
+    plan:      CliPlan&,
+    cur:       TransferSpec&,
+) -> bool {
+    var raw: u8[>..] = [];
+    defer core::secure_zeroize_slice(raw[..]);
+    guard path.len > 0 && read_file(path, raw) else {
+        return set_plan_error(plan, "cannot read secret file", path);
+    }
+    let trimmed = raw[..].trim_end_bytes("\r\n");
+    if is_bearer {
+        guard trimmed.len > 0 else { return set_plan_error(plan, "bearer token file is empty"); }
+        cur.bearer_token = arena_put_secret(plan.arena, plan.secret_spans, trimmed);
+        return true;
+    }
+    return parse_plan_user_flag(trimmed, plan, false, cur);
+}
+
+fn apply_plan_impersonate(val: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
+    if val.eq_ascii_fold("wing") {
+        cur.impersonate = ImpersonateKind.Wing;
+    } else if val.eq_ascii_fold("chrome") {
+        cur.impersonate = ImpersonateKind.Chrome;
+    } else if val.eq_ascii_fold("firefox") {
+        cur.impersonate = ImpersonateKind.Firefox;
+    } else if val.eq_ascii_fold("safari") {
+        cur.impersonate = ImpersonateKind.Safari;
+    } else if val.eq_ascii_fold("none") || val.eq_ascii_fold("raw") {
+        cur.impersonate = ImpersonateKind.None;
+    } else {
+        return set_plan_error(plan, "unknown --impersonate profile (wing|chrome|firefox|safari|none)", val);
+    }
+    return true;
+}
+
+fn apply_plan_tls_backend(val: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
+    if val.eq_ascii_fold("auto") {
+        cur.tls_backend = tls::TlsBackendKind.Auto;
+    } else if val.eq_ascii_fold("pure") || val.eq_ascii_fold("puregoose") {
+        cur.tls_backend = tls::TlsBackendKind.PureGoose;
+    } else if val.eq_ascii_fold("system") {
+        cur.tls_backend = tls::TlsBackendKind.SystemOnly;
+    } else {
+        return set_plan_error(plan, "unknown --tls-backend (auto|pure|system)", val);
+    }
+    return true;
+}
+
+fn apply_plan_http_sig_key(val: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
+    let kid, key_path, has_col = val.split_once_byte(':');
+    if has_col && kid.len > 0 && key_path.len > 0 {
+        cur.http_sig_key_id = arena_put(plan.arena, kid);
+        cur.http_sig_key = arena_put(plan.arena, key_path);
+        return true;
+    }
+    guard val.len > 0 else { return set_plan_error(plan, "invalid --http-sig-key", val); }
+    cur.http_sig_key_id = arena_put(plan.arena, "cli");
+    cur.http_sig_key = arena_put(plan.arena, val);
+    return true;
+}
+
+fn apply_plan_str_io_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool, bool {
+    if cli::match_flag(tok, "output", 'o') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        plan.outputs.push(arena_put(plan.arena, val));
+        return true, true;
+    }
+    if cli::match_flag(tok, "url") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && assign_plan_url(val, plan, cur);
+    }
+    if cli::match_flag(tok, "dump-header", 'D') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.dump_header_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "cookie", 'b') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && apply_plan_cookie_val(val, plan, cur);
+    }
+    if cli::match_flag(tok, "cookie-jar", 'c') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.cookie_jar_out = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "write-out", 'w') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.write_out = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "user-agent", 'A') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.user_agent = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "referer", 'e') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.referer = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if (plan.mode == CliMode.Client && cli::match_flag(tok, "", 'r')) || cli::match_flag(tok, "range") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.range_spec = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "request", 'X') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        guard cur.method.try_set(val) else { return true, set_plan_error(plan, "method too long"); }
+        cur.has_explicit_m = true;
+        return true, true;
+    }
+    return false, false;
+}
+
+fn apply_plan_str_net_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool, bool {
+    if cli::match_flag(tok, "header", 'H') || cli::match_flag(tok, "proxy-header") {
+        let is_prxy = cli::match_flag(tok, "proxy-header");
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && apply_plan_header_opt(val, plan, is_prxy);
+    }
+    if cli::match_flag(tok, "bearer") || cli::match_flag(tok, "oauth2-bearer") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.bearer_token = arena_put_secret(plan.arena, plan.secret_spans, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "bearer-file") || cli::match_flag(tok, "user-file") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && apply_plan_secret_file(cli::match_flag(tok, "bearer-file"), val, plan, cur);
+    }
+    if cli::match_flag(tok, "user", 'u') || cli::match_flag(tok, "proxy-user", 'U') {
+        let is_prxy = cli::match_flag(tok, "proxy-user", 'U');
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && parse_plan_user_flag(val, plan, is_prxy, cur);
+    }
+    if cli::match_flag(tok, "netrc-file") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.netrc_mode = NetrcMode.Required;
+        cur.netrc_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "proxy", 'x') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.proxy_url = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "noproxy") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.no_proxy = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "resolve") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && parse_plan_resolve_flag(val, plan);
+    }
+    if cli::match_flag(tok, "connect-to") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && parse_connect_to_flag(val, plan);
+    }
+    if cli::match_flag(tok, "interface") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.local_bind_addr = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "proto-default") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        guard cur.proto_default.try_set(val) else {
+            return true, set_plan_error(plan, "proto-default too long");
+        }
+        return true, true;
+    }
+    return false, false;
+}
+
+fn apply_plan_str_tls_engine_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool, bool {
+    if cli::match_flag(tok, "cacert") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.cacert_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "cert") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.cert_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "key") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.key_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "crlfile") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.crl_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "keylog") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.keylog_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "doh") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        guard val.len > 0 && val.len <= 256 else {
+            return true, set_plan_error(plan, "DoH URL invalid or exceeds 256 bytes");
+        }
+        cur.enable_doh = true;
+        cur.doh_url = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "dot") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        guard val.len > 0 && val.len <= 128 else {
+            return true, set_plan_error(plan, "DoT host invalid or exceeds 128 bytes");
+        }
+        cur.enable_dot = true;
+        cur.dot_host = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "impersonate") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && apply_plan_impersonate(val, plan, cur);
+    }
+    if cli::match_flag(tok, "tls-backend") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && apply_plan_tls_backend(val, plan, cur);
+    }
+    if cli::match_flag(tok, "har") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.har_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "hsts") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.hsts_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    return false, false;
+}
+
+fn apply_plan_str_misc_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool, bool {
+    if cli::match_flag(tok, "dpop-key") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.dpop_key_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "http-sig-key") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && apply_plan_http_sig_key(val, plan, cur);
+    }
+    if cli::match_flag(tok, "traceparent") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.traceparent = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "request-id") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.request_id_prefix = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "last-event-id") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        cur.last_event_id = arena_put(plan.arena, val);
+        return true, true;
+    }
+    if cli::match_flag(tok, "host") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        return true, plan.bind_host.try_set(val) || set_plan_error(plan, "host too long");
+    }
+    if (plan.mode == CliMode.Serve && cli::match_flag(tok, "", 'f')) || cli::match_flag(tok, "file") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        plan.scenario_file = arena_put(plan.arena, val);
+        return true, true;
+    }
+    return false, false;
+}
+
+fn apply_plan_payload_opt<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    tok:  const cli::Token&,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool, bool {
+    var mode = DataMode.Ascii;
+    var matched_data = false;
+    if cli::match_flag(tok, "data", 'd') || cli::match_flag(tok, "data-ascii") {
+        mode = DataMode.Ascii;
+        matched_data = true;
+    } else if cli::match_flag(tok, "data-binary") {
+        mode = DataMode.Binary;
+        matched_data = true;
+    } else if cli::match_flag(tok, "data-raw") {
+        mode = DataMode.Raw;
+        matched_data = true;
+    } else if cli::match_flag(tok, "data-urlencode") {
+        mode = DataMode.UrlEncode;
+        matched_data = true;
+    } else if cli::match_flag(tok, "json") {
+        mode = DataMode.Json;
+        matched_data = true;
+    }
+    if matched_data {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && apply_plan_data_opt(val, mode, plan, cur);
+    }
+    let is_form = cli::match_flag(tok, "form", 'F') || cli::match_flag(tok, "form-string");
+    if is_form {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        return true, ok && parse_plan_form_flag(val, plan, cur, cli::match_flag(tok, "form-string"));
+    }
+    if cli::match_flag(tok, "upload-file", 'T') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        let clean_val = val.trim_start_byte('@');
+        guard clean_val.len > 0 else { return true, set_plan_error(plan, "upload-file path invalid"); }
+        cur.upload_file = arena_put(plan.arena, clean_val);
+        if clean_val == "-" {
+            guard apply_plan_data_opt("@-", DataMode.Binary, plan, cur) else { return true, false; }
+        }
+        if !cur.has_explicit_m { let _ = cur.method.try_set("PUT"); }
+        return true, true;
+    }
+    if (plan.mode == CliMode.Serve && cli::match_flag(tok, "", 'r')) || cli::match_flag(tok, "route") {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        plan.inline_routes.push(arena_put(plan.arena, val));
+        return true, true;
+    }
+    return false, false;
+}
+
+fn apply_plan_numeric_timeout_or_size(
+    tok:  const cli::Token&,
+    val:  const u8[:],
+    plan: CliPlan&,
+    cur:  TransferSpec&,
+) -> bool, bool {
+    if cli::match_flag(tok, "continue-at", 'C') {
+        if val == "-" {
+            cur.auto_resume = true;
+            cur.resume_from = 0;
+            return true, true;
+        }
+        let off, err = cli::parse_u64_range(val, 0, 0x7FFFFFFFFFFFFFFF);
+        guard err == cli::Error.Ok else { return true, set_plan_error(plan, "invalid -C offset", val); }
+        cur.auto_resume = false;
+        cur.resume_from = off as i64;
+        return true, true;
+    }
+    if cli::match_flag(tok, "max-filesize") || cli::match_flag(tok, "limit-rate") {
+        let sz, ok = parse_byte_size_spec(val);
+        guard ok && sz > 0 else { return true, set_plan_error(plan, "invalid byte size", val); }
+        if cli::match_flag(tok, "max-filesize") { cur.max_filesize = sz; } else { cur.limit_rate = sz; }
+        return true, true;
+    }
+    let is_sec_timeout = cli::match_flag(tok, "max-time", 'm') ||
+        cli::match_flag(tok, "connect-timeout") ||
+        cli::match_flag(tok, "tls-timeout") ||
+        cli::match_flag(tok, "read-timeout") ||
+        cli::match_flag(tok, "write-timeout") ||
+        cli::match_flag(tok, "retry-delay") ||
+        cli::match_flag(tok, "retry-max-time");
+    if is_sec_timeout {
+        let ms, ok = parse_seconds_to_ms(val);
+        guard ok else { return true, set_plan_error(plan, "invalid timeout value", val); }
+        if cli::match_flag(tok, "max-time", 'm') { cur.timeout_ms = ms; }
+        else if cli::match_flag(tok, "connect-timeout") { cur.connect_timeout_ms = ms; }
+        else if cli::match_flag(tok, "tls-timeout") { cur.tls_timeout_ms = ms; }
+        else if cli::match_flag(tok, "read-timeout") { cur.read_timeout_ms = ms; }
+        else if cli::match_flag(tok, "write-timeout") { cur.write_timeout_ms = ms; }
+        else if cli::match_flag(tok, "retry-delay") { cur.retry_delay_ms = ms; }
+        else { cur.retry_max_time_ms = ms; }
+        return true, true;
+    }
+    return false, false;
+}
+
+fn is_plan_numeric_flag(tok: const cli::Token&) -> bool {
+    if cli::match_flag(tok, "continue-at", 'C') || cli::match_flag(tok, "max-filesize") ||
+        cli::match_flag(tok, "limit-rate") || cli::match_flag(tok, "max-time", 'm') ||
+        cli::match_flag(tok, "connect-timeout") || cli::match_flag(tok, "tls-timeout") ||
+        cli::match_flag(tok, "read-timeout") || cli::match_flag(tok, "write-timeout") ||
+        cli::match_flag(tok, "retry-delay") || cli::match_flag(tok, "retry-max-time") {
+        return true;
+    }
+    if cli::match_flag(tok, "timeout") || cli::match_flag(tok, "retry") ||
+        cli::match_flag(tok, "max-redirs") || cli::match_flag(tok, "parallel-max") ||
+        cli::match_flag(tok, "keepalive-time") || cli::match_flag(tok, "quic-race-delay") {
         return true;
     }
     return cli::match_flag(tok, "port", 'p') || cli::match_flag(tok, "max-reqs", 'n');
 }
 
-fn apply_cli_numeric_opt<S>(
+fn apply_plan_numeric_opt<S>(
     sc:   cli::Scanner&,
     argv: const S[:],
     tok:  const cli::Token&,
-    cfg:  CliConfig&,
+    plan: CliPlan&,
+    cur:  TransferSpec&,
 ) -> bool, bool {
-    guard is_numeric_cli_flag(tok) else { return false, false; }
-    let val, ok = take_cli_opt_value(sc, argv, tok, cfg);
+    guard is_plan_numeric_flag(tok) else { return false, false; }
+    let val, ok = take_plan_opt_value(sc, argv, tok, plan);
     guard ok else { return true, false; }
-    return true, apply_parsed_numeric_val(tok, val, cfg);
+    let m_t, ok_t = apply_plan_numeric_timeout_or_size(tok, val, plan, cur);
+    if m_t { return true, ok_t; }
+    let num, err = cli::parse_u64(val);
+    guard err == cli::Error.Ok else { return true, set_plan_error(plan, "invalid numeric option", val); }
+    if cli::match_flag(tok, "timeout") {
+        guard num > 0 && num <= 0x7FFFFFFFFFFFFFFF else {
+            return true, set_plan_error(plan, "invalid timeout value", val);
+        }
+        cur.timeout_ms = num as i64;
+    } else if cli::match_flag(tok, "retry") {
+        guard num <= 64 else { return true, set_plan_error(plan, "invalid retry count (0..64)", val); }
+        cur.max_retries = num as i32;
+    } else if cli::match_flag(tok, "max-redirs") {
+        guard num <= 256 else { return true, set_plan_error(plan, "invalid --max-redirs (0..256)", val); }
+        cur.max_redirects = num as i64;
+    } else if cli::match_flag(tok, "parallel-max") {
+        guard num >= 1 && num <= 1024 else {
+            return true, set_plan_error(plan, "invalid --parallel-max (1..1024)", val);
+        }
+        plan.parallel_max = num as i32;
+    } else if cli::match_flag(tok, "keepalive-time") {
+        guard num <= 86400 else { return true, set_plan_error(plan, "invalid --keepalive-time", val); }
+        cur.keepalive_time_sec = num as i32;
+    } else if cli::match_flag(tok, "quic-race-delay") {
+        guard num <= 60000 else { return true, set_plan_error(plan, "invalid --quic-race-delay", val); }
+        cur.quic_race_delay_ms = num as i64;
+    } else if cli::match_flag(tok, "port", 'p') {
+        guard num <= 65535 else { return true, set_plan_error(plan, "invalid port (0..65535)", val); }
+        plan.port = num as u16;
+    } else {
+        plan.max_reqs = num;
+    }
+    return true, true;
 }
 
-fn assign_positional_url(arg: const u8[:], cfg: CliConfig&) -> bool {
-    guard cfg.url.len == 0 else {
-        return set_cli_error(cfg, "unexpected positional argument", arg);
+fn read_config_file_text(path: const u8[:], out_raw: u8[>..]&, plan: CliPlan&) -> bool {
+    out_raw.clear();
+    if path == "-" {
+        read_stdin(out_raw);
+        return true;
     }
-    let has_scheme = arg.starts_with_fold("http://") || arg.starts_with_fold("https://") ||
-        arg.starts_with_fold("ws://") || arg.starts_with_fold("wss://");
-    let prefix = if has_scheme { "" } else { "http://" };
-    guard cfg.url.try_set(prefix) && cfg.url.try_append(arg) else {
-        cfg.url.clear();
-        return set_cli_error(cfg, "URL exceeds maximum length");
+    guard read_file(path, out_raw) else {
+        return set_plan_error(plan, "cannot read config file", path);
     }
     return true;
 }
 
-// Consumes one CLI option (and its value if paired) or positional URL from `sc`, returning `(done, ok)`.
-//
-// Example:
-//   argv = ["wing", "-X", "POST", "https://example.com"], sc = new_scanner(1)
-//   returns: false, true, cfg.method = "POST"
-fn step_cli_arg<S>(sc: cli::Scanner&, argv: const S[:], cfg: CliConfig&) -> bool, bool {
+fn match_config_include_token(
+    toks:  const TextSpan[:],
+    arena: const u8[:],
+    idx:   i64,
+    out_p: u8[>..]&,
+) -> bool, i64 {
+    out_p.clear();
+    guard idx >= 0 && idx < toks.len else { return false, 0; }
+    let tv = span_view(arena, toks[idx]);
+    if tv == "-K" || tv == "--config" {
+        guard idx + 1 < toks.len else { return false, 0; }
+        out_p.append(span_view(arena, toks[idx + 1]));
+        return true, 2;
+    }
+    let after_eq, is_eq = tv.strip_prefix("--config=");
+    if is_eq && after_eq.len > 0 {
+        out_p.append(after_eq);
+        return true, 1;
+    }
+    return false, 0;
+}
+
+fn expand_config_pass_once(
+    in_toks:   const TextSpan[:],
+    in_arena:  const u8[:],
+    plan:      CliPlan&,
+    out_toks:  TextSpan[>..]&,
+    out_arena: u8[>..]&,
+    expanded:  bool&,
+) -> bool {
+    out_toks.clear();
+    out_arena.clear();
+    expanded = false;
+    var inc_path: u8[>..] = [];
+    var inc_raw:  u8[>..] = [];
+    var i:        i64     = 0;
+    let tok_n = in_toks.len;
+    while i >= 0 && i < tok_n {
+        let is_inc, step = match_config_include_token(in_toks, in_arena, i, inc_path);
+        if !is_inc {
+            out_toks.push(arena_put(out_arena, span_view(in_arena, in_toks[i])));
+            i += 1;
+            continue;
+        }
+        guard read_config_file_text(inc_path[..], inc_raw, plan) else { return false; }
+        guard parse_config_file_tokens(inc_raw[..], out_toks, out_arena) else {
+            return set_plan_error(plan, "invalid syntax in config file", inc_path[..]);
+        }
+        expanded = true;
+        i += step;
+    }
+    return true;
+}
+
+fn copy_token_table(
+    src_toks:  const TextSpan[:],
+    src_arena: const u8[:],
+    dst_toks:  TextSpan[>..]&,
+    dst_arena: u8[>..]&,
+) {
+    dst_toks.clear();
+    dst_arena.clear();
+    for &sp in src_toks {
+        dst_toks.push(arena_put(dst_arena, span_view(src_arena, sp)));
+    }
+}
+
+fn expand_config_tokens_iterative(
+    root_path: const u8[:],
+    plan:      CliPlan&,
+    out_toks:  TextSpan[>..]&,
+    out_arena: u8[>..]&,
+) -> bool {
+    out_toks.clear();
+    out_arena.clear();
+    var raw: u8[>..] = [];
+    guard read_config_file_text(root_path, raw, plan) else { return false; }
+    guard parse_config_file_tokens(raw[..], out_toks, out_arena) else {
+        return set_plan_error(plan, "invalid syntax in config file", root_path);
+    }
+
+    var next_toks:  TextSpan[>..] = [];
+    var next_arena: u8[>..]       = [];
+    var expanded = false;
+    for _ in MAX_CONFIG_INCLUDE {
+        guard expand_config_pass_once(
+            out_toks[..], out_arena[..], plan, next_toks, next_arena, expanded,
+        ) else {
+            return false;
+        }
+        if !expanded { return true; }
+        copy_token_table(next_toks[..], next_arena[..], out_toks, out_arena);
+    }
+
+    var check_path: u8[>..] = [];
+    for idx in out_toks.len {
+        let still_inc, _ = match_config_include_token(out_toks[..], out_arena[..], idx, check_path);
+        if still_inc {
+            return set_plan_error(plan, "config file include depth exceeded (max 4)");
+        }
+    }
+    return true;
+}
+
+// Forward-scans tokens from a `-K / --config` file (or `~/.wingrc`) into `plan` iteratively.
+fn apply_config_file_to_plan(path: const u8[:], plan: CliPlan&, ctx: ParseCtx&) -> bool {
+    var tokens:    TextSpan[>..] = [];
+    var tok_arena: u8[>..]       = [];
+    guard expand_config_tokens_iterative(path, plan, tokens, tok_arena) else { return false; }
+    var synth_argv: (const u8[:])[>..] = [];
+    for &sp in tokens {
+        synth_argv.push(span_view(tok_arena[..], sp));
+    }
+    var sc = cli::new_scanner(0);
+    var done = false;
+    while !done {
+        let step_done, ok = step_plan_arg(sc, synth_argv[..], plan, ctx);
+        guard ok else { return false; }
+        done = step_done;
+    }
+    return true;
+}
+
+fn step_plan_arg<S>(
+    sc:   cli::Scanner&,
+    argv: const S[:],
+    plan: CliPlan&,
+    ctx:  ParseCtx&,
+) -> bool, bool {
     let tok = cli::next(sc, argv);
     if tok.kind == cli::TokenKind.End { return true, true; }
     if tok.kind == cli::TokenKind.Error {
-        return true, set_cli_error(cfg, "invalid argument", tok.raw);
+        return true, set_plan_error(plan, "invalid argument", tok.raw);
     }
     if tok.kind == cli::TokenKind.Positional {
-        return false, assign_positional_url(tok.raw, cfg);
+        return false, assign_plan_url(tok.raw, plan, ctx.cur);
     }
     if cli::match_flag(tok, "help", 'h') {
         if cli::expect_no_value(tok) != cli::Error.Ok {
-            return true, set_cli_error(cfg, "unexpected value for flag", tok.raw);
+            return true, set_plan_error(plan, "unexpected value for flag", tok.raw);
         }
-        cfg.mode = CliMode.Help;
+        plan.mode = CliMode.Help;
         return true, true;
     }
-    let matched_b, ok_b = apply_cli_boolean_flag(tok, cfg);
-    if matched_b { return false, ok_b; }
-    let matched_s, ok_s = apply_cli_string_opt(sc, argv, tok, cfg);
-    if matched_s { return false, ok_s; }
-    let matched_p, ok_p = apply_cli_payload_opt(sc, argv, tok, cfg);
-    if matched_p { return false, ok_p; }
-    let matched_n, ok_n = apply_cli_numeric_opt(sc, argv, tok, cfg);
-    if matched_n { return false, ok_n; }
-    return true, set_cli_error(cfg, "unknown flag", tok.raw);
-}
-
-fn finalize_get_query_mode(cfg: CliConfig&) -> bool {
-    guard cfg.get_query_mode else { return true; }
-    if !cfg.has_explicit_m {
-        let _ = cfg.method.try_set("GET");
-    }
-    if cfg.upload_file.len > 0 {
-        if cfg.upload_file[..] != "-" {
-            var up_bytes: u8[>..] = [];
-            guard read_file(cfg.upload_file[..], up_bytes) else {
-                return set_cli_error(cfg, "cannot read upload file", cfg.upload_file[..]);
-            }
-            if cfg.has_body && cfg.body.len > 0 && up_bytes.len > 0 {
-                cfg.body.push('&');
-            }
-            cfg.body.append(up_bytes[..]);
-            cfg.has_body = true;
+    if cli::match_flag(tok, "next", ':') {
+        if cli::expect_no_value(tok) != cli::Error.Ok {
+            return true, set_plan_error(plan, "unexpected value for flag", tok.raw);
         }
-        cfg.upload_file.clear();
+        guard finalize_current_transfer(plan, ctx.cur) else { return true, false; }
+        reset_next_transfer(plan, ctx.cur);
+        return false, true;
     }
-    guard cfg.has_body && cfg.body.len > 0 else {
-        cfg.has_body = false;
-        return true;
+    if cli::match_flag(tok, "config", 'K') {
+        let val, ok = take_plan_opt_value(sc, argv, tok, plan);
+        guard ok else { return true, false; }
+        ctx.pending_cfg_path = arena_put(plan.arena, val);
+        return false, true;
     }
-    let url_slice = cfg.url[..];
-    let h_idx = url_slice.index_of_byte('#');
-    let base_end = if h_idx >= 0 && h_idx <= url_slice.len { h_idx } else { url_slice.len };
-    guard base_end >= 0 && base_end <= url_slice.len else { return false; }
-    let sep: u8 = if url_slice[0..base_end].contains_byte('?') { '&' } else { '?' };
-    let frag = if h_idx >= 0 && h_idx <= url_slice.len { url_slice[h_idx..] } else { "" };
-    var rebuilt: u8[..2048] = [];
-    guard rebuilt.try_set(url_slice[0..base_end]) && rebuilt.try_push(sep) &&
-        rebuilt.try_append(cfg.body[..]) && rebuilt.try_append(frag) else {
-        return set_cli_error(cfg, "URL + query string exceeds maximum length");
-    }
-    let _ = cfg.url.try_set(rebuilt[..]);
-    cfg.body.clear();
-    cfg.has_body = false;
-    return true;
+    let mb, okb = apply_plan_bool_flag(tok, plan, ctx.cur);
+    if mb { return false, okb; }
+    let m1, ok1 = apply_plan_str_io_opt(sc, argv, tok, plan, ctx.cur);
+    if m1 { return false, ok1; }
+    let m2, ok2 = apply_plan_str_net_opt(sc, argv, tok, plan, ctx.cur);
+    if m2 { return false, ok2; }
+    let m3, ok3 = apply_plan_str_tls_engine_opt(sc, argv, tok, plan, ctx.cur);
+    if m3 { return false, ok3; }
+    let m4, ok4 = apply_plan_str_misc_opt(sc, argv, tok, plan, ctx.cur);
+    if m4 { return false, ok4; }
+    let mp, okp = apply_plan_payload_opt(sc, argv, tok, plan, ctx.cur);
+    if mp { return false, okp; }
+    let mn, okn = apply_plan_numeric_opt(sc, argv, tok, plan, ctx.cur);
+    if mn { return false, okn; }
+    return true, set_plan_error(plan, "unknown flag", tok.raw);
 }
 
-fn finalize_cli_config(cfg: CliConfig&) -> bool {
-    if cfg.mode == CliMode.Client && cfg.url.len == 0 {
-        return set_cli_error(cfg, "missing target URL (try 'wing --help')");
-    }
-    guard finalize_get_query_mode(cfg) else { return false; }
-    if cfg.http2 && !cfg.http2_prior && cfg.url[..].starts_with_fold("http://") {
-        cfg.http2_prior = true;
-    }
-
-    if cfg.remote_name && cfg.output_file.len == 0 && cfg.url.len > 0 {
-        let fname = extract_remote_filename(cfg.url[..]);
-        let _ = cfg.output_file.try_set(fname[..]);
-    }
-    return true;
-}
-
-// Parses command-line `argv` into `cfg`, selecting `Client`, `Serve`, `Help`, or `Version` mode.
+// Parses command-line `argv` into an unbounded `CliPlan` (multi-transfer, globbing, `-K`, `~/.wingrc`).
 //
 // Example:
 //   argv = ["wing", "-i", "https://api.github.com/zen"]
-//   returns: true, cfg.mode = CliMode.Client, cfg.show_headers = true, cfg.url = "https://api.github.com/zen"
-fn parse_cli_args<S>(argv: const S[:], cfg: CliConfig&) -> bool {
+//   returns: true, plan.mode = CliMode.Client, plan.transfers.len = 1
+fn parse_cli_plan<S>(argv: const S[:], plan: CliPlan&) -> bool {
     if argv.len <= 1 {
-        cfg.mode = CliMode.Help;
+        plan.mode = CliMode.Help;
         return true;
     }
-
     var env_nc: u8[>..] = [];
     if env("NO_COLOR", env_nc) && env_nc.len > 0 {
-        cfg.no_color = true;
+        plan.no_color = true;
+    }
+    var env_norc: u8[>..] = [];
+    if env("WING_NO_RC", env_norc) && env_norc.len > 0 {
+        plan.no_rc_file = true;
     }
 
     var start_idx: i64 = 1;
     let first = argv[1];
     if first == "help" || first == "-h" || first == "--help" {
-        cfg.mode = CliMode.Help;
+        plan.mode = CliMode.Help;
         return true;
     }
     if first == "version" || first == "--version" || first == "-V" {
-        cfg.mode = CliMode.Version;
+        plan.mode = CliMode.Version;
         return true;
     }
     if first == "serve" || first == "server" {
-        cfg.mode = CliMode.Serve;
+        plan.mode = CliMode.Serve;
         start_idx = 2;
     } else {
-        cfg.mode = CliMode.Client;
+        plan.mode = CliMode.Client;
+        if first == "-q" || first == "--disable" {
+            plan.no_rc_file = true;
+            start_idx = 2;
+        }
+    }
+
+    var ctx = ParseCtx { .. };
+    var inc_path: u8[>..] = [];
+    if plan.mode == CliMode.Client && !plan.no_rc_file {
+        if resolve_default_rc_path(inc_path) {
+            guard apply_config_file_to_plan(inc_path[..], plan, ctx) else { return false; }
+        }
     }
 
     var sc = cli::new_scanner(start_idx);
     var done = false;
     while !done {
-        let step_done, ok = step_cli_arg(sc, argv, cfg);
+        let step_done, ok = step_plan_arg(sc, argv, plan, ctx);
         guard ok else { return false; }
+        if ctx.pending_cfg_path.len > 0 {
+            inc_path.clear();
+            inc_path.append(span_view(plan.arena[..], ctx.pending_cfg_path));
+            ctx.pending_cfg_path = TextSpan {};
+            guard apply_config_file_to_plan(inc_path[..], plan, ctx) else { return false; }
+        }
         done = step_done;
     }
-    return finalize_cli_config(cfg);
+    if plan.mode == CliMode.Help {
+        return true;
+    }
+    return finalize_current_transfer(plan, ctx.cur);
+}
+
+// ---- Compatibility Projection to `CliConfig` -------------------------------
+
+fn project_plan_collections_to_config(
+    plan: const CliPlan&,
+    tr:   const TransferSpec&,
+    cfg:  CliConfig&,
+) {
+    let a = plan.arena[..];
+    for &sp in plan.inline_routes {
+        var rb: u8[..512] = [];
+        let _ = rb.try_set(span_view(a, sp));
+        cfg.inline_routes.push(rb);
+    }
+    for i in tr.hdr_count {
+        let h = plan.headers[tr.hdr_start + i];
+        var hp = HeaderPair { .. };
+        let _ = hp.name.try_set(span_view(a, h.name));
+        let _ = hp.value.try_set(span_view(a, h.value));
+        cfg.headers.push(hp);
+    }
+    for i in tr.resolve_count {
+        cfg.resolves.push(plan.resolves[tr.resolve_start + i]);
+    }
+    for i in tr.form_count {
+        let f = plan.forms[tr.form_start + i];
+        var fs = FormFieldSpec { is_file: f.is_file, .. };
+        let _ = fs.name.try_set(span_view(a, f.name));
+        let _ = fs.value.try_set(span_view(a, f.value));
+        let _ = fs.filename.try_set(span_view(a, f.filename));
+        let _ = fs.content_type.try_set(span_view(a, f.content_type));
+        cfg.form_fields.push(fs);
+    }
+}
+
+fn project_plan_to_config(plan: const CliPlan&, cfg: CliConfig&) {
+    let a = plan.arena[..];
+    cfg.mode = plan.mode;
+    cfg.no_color = plan.no_color;
+    cfg.raw_output = plan.raw_output;
+    cfg.allow_remote_shutdown = plan.allow_remote_shutdown;
+    let _ = cfg.bind_host.try_set(plan.bind_host[..]);
+    cfg.port = plan.port;
+    cfg.max_reqs = plan.max_reqs;
+    let _ = cfg.scenario_file.try_set(span_view(a, plan.scenario_file));
+    guard plan.transfers.len > 0 else {
+        var empty_tr = TransferSpec { .. };
+        project_plan_collections_to_config(plan, empty_tr, cfg);
+        return;
+    }
+    let tr = plan.transfers[0];
+    let _ = cfg.method.try_set(tr.method[..]);
+    cfg.has_explicit_m = tr.has_explicit_m;
+    cfg.get_query_mode = tr.get_query_mode;
+    cfg.head_only = tr.head_only;
+    cfg.fail_on_error = tr.fail_on_error;
+    cfg.fail_with_body = tr.fail_with_body;
+    cfg.silent = tr.silent;
+    cfg.show_error = tr.show_error;
+    cfg.has_body = tr.has_body;
+    cfg.body.clear();
+    cfg.body.append(span_view(a, tr.body_span));
+    if tr.url_count > 0 { let _ = cfg.url.try_set(span_view(a, plan.urls[tr.url_start])); }
+    if tr.output_count > 0 {
+        let _ = cfg.output_file.try_set(span_view(a, plan.outputs[tr.output_start]));
+    } else if tr.remote_name && cfg.url.len > 0 {
+        let fname = extract_remote_filename(cfg.url[..]);
+        let _ = cfg.output_file.try_set(fname[..]);
+    }
+    let _ = cfg.upload_file.try_set(span_view(a, tr.upload_file));
+    let _ = cfg.dump_header_file.try_set(span_view(a, tr.dump_header_file));
+    cfg.remote_name = tr.remote_name;
+    let _ = cfg.user_agent.try_set(span_view(a, tr.user_agent));
+    let _ = cfg.referer.try_set(span_view(a, tr.referer));
+    let _ = cfg.range_spec.try_set(span_view(a, tr.range_spec));
+    cfg.resume_from = tr.resume_from;
+    cfg.auto_resume = tr.auto_resume;
+    let _ = cfg.cookie_header.try_set(span_view(a, tr.cookie_header));
+    let _ = cfg.cookie_jar_in.try_set(span_view(a, tr.cookie_jar_in));
+    let _ = cfg.cookie_jar_out.try_set(span_view(a, tr.cookie_jar_out));
+    let _ = cfg.cacert_file.try_set(span_view(a, tr.cacert_file));
+    let _ = cfg.cert_file.try_set(span_view(a, tr.cert_file));
+    let _ = cfg.key_file.try_set(span_view(a, tr.key_file));
+    let _ = cfg.doh_url.try_set(span_view(a, tr.doh_url));
+    let _ = cfg.dot_host.try_set(span_view(a, tr.dot_host));
+    let _ = cfg.write_out.try_set(span_view(a, tr.write_out));
+    let _ = cfg.bearer_token.try_set(span_view(a, tr.bearer_token));
+    let _ = cfg.basic_user.try_set(span_view(a, tr.basic_user));
+    let _ = cfg.basic_pass.try_set(span_view(a, tr.basic_pass));
+    let _ = cfg.proxy_url.try_set(span_view(a, tr.proxy_url));
+    let _ = cfg.no_proxy.try_set(span_view(a, tr.no_proxy));
+    cfg.timeout_ms = tr.timeout_ms;
+    cfg.connect_timeout_ms = tr.connect_timeout_ms;
+    cfg.max_redirects = tr.max_redirects;
+    cfg.max_retries = tr.max_retries;
+    cfg.follow_redirects = tr.follow_redirects;
+    cfg.insecure_tls = tr.insecure_tls;
+    cfg.http1_0 = tr.http1_0;
+    cfg.http2 = tr.http2;
+    cfg.http2_prior = tr.http2_prior;
+    cfg.http1_1_only = tr.http1_1_only;
+    cfg.http3 = tr.http3;
+    cfg.ip_family = tr.ip_family;
+    cfg.enable_doh = tr.enable_doh;
+    cfg.enable_dot = tr.enable_dot;
+    cfg.enable_ech = tr.enable_ech;
+    cfg.compressed = tr.compressed;
+    cfg.show_headers = tr.show_headers;
+    cfg.verbose = tr.verbose;
+    cfg.raw_profile = tr.impersonate == ImpersonateKind.None;
+    cfg.ssrf_guard = tr.ssrf_guard;
+    cfg.allow_loopback = tr.allow_loopback;
+    project_plan_collections_to_config(plan, tr, cfg);
+}
+
+// Parses command-line `argv` into compatibility `CliConfig` (with `~/.wingrc` disabled for determinism).
+//
+// Example:
+//   argv = ["wing", "-i", "https://api.github.com/zen"]
+//   returns: true, cfg.mode = CliMode.Client, cfg.show_headers = true
+fn parse_cli_args<S>(argv: const S[:], cfg: CliConfig&) -> bool {
+    var p = CliPlan { no_rc_file: true, .. };
+    defer zeroize_cli_plan(p);
+    guard parse_cli_plan(argv, p) else {
+        let _ = cfg.err_msg.try_set(p.err_msg[..]);
+        return false;
+    }
+    project_plan_to_config(p, cfg);
+    return true;
 }

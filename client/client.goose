@@ -88,6 +88,10 @@ namespace wire = wing_wire;
 
 // ---- 1. Configuration & State Structs --------------------------------------
 
+const POST_KEEP_301: u8 = 1 << 0;
+const POST_KEEP_302: u8 = 1 << 1;
+const POST_KEEP_303: u8 = 1 << 2;
+
 struct Config {
     base_url:                  const u8[:]          = "",
     profile:                   fingerprint::Profile = fingerprint::Profile.Wing,
@@ -157,6 +161,7 @@ struct Config {
     sig_private_key:            const u8[:]         = "",
     sig_public_key:             const u8[:]         = "",
     allow_legacy_md5_digest:    bool                = false,
+    post_redirect_keep_mask:    u8                  = 0,
 }
 
 type SessionConfig = Config;
@@ -178,9 +183,10 @@ struct DpopState {
 }
 
 struct ResolveOverride {
-    host: u8[..128] = [],
-    port: u16       = 0,
-    ip:   u8[..64]  = [],
+    host:        u8[..128] = [],
+    port:        u16       = 0,
+    ip:          u8[..64]  = [],
+    target_port: u16       = 0,
 }
 
 struct Client {
@@ -297,14 +303,15 @@ struct Client {
     disable_keepalive:            bool                      = false,
     max_conns_per_host:           i32                       = 0,
     use_env_proxy:                bool                      = false,
-    no_proxy_rules:               u8[..128][..16]           = [],
-    resolve_overrides:            ResolveOverride[..16]     = [],
+    no_proxy_rules:               u8[..128][..64]           = [],
+    resolve_overrides:            ResolveOverride[..64]     = [],
     allow_loopback_ssrf:          bool                      = false,
     max_retries:                  i32                       = 0,
     auto_decompress:              bool                      = true,
     max_response_body_bytes:      i64                       = 0,
     unlimited_response_stream:    bool                      = false,
     allow_legacy_md5_digest:      bool                      = false,
+    post_redirect_keep_mask:      u8                        = 0,
     has_invalid_tls_config:       bool                      = false,
     has_invalid_sig_config:       bool                      = false,
     has_invalid_proxy_config:     bool                      = false,
@@ -451,6 +458,7 @@ fn new_client(cfg: Config) -> Client {
         max_response_body_bytes:    max(cfg.max_response_body_bytes, 0),
         unlimited_response_stream:  cfg.unlimited_response_stream,
         allow_legacy_md5_digest:    cfg.allow_legacy_md5_digest,
+        post_redirect_keep_mask:    cfg.post_redirect_keep_mask,
         has_invalid_tls_config:     knobs.bad_tls,
         has_invalid_sig_config:     knobs.bad_sig,
         has_invalid_proxy_config:   bad_proxy_cfg,
@@ -1062,13 +1070,15 @@ fn set_max_response_body_bytes(session: Session&, max_bytes: i64) {
     session.max_response_body_bytes = max(max_bytes, 0);
 }
 
-// Registers a static `(host, port) -> ip` TCP dial override (similar to `curl --resolve`)
-// while preserving the original `Host` header, TLS SNI, and certificate hostname verification.
+// Registers a static `(host, port) -> (ip, target_port)` TCP dial override (similar to
+// `curl --resolve` / `--connect-to`) while preserving the original `Host` header, TLS SNI,
+// and certificate hostname verification. `target_port == 0` keeps the original request port.
 fn add_resolve_override(
-    session: Session&,
-    host:    const u8[:],
-    port:    u16,
-    ip:      const u8[:],
+    session:     Session&,
+    host:        const u8[:],
+    port:        u16,
+    ip:          const u8[:],
+    target_port: u16 = 0,
 ) -> bool {
     let h_trim = host.trim_lws().trim_end_byte('.');
     let ip_trim = ip.trim_lws();
@@ -1083,11 +1093,12 @@ fn add_resolve_override(
     for &ov in session.resolve_overrides {
         if ov.port == port && ov.host[..] == low_host[..] {
             guard ov.ip.try_set(ip_trim) else { return false; }
+            ov.target_port = target_port;
             drain_session_connections(session);
             return true;
         }
     }
-    var entry = ResolveOverride { port: port, .. };
+    var entry = ResolveOverride { port: port, target_port: target_port, .. };
     guard entry.host.try_set(low_host[..]) && entry.ip.try_set(ip_trim) else { return false; }
     guard session.resolve_overrides.try_push(entry) else { return false; }
     drain_session_connections(session);

@@ -10,11 +10,18 @@ namespace flight_client_cli_review;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import wing from "../../..";
+import wing.cli.plan;
 import wing.cli.args;
 import wing.cli.rules;
+import wing.cli.term;
+import wing.cli.output;
+import wing.cli.realtime;
+import wing.cli.client;
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
 namespace client = wing_client;
@@ -463,12 +470,334 @@ fn test_client_mtls_pem_pubkey_binding(t: lit::T&) {
     };
 }
 
+thread_fn cli_ultimate_srv_worker(lst_fd: i64) {
+    for _ in 5 {
+        let c = net::tcp_accept(lst_fd, 5000);
+        guard c > 0 else { return; }
+        var raw: u8[>..]  = [];
+        var buf: u8[1024] = [0; 1024];
+        for _ in 32 {
+            if goose_core::fast_find_crlfcrlf(raw[..]) >= 0 { break; }
+            let n = net::fd_recv(c, buf[..], 3000);
+            guard n > 0 && n <= buf.len else { break; }
+            raw.append(buf[..n]);
+        }
+        if goose_core::contains(raw[..], "GET /sse ") {
+            let sse_resp = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\nid: 7\nevent: ping\ndata: hi\n\n";
+            let _ = net::fd_send(c, sse_resp);
+        } else if goose_core::contains(raw[..], "GET /big ") {
+            var big: u8[>..] = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4096\r\n\r\n";
+            let off = big.len;
+            big.resize(off + 4096, 'Z');
+            let _ = net::fd_send(c, big[..]);
+        } else if goose_core::contains(raw[..], "GET /part ") {
+            if goose_core::contains(raw[..], "Range: bytes=4-") {
+                let r206 = "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: 4\r\n\r\nEFGH";
+                let _ = net::fd_send(c, r206);
+            } else {
+                let r200 = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nABCD";
+                let _ = net::fd_send(c, r200);
+            }
+        } else {
+            let ok_r = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nX-Test: val1\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+            let _ = net::fd_send(c, ok_r);
+        }
+        net::tcp_close(c);
+    }
+}
+
+fn test_cli_ultimate_plan_and_curl_semantics(t: lit::T&) {
+    t.run("Zero-cap CliPlan & CliConfig: 40 headers, 2048B value, 20 resolves, 24 form fields") { sub =>
+        var argv: (const u8[:])[>..] = [];
+        argv.push("wing");
+        var big_val: u8[>..] = "X-Big: ";
+        let v_off = big_val.len;
+        big_val.resize(v_off + 2048, 'V');
+        argv.push("-H");
+        argv.push(big_val[..]);
+        for _ in 39 {
+            argv.push("-H");
+            argv.push("X-K: v");
+        }
+        for _ in 20 {
+            argv.push("--resolve");
+            argv.push("ex.test:443:127.0.0.1");
+        }
+        for _ in 24 {
+            argv.push("-F");
+            argv.push("k=v");
+        }
+        argv.push("https://ex.test/upload");
+        var p = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p);
+        sub.assert_true(parse_cli_plan(argv[..], p), "unbounded plan parsed");
+        sub.assert_eq(p.headers.len, 40, "40 headers stored");
+        sub.assert_eq(p.resolves.len, 20, "20 resolves stored");
+        sub.assert_eq(p.forms.len, 24, "24 form fields stored");
+
+        var cfg = CliConfig { .. };
+        sub.assert_true(parse_cli_args(argv[..], cfg), "unbounded CliConfig projected");
+        sub.assert_eq(cfg.headers.len, 40, "CliConfig holds 40 headers");
+        sub.assert_eq(cfg.headers[0].value.len, 2048, "CliConfig holds 2048B header value");
+        sub.assert_eq(cfg.resolves.len, 20, "CliConfig holds 20 resolves");
+        sub.assert_eq(cfg.form_fields.len, 24, "CliConfig holds 24 form fields");
+    };
+
+    t.run("URL globbing, --globoff, --next, -K config file, and .netrc lookup") { sub =>
+        var urls:  TextSpan[>..] = [];
+        var arena: u8[>..]       = [];
+        sub.assert_true(expand_url_glob("https://ex.test/{a,b}/[01-03:2]", urls, arena, false), "glob expand");
+        sub.assert_eq(urls.len, 4, "{a,b} x [01-03:2] = 4 URLs");
+        sub.assert_bytes_eq(span_view(arena[..], urls[0]), "https://ex.test/a/01", "first glob URL");
+        sub.assert_bytes_eq(span_view(arena[..], urls[3]), "https://ex.test/b/03", "last glob URL");
+
+        var alpha_urls: TextSpan[>..] = [];
+        sub.assert_true(expand_url_glob("http://ex.test/[a-c]", alpha_urls, arena, false), "alpha glob");
+        sub.assert_eq(alpha_urls.len, 3, "[a-c] = 3 URLs");
+
+        var off_urls: TextSpan[>..] = [];
+        sub.assert_true(expand_url_glob("http://ex.test/{a,b}", off_urls, arena, true), "globoff literal");
+        sub.assert_eq(off_urls.len, 1, "globoff keeps single literal URL");
+
+        let argv_next = [
+            "wing", "-X", "POST", "-d", "a=1", "http://ex.test/1",
+            "--next", "-X", "DELETE", "http://ex.test/2",
+        ];
+        var p_next = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_next);
+        sub.assert_true(parse_cli_plan(argv_next[..], p_next), "--next parsed");
+        sub.assert_eq(p_next.transfers.len, 2, "2 isolated transfers");
+        sub.assert_bytes_eq(p_next.transfers[0].method[..], "POST", "transfer 0 POST");
+        sub.assert_bytes_eq(p_next.transfers[1].method[..], "DELETE", "transfer 1 DELETE");
+
+        var toks:      TextSpan[>..] = [];
+        var tok_arena: u8[>..]       = [];
+        let cfg_txt = "# comment\nheader = \"X-A: 1\"\nsilent\nurl \"https://ex.test\"\n";
+        sub.assert_true(parse_config_file_tokens(cfg_txt, toks, tok_arena), "config lexer ok");
+        sub.assert_eq(toks.len, 5, "5 tokens from config text");
+
+        var nu: u8[>..] = [];
+        var np: u8[>..] = [];
+        defer core::secure_zeroize_slice(np[..]);
+        let netrc_txt = "machine api.ex.test login alice password s3cr3t\ndefault login bob password defpass\n";
+        sub.assert_true(parse_netrc_for_host(netrc_txt, "api.ex.test", nu, np), "netrc machine match");
+        sub.assert_bytes_eq(nu[..], "alice", "netrc user");
+        sub.assert_bytes_eq(np[..], "s3cr3t", "netrc pass");
+        sub.assert_true(parse_netrc_for_host(netrc_txt, "other.test", nu, np), "netrc default match");
+        sub.assert_bytes_eq(nu[..], "bob", "netrc default user");
+    };
+
+    t.run("Curl semantics: -d vs --data-binary, -H remove/empty, -u, --connect-to, -J, engine flags") { sub =>
+        let tmp_data = "tmp_cli_data_crlf.txt";
+        defer { let _ = delete_file(tmp_data); };
+        sub.require_true(write_file(tmp_data, "a=1\r\nb=2\n"), "write crlf data");
+
+        var pa = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(pa);
+        let argv_a = ["wing", "-d", "@tmp_cli_data_crlf.txt", "http://ex.test"];
+        sub.assert_true(parse_cli_plan(argv_a[..], pa), "-d @file parsed");
+        sub.assert_bytes_eq(span_view(pa.arena[..], pa.transfers[0].body_span), "a=1b=2", "-d strips CR/LF");
+        sub.assert_bytes_eq(
+            span_view(pa.arena[..], pa.transfers[0].body_default_ct),
+            "application/x-www-form-urlencoded",
+            "-d default form CT",
+        );
+
+        var pb = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(pb);
+        let argv_b = ["wing", "--data-binary", "@tmp_cli_data_crlf.txt", "http://ex.test"];
+        sub.assert_true(parse_cli_plan(argv_b[..], pb), "--data-binary @file parsed");
+        sub.assert_bytes_eq(span_view(pb.arena[..], pb.transfers[0].body_span), "a=1\r\nb=2\n", "binary keeps CR/LF");
+
+        var pc = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(pc);
+        let argv_c = [
+            "wing", "-H", "User-Agent:", "-H", "X-Empty;", "-u", "onlyuser", "--basic",
+            "-U", "pu:pp", "--connect-to", "api.test:443:127.0.0.1:8443",
+            "--post301", "--post302", "--post303", "--location-trusted",
+            "--impersonate", "chrome", "--tlsv1.2", "--tls-backend", "pure",
+            "--pq-hybrid", "--keylog", "kl.log", "--crlfile", "crl.pem",
+            "--cert-status", "--early-data", "--ktls", "--har", "out.har",
+            "--hsts", "hsts.txt", "--cache", "--verify-digest",
+            "--dpop-key", "dpop.k", "--http-sig-key", "k1:sig.k",
+            "--sse", "--last-event-id", "42", "--max-filesize", "2k",
+            "--limit-rate", "100k", "https://api.test/s",
+        ];
+        sub.assert_true(parse_cli_plan(argv_c[..], pc), "all curl + wing engine flags parsed");
+        let tr = pc.transfers[0];
+        sub.assert_eq(pc.headers[0].kind, HeaderOpKind.Remove, "-H Name: is Remove");
+        sub.assert_eq(pc.headers[1].kind, HeaderOpKind.Empty, "-H Name; is Empty");
+        sub.assert_bytes_eq(span_view(pc.arena[..], tr.basic_user), "onlyuser", "-u without colon accepted");
+        sub.assert_eq(tr.auth_mode, AuthMode.Basic, "--basic set");
+        sub.assert_eq(pc.connect_tos.len, 1, "--connect-to recorded");
+        sub.assert_eq(pc.connect_tos[0].dst_port, 8443, "--connect-to dst_port=8443");
+        sub.assert_eq(tr.post_redirect_keep_mask, 7, "--post301/302/303 mask=7");
+        sub.assert_true(tr.location_trusted, "--location-trusted set");
+        sub.assert_eq(tr.impersonate, ImpersonateKind.Chrome, "--impersonate chrome");
+        sub.assert_eq(tr.tls_min_version, tls::TlsMinVersion.Tls12, "--tlsv1.2");
+        sub.assert_eq(tr.tls_backend, tls::TlsBackendKind.PureGoose, "--tls-backend pure");
+        sub.assert_true(tr.pq_hybrid && tr.cert_status && tr.early_data && tr.ktls, "TLS engine knobs set");
+        sub.assert_true(tr.enable_cache && tr.verify_digest && tr.sse_mode, "cache/digest/sse set");
+        sub.assert_eq(tr.max_filesize, 2048, "--max-filesize 2k = 2048");
+        sub.assert_eq(tr.limit_rate, 102400, "--limit-rate 100k = 102400");
+
+        let cd1, ok_cd1 = extract_content_disposition_filename("attachment; filename=\"report.pdf\"");
+        sub.assert_true(ok_cd1 && cd1[..] == "report.pdf", "Content-Disposition safe filename");
+        let _, ok_cd2 = extract_content_disposition_filename("attachment; filename=\"../CON.txt\"");
+        sub.assert_false(ok_cd2, "Content-Disposition blocks traversal/CON");
+    };
+}
+
+fn test_cli_safe_writer_write_out_and_live_loopback(t: lit::T&) {
+    t.run("SafeFileWriter create/overwrite/append and extended --write-out") { sub =>
+        let path = "tmp_cli_sfw_test.bin";
+        defer { let _ = delete_file(path); };
+
+        var w1, ok1 = core::safe_file_writer_open(path, core::FileWriteMode.Truncate);
+        sub.require_true(ok1, "open truncate create");
+        sub.assert_true(core::safe_file_writer_write(w1, "first-content"), "write 1");
+        core::safe_file_writer_close(w1);
+
+        var w2, ok2 = core::safe_file_writer_open(path, core::FileWriteMode.Truncate);
+        sub.require_true(ok2, "overwrite existing regular file");
+        sub.assert_true(core::safe_file_writer_write(w2, "ABCD"), "write 2");
+        core::safe_file_writer_close(w2);
+
+        var w3, ok3 = core::safe_file_writer_open(path, core::FileWriteMode.Append);
+        sub.require_true(ok3, "open append");
+        sub.assert_true(core::safe_file_writer_write(w3, "EFGH"), "write 3");
+        core::safe_file_writer_close(w3);
+
+        var read_back: u8[>..] = [];
+        sub.assert_true(read_file(path, read_back), "read back");
+        sub.assert_bytes_eq(read_back[..], "ABCDEFGH", "overwrite + append verified");
+
+        var sess = client::new_client(client::Config { .. });
+        defer sess.close();
+        var req = http::new_get("http://ex.test/item");
+        var res = http::Response { status_code: 200, .. };
+        let _ = res.effective_url.try_set("http://ex.test/item");
+        http::set_header(res.headers, "Content-Type", "application/json");
+        http::set_header(res.headers, "X-Multi", "a");
+        res.body.append("{}");
+        var arena = http::OverflowArena { .. };
+        let metrics = TransferMetrics {
+            elapsed_ms:         100,
+            dl_bytes:           2,
+            ul_bytes:           0,
+            exit_code:          0,
+            url_num:            0,
+            remote_port:        80,
+            effective_filename: "f.json",
+            req_url:            "http://ex.test/item",
+            ..
+        };
+        var out_wo: u8[>..] = [];
+        format_write_out_ext(
+            "%{http_code}|%header{content-type}|%{exitcode}|%{ja4}|%{header_json}|%{json}",
+            sess, req, res, arena, metrics, false, out_wo,
+        );
+        sub.assert_true(goose_core::contains(out_wo[..], "200|application/json|0|"), "write-out vars ok");
+        sub.assert_true(goose_core::contains(out_wo[..], "\"content-type\":[\"application/json\"]"), "header_json ok");
+        sub.assert_true(goose_core::contains(out_wo[..], "\"http_code\":200"), "write-out %{json} ok");
+
+        let e3 = http::make_error(400, "url", "bad", http::ErrorKind.InvalidUrl);
+        let e28 = http::make_error(504, "timeout", "t", http::ErrorKind.Timeout);
+        let e6 = http::make_error(502, "dns", "DNS resolution failed");
+        let e7 = http::make_error(502, "transport", "conn refused", http::ErrorKind.Transport);
+        let e60 = http::make_error(495, "tls", "bad cert verify", http::ErrorKind.Tls);
+        let e35 = http::make_error(495, "tls", "handshake fail", http::ErrorKind.Tls);
+        let e47 = http::make_error(400, "redirect", "maximum redirect hops exceeded", http::ErrorKind.Redirect);
+        sub.assert_eq(map_http_error_to_curl_exit(e3), 3, "exit 3");
+        sub.assert_eq(map_http_error_to_curl_exit(e28), 28, "exit 28");
+        sub.assert_eq(map_http_error_to_curl_exit(e6), 6, "exit 6");
+        sub.assert_eq(map_http_error_to_curl_exit(e7), 7, "exit 7");
+        sub.assert_eq(map_http_error_to_curl_exit(e60), 60, "exit 60");
+        sub.assert_eq(map_http_error_to_curl_exit(e35), 35, "exit 35");
+        sub.assert_eq(map_http_error_to_curl_exit(e47), 47, "exit 47");
+    };
+
+    t.run("Live loopback: streaming overwrite, -C resume, --max-filesize 63, SSE, HAR 1.2") { sub =>
+        let lst = net::tcp_listen("127.0.0.1", 0);
+        sub.require_true(lst > 0, "listen tcp");
+        let port = net::tcp_getsockname_port(lst);
+        let th = thread_spawn(cli_ultimate_srv_worker, lst);
+
+        var base_url: u8[..128] = "http://127.0.0.1:";
+        port.format_u64_dec(base_url);
+        let out_file = "tmp_cli_live_out.bin";
+        let har_file = "tmp_cli_live.har";
+        defer {
+            let _ = delete_file(out_file);
+            let _ = delete_file(har_file);
+        };
+
+        // 1. Streaming write + overwrite existing file
+        var u1: u8[..160] = [];
+        let _ = u1.try_set(base_url[..]);
+        let _ = u1.try_append("/part");
+        var p1 = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p1);
+        let argv1 = ["wing", "-s", "-o", out_file, u1[..]];
+        sub.assert_true(parse_cli_plan(argv1[..], p1), "parse live part 1");
+        sub.assert_eq(execute_cli_plan(p1), 0, "live download 1 ok");
+
+        // 2. Resume with -C -
+        var p2 = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p2);
+        let argv2 = ["wing", "-s", "-C", "-", "-o", out_file, u1[..]];
+        sub.assert_true(parse_cli_plan(argv2[..], p2), "parse live resume");
+        sub.assert_eq(execute_cli_plan(p2), 0, "live resume ok");
+        var got_part: u8[>..] = [];
+        sub.assert_true(read_file(out_file, got_part) && got_part[..] == "ABCDEFGH", "resumed content ABCDEFGH");
+
+        // 3. --max-filesize exit 63
+        var u_big: u8[..160] = [];
+        let _ = u_big.try_set(base_url[..]);
+        let _ = u_big.try_append("/big");
+        var p_big = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_big);
+        let argv_big = ["wing", "-s", "--max-filesize", "1024", "-o", out_file, u_big[..]];
+        sub.assert_true(parse_cli_plan(argv_big[..], p_big), "parse max-filesize");
+        sub.assert_eq(execute_cli_plan(p_big), 63, "max-filesize returns exit 63");
+
+        // 4. Live --sse streaming to file
+        var u_sse: u8[..160] = [];
+        let _ = u_sse.try_set(base_url[..]);
+        let _ = u_sse.try_append("/sse");
+        var p_sse = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_sse);
+        let argv_sse = ["wing", "-s", "--sse", "-o", out_file, u_sse[..]];
+        sub.assert_true(parse_cli_plan(argv_sse[..], p_sse), "parse live sse");
+        sub.assert_eq(execute_cli_plan(p_sse), 0, "live sse ok");
+        var sse_txt: u8[>..] = [];
+        sub.assert_true(read_file(out_file, sse_txt) && goose_core::contains(sse_txt[..], "data: hi"), "sse payload written");
+
+        // 5. HAR 1.2 archive output
+        var u_ok: u8[..160] = [];
+        let _ = u_ok.try_set(base_url[..]);
+        let _ = u_ok.try_append("/json");
+        var p_har = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_har);
+        let argv_har = ["wing", "-s", "--har", har_file, "-o", out_file, u_ok[..]];
+        sub.assert_true(parse_cli_plan(argv_har[..], p_har), "parse har");
+        sub.assert_eq(execute_cli_plan(p_har), 0, "har transfer ok");
+        var har_txt: u8[>..] = [];
+        sub.assert_true(read_file(har_file, har_txt) && goose_core::contains(har_txt[..], "\"version\":\"1.2\""), "HAR 1.2 written");
+
+        sub.assert_true(thread_wait(th), "loopback worker joined");
+        net::tcp_close(lst);
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit PR #36 & Security #661-#665 Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Realtime WS/PMD/WT/TopicTree regressions", test_realtime_ws_pmd_and_topic_tree);
     lit::run_case(runner, "2. HTTP/2 flow control, shared conn release, TLS early_data, WS wire", test_h2_flow_control_and_stream_safety);
     lit::run_case(runner, "3. Client pipeline & CLI flags/SSE regressions", test_client_pipeline_and_cli_regressions);
     lit::run_case(runner, "4. Client mTLS PEM pubkey binding", test_client_mtls_pem_pubkey_binding);
+    lit::run_case(runner, "5. Ultimate CLI Plan, globbing, config, netrc, and curl semantics", test_cli_ultimate_plan_and_curl_semantics);
+    lit::run_case(runner, "6. SafeFileWriter, --write-out, exit codes, and live loopback", test_cli_safe_writer_write_out_and_live_loopback);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

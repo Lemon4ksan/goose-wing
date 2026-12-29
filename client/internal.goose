@@ -107,10 +107,12 @@ enum RedirectBodyAction {
 }
 
 // Computes the rewritten redirect method into `out` and returns whether the request body must be cleared.
+// `post_keep_mask` uses `client::POST_KEEP_301/302/303` bits to preserve POST across 301/302/303.
 fn mutate_redirect_method<B>(
     status_code:    i32,
     current_method: const u8[:],
     out:            B&,
+    post_keep_mask: u8 = 0,
 ) -> RedirectBodyAction {
     out.clear();
 
@@ -119,8 +121,17 @@ fn mutate_redirect_method<B>(
         return RedirectBodyAction.Keep;
     }
 
+    let is_post = current_method.eq_ascii_fold("POST");
+    let keep_301 = status_code == rfc::STATUS_MOVED_PERMANENTLY && is_post && (post_keep_mask & 1) != 0;
+    let keep_302 = status_code == rfc::STATUS_FOUND && is_post && (post_keep_mask & 2) != 0;
+    let keep_303 = status_code == rfc::STATUS_SEE_OTHER && is_post && (post_keep_mask & 4) != 0;
+    if keep_301 || keep_302 || keep_303 {
+        out.append(current_method);
+        return RedirectBodyAction.Keep;
+    }
+
     let should_rewrite = if status_code == rfc::STATUS_MOVED_PERMANENTLY || status_code == rfc::STATUS_FOUND {
-        current_method.eq_ascii_fold("POST")
+        is_post
     } else if status_code == rfc::STATUS_SEE_OTHER {
         !current_method.eq_ascii_fold("GET") && !current_method.eq_ascii_fold("HEAD")
     } else {

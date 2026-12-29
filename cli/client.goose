@@ -1,7 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Client command execution engine (`wing <URL>`) over `client::Client`.
+// Multi-transfer HTTP client execution engine over `client::Client` with streaming I/O,
+// `-Z/--parallel` H2 batching, `.netrc`, `--connect-to`, HAR 1.2 export, and curl exit codes.
+// ============================================================================
+// CLI Client Execution Engine (cli/client.goose)
+// ----------------------------------------------------------------------------
+//   execute_cli_plan(plan)
+//     -> configure_transfer_session (profile, TLS, PQ, keylog, CRL, OCSP,
+//        DPoP, RFC 9421, HSTS, cache, DoH/DoT/ECH, proxy-user, connect-to)
+//     -> -Z parallel (client::send_batch) | sequential loop (shared session)
+//     -> try_streaming_transfer (SafeFileWriter / -N stdout / --max-filesize /
+//        --limit-rate / ProgressState / -J Content-Disposition)
+//     -> fallback execute_request_with_arena
+//     -> HAR 1.2 archive + HSTS save + cookie jar save + curl exit code
+//
+// Usage:
+//   let exit_code = execute_cli_plan(plan);
+// ============================================================================
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
@@ -10,65 +26,425 @@ import goose_path from "Lemon4ksan/goose-path@v0.1.0";
 import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import os;
 import wing from "..";
-import args;
-import rules;
-import term;
+import .plan;
+import .args;
+import .rules;
+import .term;
+import .output;
+import .realtime;
 
 namespace client = wing_client;
 namespace core = wing_core;
 namespace fingerprint = wing_fingerprint;
 namespace http = wing_http;
-namespace realtime = wing_realtime;
+namespace net = wing_net;
 namespace rfc = wing_rfc;
 
-fn apply_resolve_overrides(sess: client::Client&, cfg: const CliConfig&) -> bool {
-    for &r in cfg.resolves {
-        guard sess.add_resolve_override(r.host[..], r.port, r.ip[..]) else {
-            if !cfg.silent || cfg.show_error {
-                write_stderr("wing: invalid or too many --resolve overrides\n");
+// ---- Curl Exit Code Mapping ------------------------------------------------
+
+// Maps `http::Error` to standard curl exit codes (3, 6, 7, 28, 35, 47, 56, 60, 1).
+fn map_http_error_to_curl_exit(err: const http::Error&) -> i64 {
+    let stage = err.stage[..];
+    let msg = err.message[..];
+    if err.kind == http::ErrorKind.InvalidUrl { return 3; }
+    if err.kind == http::ErrorKind.Timeout { return 28; }
+    if err.kind == http::ErrorKind.Redirect {
+        if goose_core::contains(msg, "maximum redirect") ||
+            goose_core::contains(msg, "TOO_MANY_REDIRECTS") {
+            return 47;
+        }
+        return 47;
+    }
+    if err.kind == http::ErrorKind.Tls {
+        let is_cert = goose_core::contains(msg, "cert") || goose_core::contains(msg, "CA") ||
+            goose_core::contains(msg, "OCSP") || goose_core::contains(msg, "CRL") ||
+            goose_core::contains(msg, "verify") || goose_core::contains(msg, "trust");
+        return if is_cert { 60 } else { 35 };
+    }
+    if stage.eq_ascii_fold("dns") || goose_core::contains(msg, "DNS resolution") {
+        return 6;
+    }
+    if err.kind == http::ErrorKind.Transport {
+        return 7;
+    }
+    if err.kind == http::ErrorKind.Stream || err.kind == http::ErrorKind.Protocol {
+        return 56;
+    }
+    return 1;
+}
+
+fn report_cli_error(tr: const TransferSpec&, err: const http::Error&) {
+    if !tr.silent || tr.show_error {
+        var err_out: u8[>..] = [];
+        err_out.append("wing: (");
+        sanitize_terminal_text(err.stage[..], err_out);
+        err_out.append(") ");
+        sanitize_terminal_text(err.message[..], err_out);
+        err_out.push('\n');
+        write_stderr(err_out);
+    }
+}
+
+fn report_cli_msg(tr: const TransferSpec&, msg: const u8[:], arg: const u8[:] = "") {
+    if !tr.silent || tr.show_error {
+        var err_out: u8[>..] = [];
+        err_out.append("wing: ");
+        err_out.append(msg);
+        if arg.len > 0 {
+            err_out.append(": ");
+            sanitize_terminal_text(arg, err_out);
+        }
+        err_out.push('\n');
+        write_stderr(err_out);
+    }
+}
+
+// ---- Key & Proxy Credential Helpers ----------------------------------------
+
+// Decodes a 32-byte raw key or 64-char hex key file into `out_key` and zeroizes scratch bytes.
+fn load_32b_key_file(path: const u8[:], out_key: u8[32]&) -> bool {
+    guard path.len > 0 else { return false; }
+    var raw: u8[>..] = [];
+    defer core::secure_zeroize_slice(raw[..]);
+    guard read_file(path, raw) else { return false; }
+    let trimmed = raw[..].trim_end_bytes("\r\n");
+    if trimmed.len == 32 {
+        for i in 32 {
+            out_key[i] = trimmed[i];
+        }
+        return true;
+    }
+    if trimmed.len == 64 {
+        for i in 32 {
+            let hi = goose_core::hex_digit_to_val(trimmed[i * 2]);
+            let lo = goose_core::hex_digit_to_val(trimmed[i * 2 + 1]);
+            guard hi >= 0 && lo >= 0 else { return false; }
+            out_key[i] = ((hi << 4) | lo) as u8;
+        }
+        return true;
+    }
+    return false;
+}
+
+fn build_effective_proxy_url(
+    plan:      const CliPlan&,
+    tr:        const TransferSpec&,
+    out_proxy: u8[..256]&,
+) -> bool {
+    out_proxy.clear();
+    let a = plan.arena[..];
+    let raw_proxy = span_view(a, tr.proxy_url);
+    guard raw_proxy.len > 0 else { return true; }
+    if tr.proxy_user.len == 0 {
+        return out_proxy.try_set(raw_proxy);
+    }
+    let sep_idx = goose_core::find(raw_proxy, "://");
+    let scheme_end = sep_idx + 3;
+    guard sep_idx > 0 && scheme_end >= 0 && scheme_end <= raw_proxy.len else {
+        return out_proxy.try_set(raw_proxy);
+    }
+    let scheme = raw_proxy[..scheme_end];
+    let rest = raw_proxy[scheme_end..];
+    guard out_proxy.try_set(scheme) else { return false; }
+    var enc_u: u8[..128] = [];
+    var enc_p: u8[..128] = [];
+    defer core::secure_zeroize_slice(enc_u[..]);
+    defer core::secure_zeroize_slice(enc_p[..]);
+    append_percent_encoded(span_view(a, tr.proxy_user), enc_u);
+    append_percent_encoded(span_view(a, tr.proxy_pass), enc_p);
+    guard out_proxy.try_append(enc_u[..]) && out_proxy.try_push(':') &&
+        out_proxy.try_append(enc_p[..]) && out_proxy.try_push('@') &&
+        out_proxy.try_append(rest) else {
+        out_proxy.clear();
+        return false;
+    }
+    return true;
+}
+
+fn map_impersonate_profile(kind: ImpersonateKind) -> fingerprint::Profile {
+    return match kind {
+        Wing => fingerprint::Profile.Wing,
+        Chrome => fingerprint::Profile.Chrome,
+        Firefox => fingerprint::Profile.Firefox,
+        Safari => fingerprint::Profile.Safari,
+        None => fingerprint::Profile.None,
+    };
+}
+
+// ---- Session Configuration -------------------------------------------------
+
+fn apply_plan_resolve_and_connect_to(
+    plan: const CliPlan&,
+    tr:   const TransferSpec&,
+    sess: client::Client&,
+) -> bool {
+    for i in tr.resolve_count {
+        let ri = tr.resolve_start + i;
+        guard ri >= 0 && ri < plan.resolves.len else { break; }
+        let r = plan.resolves[ri];
+        guard sess.add_resolve_override(r.host[..], r.port, r.ip[..], 0) else {
+            report_cli_msg(tr, "invalid or too many --resolve overrides");
+            return false;
+        }
+    }
+    let a = plan.arena[..];
+    for i in tr.connect_to_count {
+        let ci = tr.connect_to_start + i;
+        guard ci >= 0 && ci < plan.connect_tos.len else { break; }
+        let ct = plan.connect_tos[ci];
+        let src_h = span_view(a, ct.src_host);
+        let dst_h = span_view(a, ct.dst_host);
+        guard src_h.len > 0 && dst_h.len > 0 else { continue; }
+        var target_ip: u8[..64] = [];
+        let _, is_ip = url::parse_ip_addr(dst_h);
+        if is_ip {
+            let _ = target_ip.try_set(dst_h);
+        } else {
+            var ips: u8[..64][..16] = [];
+            guard net::resolve_host_ips(dst_h, ips, tr.ip_family) && ips.len > 0 else {
+                report_cli_msg(tr, "cannot resolve --connect-to host", dst_h);
+                return false;
             }
+            for &first_ip in ips {
+                let _ = target_ip.try_set(first_ip[..]);
+                break;
+            }
+        }
+        guard sess.add_resolve_override(src_h, ct.src_port, target_ip[..], ct.dst_port) else {
+            report_cli_msg(tr, "invalid --connect-to override", dst_h);
             return false;
         }
     }
     return true;
 }
 
-fn apply_cli_no_proxy_rules(sess: client::Client&, cfg: const CliConfig&) -> bool {
-    guard cfg.no_proxy.len > 0 else { return true; }
-    var tok = goose_core::make_byte_tokenizer(cfg.no_proxy[..], ',');
+fn apply_plan_no_proxy(
+    plan: const CliPlan&,
+    tr:   const TransferSpec&,
+    sess: client::Client&,
+) -> bool {
+    let raw = span_view(plan.arena[..], tr.no_proxy);
+    guard raw.len > 0 else { return true; }
+    var tok = goose_core::make_byte_tokenizer(raw, ',');
     loop {
         let item, has_item = goose_core::token_next(tok);
         guard has_item else { break; }
         let clean = item.trim_ascii_space();
         guard clean.len > 0 else { continue; }
         guard sess.add_no_proxy(clean) else {
-            if !cfg.silent || cfg.show_error {
-                write_stderr("wing: invalid or too many --noproxy rules\n");
-            }
+            report_cli_msg(tr, "invalid or too many --noproxy rules");
             return false;
         }
     }
     return true;
 }
 
-fn load_cli_cacert(sess: client::Client&, cfg: const CliConfig&) -> bool {
-    guard cfg.cacert_file.len > 0 else { return true; }
-    let count, ok_ca = sess.load_trust_anchors_pem_file(cfg.cacert_file[..]);
-    if !ok_ca || count <= 0 || !sess.set_tls_ca_file(cfg.cacert_file[..]) {
-        if !cfg.silent || cfg.show_error {
-            var err_out: u8[>..] = [];
-            err_out.append("wing: invalid or unreadable cacert PEM file: ");
-            sanitize_terminal_text(cfg.cacert_file[..], err_out);
-            err_out.push('\n');
-            write_stderr(err_out);
+fn load_plan_cookie_jar(
+    plan:       const CliPlan&,
+    tr:         const TransferSpec&,
+    url_str:    const u8[:],
+    sess:       client::Client&,
+    save_phase: bool,
+) -> bool {
+    let a = plan.arena[..];
+    if save_phase {
+        let out_path = span_view(a, tr.cookie_jar_out);
+        guard out_path.len > 0 else { return true; }
+        var out_jar: u8[>..] = [];
+        sess.jar.export_netscape(out_jar);
+        if out_path == "-" {
+            write_stdout(out_jar);
+            return true;
         }
-        return false;
+        var fw, ok_fw = core::safe_file_writer_open(out_path, core::FileWriteMode.Truncate);
+        guard ok_fw else {
+            report_cli_msg(tr, "failed to save cookie jar", out_path);
+            return false;
+        }
+        defer core::safe_file_writer_close(fw);
+        return core::safe_file_writer_write(fw, out_jar[..]);
     }
-    if cfg.insecure_tls {
-        sess.insecure_skip_verify = true;
+    let now_us = client::effective_clock_us(sess);
+    let in_path = span_view(a, tr.cookie_jar_in);
+    if in_path.len > 0 && file_exists(in_path) {
+        var raw_jar: u8[>..] = [];
+        if read_file(in_path, raw_jar) {
+            let _ = sess.jar.import_netscape(raw_jar[..], now_us);
+        }
+    }
+    seed_inline_cookies_to_jar(sess.jar, url_str, span_view(a, tr.cookie_header), now_us);
+    for i in tr.hdr_count {
+        let hi = tr.hdr_start + i;
+        guard hi >= 0 && hi < plan.headers.len else { break; }
+        let h = plan.headers[hi];
+        guard !h.is_proxy && h.kind != HeaderOpKind.Remove else { continue; }
+        if span_view(a, h.name).eq_ascii_fold("Cookie") {
+            seed_inline_cookies_to_jar(sess.jar, url_str, span_view(a, h.value), now_us);
+        }
     }
     return true;
 }
+
+fn load_and_save_hsts_file(
+    plan:       const CliPlan&,
+    tr:         const TransferSpec&,
+    sess:       client::Client&,
+    save_phase: bool,
+) {
+    let hsts_path = span_view(plan.arena[..], tr.hsts_file);
+    guard hsts_path.len > 0 else { return; }
+    if save_phase {
+        var buf: u8[>..] = [];
+        let _ = sess.export_hsts(buf);
+        var fw, ok_fw = core::safe_file_writer_open(hsts_path, core::FileWriteMode.Truncate);
+        if ok_fw {
+            defer core::safe_file_writer_close(fw);
+            let _ = core::safe_file_writer_write(fw, buf[..]);
+        }
+        return;
+    }
+    if file_exists(hsts_path) {
+        var raw: u8[>..] = [];
+        if read_file(hsts_path, raw) {
+            let _ = sess.import_hsts(raw[..]);
+        }
+    }
+}
+
+fn configure_tls_and_crypto(
+    plan: const CliPlan&,
+    tr:   const TransferSpec&,
+    sess: client::Client&,
+) -> i64 {
+    let a = plan.arena[..];
+    let cacert = span_view(a, tr.cacert_file);
+    if cacert.len > 0 {
+        let cnt, ok_ca = sess.load_trust_anchors_pem_file(cacert);
+        if !ok_ca || cnt <= 0 || !sess.set_tls_ca_file(cacert) {
+            report_cli_msg(tr, "invalid or unreadable cacert PEM file", cacert);
+            return 77;
+        }
+        if tr.insecure_tls { sess.insecure_skip_verify = true; }
+    }
+    let cert_p = span_view(a, tr.cert_file);
+    let key_p = span_view(a, tr.key_file);
+    if cert_p.len > 0 || key_p.len > 0 {
+        guard cert_p.len > 0 && key_p.len > 0 && sess.set_tls_client_cert(cert_p, key_p) else {
+            report_cli_msg(tr, "invalid --cert / --key configuration");
+            return 77;
+        }
+    }
+    let crl_p = span_view(a, tr.crl_file);
+    if crl_p.len > 0 && !sess.set_tls_crl_file(crl_p) {
+        report_cli_msg(tr, "invalid --crlfile path", crl_p);
+        return 77;
+    }
+    let dpop_p = span_view(a, tr.dpop_key_file);
+    if dpop_p.len > 0 {
+        var dpop_k: u8[32] = [0; 32];
+        defer core::secure_zeroize_slice(dpop_k[..]);
+        guard load_32b_key_file(dpop_p, dpop_k) &&
+            sess.set_dpop_credentials(dpop_k, span_view(a, tr.bearer_token)) else {
+            report_cli_msg(tr, "invalid --dpop-key (need 32B raw or 64-hex)", dpop_p);
+            return 77;
+        }
+    }
+    let sig_p = span_view(a, tr.http_sig_key);
+    if sig_p.len > 0 {
+        var sig_k: u8[32] = [0; 32];
+        defer core::secure_zeroize_slice(sig_k[..]);
+        let kid = span_view(a, tr.http_sig_key_id);
+        guard load_32b_key_file(sig_p, sig_k) &&
+            sess.set_http_signature_keys(kid, sig_k[..], "") else {
+            report_cli_msg(tr, "invalid --http-sig-key", sig_p);
+            return 77;
+        }
+    }
+    return 0;
+}
+
+fn apply_plan_header_removals_and_hooks(
+    plan: const CliPlan&,
+    tr:   const TransferSpec&,
+    sess: client::Client&,
+) {
+    let a = plan.arena[..];
+    for i in tr.hdr_count {
+        let hi = tr.hdr_start + i;
+        guard hi >= 0 && hi < plan.headers.len else { break; }
+        let h = plan.headers[hi];
+        guard !h.is_proxy && h.kind == HeaderOpKind.Remove else { continue; }
+        let hn = span_view(a, h.name);
+        http::remove_header_by_name(sess.default_headers, hn);
+        if hn.eq_ascii_fold("accept-encoding") {
+            sess.disable_accept_encoding = true;
+        }
+    }
+    if tr.traceparent.len > 0 { let _ = sess.add_app_traceparent("01"); }
+    if tr.request_id_prefix.len > 0 { let _ = sess.add_app_request_id(span_view(a, tr.request_id_prefix)); }
+}
+
+fn configure_transfer_session(
+    plan:      const CliPlan&,
+    tr:        const TransferSpec&,
+    first_url: const u8[:],
+    sess:      client::Client&,
+) -> i64 {
+    let a = plan.arena[..];
+    guard apply_plan_no_proxy(plan, tr, sess) else { return 2; }
+    if tr.ssrf_guard {
+        sess.ssrf_guard.enabled = true;
+        sess.set_allow_loopback_ssrf(tr.allow_loopback);
+    } else {
+        sess.ssrf_guard.enabled = false;
+        sess.set_allow_loopback_ssrf(true);
+    }
+    sess.max_redirects = tr.max_redirects;
+    if tr.insecure_tls { sess.enable_hsts = false; }
+    if tr.location_trusted { let _ = sess.trust_location_host("*"); }
+
+    let tls_rc = configure_tls_and_crypto(plan, tr, sess);
+    if tls_rc != 0 { return tls_rc; }
+
+    if tr.no_alpn {
+        let _ = sess.set_tls_alpn("");
+    } else if tr.http1_1_only || tr.http1_0 {
+        let _ = sess.set_tls_alpn("http/1.1");
+    } else if tr.http2 && !tr.http2_prior {
+        let _ = sess.set_tls_alpn("h2,http/1.1");
+    }
+    if !tr.compressed { sess.set_auto_decompress(false); }
+    if tr.enable_doh {
+        let ep = if tr.doh_url.len > 0 {
+            span_view(a, tr.doh_url)
+        } else {
+            "https://cloudflare-dns.com/dns-query"
+        };
+        client::enable_doh(sess, ep);
+    }
+    if tr.enable_dot {
+        let dh = span_view(a, tr.dot_host);
+        client::enable_dot(sess, dh, dh);
+    }
+    if tr.enable_ech { client::enable_ech(sess, true); }
+
+    apply_plan_header_removals_and_hooks(plan, tr, sess);
+    guard apply_plan_resolve_and_connect_to(plan, tr, sess) else { return 2; }
+    let _ = load_plan_cookie_jar(plan, tr, first_url, sess, false);
+    load_and_save_hsts_file(plan, tr, sess, false);
+    if tr.max_retries > 0 {
+        let _ = sess.add_app_retry(tr.max_retries, true);
+        if tr.retry_delay_ms > 0 {
+            sess.backoff_config.base_ms = tr.retry_delay_ms;
+        }
+    }
+    if tr.basic_user.len > 0 {
+        let _ = sess.set_credentials(span_view(a, tr.basic_user), span_view(a, tr.basic_pass));
+    }
+    return 0;
+}
+
+// ---- Request Construction --------------------------------------------------
 
 fn infer_upload_mime_type(filename: const u8[:], explicit_ct: const u8[:]) -> const u8[:] {
     if explicit_ct.len > 0 { return explicit_ct; }
@@ -80,37 +456,35 @@ fn infer_upload_mime_type(filename: const u8[:], explicit_ct: const u8[:]) -> co
     return "application/octet-stream";
 }
 
-fn append_multipart_field_part(
-    f:      const FormFieldSpec&,
-    silent: bool,
-    mw:     http::MultipartWriter&,
+fn build_plan_multipart_body(
+    plan: const CliPlan&,
+    tr:   const TransferSpec&,
+    req:  http::Request&,
 ) -> bool {
-    if f.is_file {
-        var f_bytes: u8[>..] = [];
-        let ok_read = if f.value[..] == "-" {
-            read_stdin(f_bytes);
-            true
-        } else {
-            read_file(f.value[..], f_bytes)
-        };
-        guard ok_read else {
-            if !silent {
-                write_stderr(str("wing: cannot read form file: ", f.value[..], "\n"));
-            }
-            return false;
-        }
-        let fname = if f.filename.len > 0 { f.filename[..] } else { "file" };
-        let ct = infer_upload_mime_type(fname, f.content_type[..]);
-        return http::write_file(mw, f.name[..], fname, ct, f_bytes[..]);
-    }
-    return http::write_field(mw, f.name[..], f.value[..], f.content_type[..]);
-}
-
-fn build_multipart_form_body(cfg: const CliConfig&, req: http::Request&) -> bool {
+    let a = plan.arena[..];
     var mw, ok_mw = http::new_multipart_writer();
     guard ok_mw else { return false; }
-    for &f in cfg.form_fields {
-        guard append_multipart_field_part(f, cfg.silent && !cfg.show_error, mw) else { return false; }
+    var f_bytes: u8[>..] = [];
+    for i in tr.form_count {
+        let fi = tr.form_start + i;
+        guard fi >= 0 && fi < plan.forms.len else { break; }
+        let f = plan.forms[fi];
+        let fn_name = span_view(a, f.name);
+        let fv = span_view(a, f.value);
+        let fct = span_view(a, f.content_type);
+        if f.is_file {
+            f_bytes.clear();
+            let ok_rd = if fv == "-" { read_stdin(f_bytes); true } else { read_file(fv, f_bytes) };
+            guard ok_rd else {
+                report_cli_msg(tr, "cannot read form file", fv);
+                return false;
+            }
+            let fdisp = if f.filename.len > 0 { span_view(a, f.filename) } else { "file" };
+            let ct = infer_upload_mime_type(fdisp, fct);
+            guard http::write_file(mw, fn_name, fdisp, ct, f_bytes[..]) else { return false; }
+        } else {
+            guard http::write_field(mw, fn_name, fv, fct) else { return false; }
+        }
     }
     guard http::finish(mw) else { return false; }
     let ct_hdr = http::multipart_content_type(mw);
@@ -120,112 +494,155 @@ fn build_multipart_form_body(cfg: const CliConfig&, req: http::Request&) -> bool
     return true;
 }
 
-fn apply_range_and_referer_headers(cfg: const CliConfig&, req: http::Request&, out_resume_off: i64&) {
-    out_resume_off = cfg.resume_from;
-    if cfg.auto_resume && cfg.output_file.len > 0 && file_exists(cfg.output_file[..]) {
-        let mf, ok_mf = core::mmap_file_open(cfg.output_file[..]);
+fn apply_plan_range_and_resume(
+    plan:           const CliPlan&,
+    tr:             const TransferSpec&,
+    out_path:       const u8[:],
+    req:            http::Request&,
+    out_resume_off: i64&,
+) {
+    out_resume_off = tr.resume_from;
+    if tr.auto_resume && out_path.len > 0 && file_exists(out_path) {
+        let mf, ok_mf = core::mmap_file_open(out_path);
         if ok_mf {
             defer core::mmap_file_close(mf);
             out_resume_off = min(mf.size, 0x7FFFFFFFFFFFFFFF) as i64;
         }
     }
-
     if out_resume_off > 0 {
         var r_hdr: u8[..64] = "bytes=";
         out_resume_off.format_i64_dec(r_hdr);
         let _ = r_hdr.try_push('-');
         req.set_header("Range", r_hdr[..]);
-    } else if cfg.range_spec.len > 0 {
+        return;
+    }
+    let rs = span_view(plan.arena[..], tr.range_spec);
+    if rs.len > 0 {
         var r_hdr: u8[..160] = [];
-        if cfg.range_spec[..].starts_with_fold("bytes=") {
-            let _ = r_hdr.try_set(cfg.range_spec[..]);
+        if rs.starts_with_fold("bytes=") {
+            let _ = r_hdr.try_set(rs);
         } else {
             let _ = r_hdr.try_set("bytes=");
-            let _ = r_hdr.try_append(cfg.range_spec[..]);
+            let _ = r_hdr.try_append(rs);
         }
         req.set_header("Range", r_hdr[..]);
     }
-
-    if cfg.referer.len > 0 {
-        req.set_header("Referer", cfg.referer[..]);
-    }
 }
 
-fn build_cli_request(cfg: const CliConfig&, req: http::Request&, out_resume_off: i64&) -> bool {
-    req = http::new_request(cfg.method[..], cfg.url[..]);
-    if cfg.bearer_token.len > 0 {
-        req.bearer(cfg.bearer_token[..]);
-    }
-    if cfg.form_fields.len > 0 {
-        guard build_multipart_form_body(cfg, req) else { return false; }
-    } else if cfg.has_body {
-        req.text(cfg.body[..]);
-    }
-    if cfg.user_agent.len > 0 {
-        req.set_header("User-Agent", cfg.user_agent[..]);
-    }
-    if cfg.cookie_header.len > 0 {
-        req.set_header("Cookie", cfg.cookie_header[..]);
-    }
-    apply_range_and_referer_headers(cfg, req, out_resume_off);
-    for &h in cfg.headers {
-        req.set_header(h.name[..], h.value[..]);
-    }
-    return true;
-}
-
-fn report_cli_error(cfg: const CliConfig&, err: const http::Error&) {
-    if !cfg.silent || cfg.show_error {
-        var err_out: u8[>..] = [];
-        err_out.append("wing: (");
-        sanitize_terminal_text(err.stage[..], err_out);
-        err_out.append(") ");
-        sanitize_terminal_text(err.message[..], err_out);
-        err_out.push('\n');
-        write_stderr(err_out);
-    }
-}
-
-fn write_cli_output_file(cfg: const CliConfig&, res: const http::Response&, resume_off: i64) -> bool {
-    let skip_fail_body = cfg.fail_on_error && !cfg.fail_with_body && res.status_code >= 400;
-    guard cfg.output_file.len > 0 && !skip_fail_body else {
-        return true;
-    }
-    if resume_off > 0 && res.status_code == 206 {
-        if core::write_file_nofollow(cfg.output_file[..], res.body[..], true) {
-            return true;
-        }
-        if !cfg.silent || cfg.show_error {
-            var err_out: u8[>..] = [];
-            err_out.append("wing: failed to append to output file: ");
-            sanitize_terminal_text(cfg.output_file[..], err_out);
-            err_out.push('\n');
-            write_stderr(err_out);
-        }
-        return false;
-    }
-    if resume_off > 0 && res.status_code != 200 {
-        return res.status_code == 416 || res.status_code >= 400;
-    }
-    if core::write_file_nofollow(cfg.output_file[..], res.body[..], false) {
-        return true;
-    }
-    if !cfg.silent || cfg.show_error {
-        var err_out: u8[>..] = [];
-        err_out.append("wing: failed to write output file: ");
-        sanitize_terminal_text(cfg.output_file[..], err_out);
-        err_out.push('\n');
-        write_stderr(err_out);
+fn plan_has_header(
+    plan: const CliPlan&,
+    tr:   const TransferSpec&,
+    name: const u8[:],
+) -> bool {
+    let a = plan.arena[..];
+    for i in tr.hdr_count {
+        let hi = tr.hdr_start + i;
+        guard hi >= 0 && hi < plan.headers.len else { break; }
+        let h = plan.headers[hi];
+        guard !h.is_proxy else { continue; }
+        if span_view(a, h.name).eq_ascii_fold(name) { return true; }
     }
     return false;
 }
 
-fn write_dump_headers_file(cfg: const CliConfig&, res: const http::Response&) -> bool {
-    guard cfg.dump_header_file.len > 0 else { return true; }
-    let to_stdout = cfg.dump_header_file[..] == "-";
+fn apply_netrc_for_url(
+    plan:    const CliPlan&,
+    tr:      const TransferSpec&,
+    url_str: const u8[:],
+    sess:    client::Client&,
+    req:     http::Request&,
+) -> bool {
+    guard tr.netrc_mode != NetrcMode.Off && tr.basic_user.len == 0 else { return true; }
+    let u, _ = url::parse(url_str);
+    guard u.valid && u.hostname().len > 0 else { return true; }
+    var path_buf: u8[>..] = [];
+    if tr.netrc_file.len > 0 {
+        path_buf.append(span_view(plan.arena[..], tr.netrc_file));
+    } else if !resolve_default_netrc_path(path_buf) {
+        return tr.netrc_mode != NetrcMode.Required;
+    }
+    var n_user: u8[>..] = [];
+    var n_pass: u8[>..] = [];
+    defer core::secure_zeroize_slice(n_user[..]);
+    defer core::secure_zeroize_slice(n_pass[..]);
+    if lookup_netrc_credentials(path_buf[..], u.hostname(), n_user, n_pass) {
+        let _ = sess.set_credentials(n_user[..], n_pass[..]);
+        if tr.auth_mode == AuthMode.Basic {
+            let _ = req.basic_auth(n_user[..], n_pass[..]);
+        }
+        return true;
+    }
+    return true;
+}
+
+fn build_transfer_request(
+    plan:           const CliPlan&,
+    tr:             const TransferSpec&,
+    url_str:        const u8[:],
+    out_path:       const u8[:],
+    sess:           client::Client&,
+    req:            http::Request&,
+    out_resume_off: i64&,
+) -> bool {
+    let a = plan.arena[..];
+    req = http::new_request(tr.method[..], url_str);
+    if tr.bearer_token.len > 0 {
+        let _ = req.bearer(span_view(a, tr.bearer_token));
+    }
+    if tr.auth_mode == AuthMode.Basic && tr.basic_user.len > 0 {
+        let _ = req.basic_auth(span_view(a, tr.basic_user), span_view(a, tr.basic_pass));
+    }
+    guard apply_netrc_for_url(plan, tr, url_str, sess, req) else {
+        report_cli_msg(tr, "missing .netrc credentials file");
+        return false;
+    }
+    if tr.form_count > 0 {
+        guard build_plan_multipart_body(plan, tr, req) else { return false; }
+    } else if tr.has_body {
+        let body = span_view(a, tr.body_span);
+        http::set_request_body(req, body);
+        if tr.body_default_ct.len > 0 && !plan_has_header(plan, tr, "Content-Type") {
+            req.set_header("Content-Type", span_view(a, tr.body_default_ct));
+        }
+        if tr.json_mode && !plan_has_header(plan, tr, "Accept") {
+            req.set_header("Accept", "application/json");
+        }
+    }
+    if tr.user_agent.len > 0 { req.set_header("User-Agent", span_view(a, tr.user_agent)); }
+    if tr.referer.len > 0 { req.set_header("Referer", span_view(a, tr.referer)); }
+    if tr.cookie_header.len > 0 { req.set_header("Cookie", span_view(a, tr.cookie_header)); }
+    apply_plan_range_and_resume(plan, tr, out_path, req, out_resume_off);
+    for i in tr.hdr_count {
+        let hi = tr.hdr_start + i;
+        guard hi >= 0 && hi < plan.headers.len else { break; }
+        let h = plan.headers[hi];
+        guard !h.is_proxy else { continue; }
+        let hn = span_view(a, h.name);
+        if h.kind == HeaderOpKind.Remove {
+            let _ = req.remove_header(hn);
+        } else if h.kind == HeaderOpKind.Empty {
+            req.set_header(hn, "");
+        } else {
+            req.set_header(hn, span_view(a, h.value));
+        }
+    }
+    return true;
+}
+
+// ---- Output & Dump Header Writers ------------------------------------------
+
+fn write_dump_headers_spill(
+    plan:  const CliPlan&,
+    tr:    const TransferSpec&,
+    res:   const http::Response&,
+    arena: const http::OverflowArena&,
+) -> bool {
+    let dump_path = span_view(plan.arena[..], tr.dump_header_file);
+    guard dump_path.len > 0 else { return true; }
+    let to_stdout = dump_path == "-";
     var dump: u8[>..] = [];
     if to_stdout {
-        append_cli_text(res.protocol[..], cfg.raw_output, dump);
+        append_cli_text(res.protocol[..], plan.raw_output, dump);
     } else {
         dump.append(res.protocol[..]);
     }
@@ -234,16 +651,19 @@ fn write_dump_headers_file(cfg: const CliConfig&, res: const http::Response&) ->
     dump.push(' ');
     dump.append(rfc::status_phrase(res.status_code));
     dump.append("\r\n");
-    for &e in res.headers.entries {
-        let h_name = res.headers.entry_name(e);
-        let h_val = res.headers.entry_value(e);
+    let total = http::header_count_spill(res.headers, arena);
+    for i in total {
+        let e, ok = http::header_entry_at_spill(res.headers, arena, i);
+        guard ok else { continue; }
+        let h_name = http::entry_name_spill(res.headers, arena, e);
+        let h_val = http::entry_value_spill(res.headers, arena, e);
         if to_stdout {
-            append_cli_text(h_name, cfg.raw_output, dump);
+            append_cli_text(h_name, plan.raw_output, dump);
             dump.append(": ");
             if is_redacted_diag_resp_header(h_name) {
                 dump.append("<redacted>");
             } else {
-                append_cli_text(h_val, cfg.raw_output, dump);
+                append_cli_text(h_val, plan.raw_output, dump);
             }
         } else {
             dump.append(h_name);
@@ -257,271 +677,222 @@ fn write_dump_headers_file(cfg: const CliConfig&, res: const http::Response&) ->
         write_stdout(dump);
         return true;
     }
-    return core::write_file_nofollow(cfg.dump_header_file[..], dump[..], false);
+    var fw, ok_fw = core::safe_file_writer_open(dump_path, core::FileWriteMode.Truncate);
+    guard ok_fw else { return false; }
+    defer core::safe_file_writer_close(fw);
+    return core::safe_file_writer_write(fw, dump[..]);
 }
 
-fn load_and_save_cookie_jars(sess: client::Client&, cfg: const CliConfig&, save_phase: bool) -> bool {
-    if save_phase {
-        guard cfg.cookie_jar_out.len > 0 else { return true; }
-        var out_jar: u8[>..] = [];
-        sess.jar.export_netscape(out_jar);
-        if cfg.cookie_jar_out[..] == "-" {
-            write_stdout(out_jar);
-            return true;
-        }
-        guard core::write_file_nofollow(cfg.cookie_jar_out[..], out_jar[..], false) else {
-            if !cfg.silent || cfg.show_error {
-                var err_out: u8[>..] = [];
-                err_out.append("wing: failed to save cookie jar: ");
-                sanitize_terminal_text(cfg.cookie_jar_out[..], err_out);
-                err_out.push('\n');
-                write_stderr(err_out);
-            }
-            return false;
-        }
-        return true;
+fn write_buffered_output_file(
+    tr:         const TransferSpec&,
+    out_path:   const u8[:],
+    res:        const http::Response&,
+    resume_off: i64,
+) -> bool {
+    let skip_fail_body = tr.fail_on_error && !tr.fail_with_body && res.status_code >= 400;
+    guard out_path.len > 0 && !skip_fail_body else { return true; }
+    if resume_off > 0 && res.status_code != 206 && res.status_code != 200 {
+        return res.status_code == 416 || res.status_code >= 400;
     }
-    let now_us = client::effective_clock_us(sess);
-    if cfg.cookie_jar_in.len > 0 && file_exists(cfg.cookie_jar_in[..]) {
-        var raw_jar: u8[>..] = [];
-        if read_file(cfg.cookie_jar_in[..], raw_jar) {
-            let _ = sess.jar.import_netscape(raw_jar[..], now_us);
-        }
+    let wmode = if resume_off > 0 && res.status_code == 206 {
+        core::FileWriteMode.Append
+    } else {
+        core::FileWriteMode.Truncate
+    };
+    var fw, ok_fw = core::safe_file_writer_open(out_path, wmode);
+    guard ok_fw else {
+        report_cli_msg(tr, "failed to open output file", out_path);
+        return false;
     }
-    seed_inline_cookies_to_jar(sess.jar, cfg.url[..], cfg.cookie_header[..], now_us);
-    for &h in cfg.headers {
-        if h.name[..].eq_ascii_fold("Cookie") {
-            seed_inline_cookies_to_jar(sess.jar, cfg.url[..], h.value[..], now_us);
-        }
+    defer core::safe_file_writer_close(fw);
+    guard core::safe_file_writer_write(fw, res.body[..]) else {
+        report_cli_msg(tr, "failed to write output file", out_path);
+        return false;
     }
     return true;
 }
 
-fn configure_cli_session(cfg: const CliConfig&, sess: client::Client&) -> i64 {
-    guard apply_cli_no_proxy_rules(sess, cfg) else { return 2; }
-    if cfg.ssrf_guard {
-        sess.ssrf_guard.enabled = true;
-        sess.set_allow_loopback_ssrf(cfg.allow_loopback);
-    } else {
-        sess.ssrf_guard.enabled = false;
-        sess.set_allow_loopback_ssrf(true);
+fn resolve_response_output_path(
+    tr:          const TransferSpec&,
+    explicit_op: const u8[:],
+    url_str:     const u8[:],
+    res_headers: const http::HeaderMap&,
+    out_path:    u8[..512]&,
+) {
+    out_path.clear();
+    if explicit_op.len > 0 {
+        let _ = out_path.try_set(explicit_op);
+        return;
     }
-    sess.max_redirects = cfg.max_redirects;
-    if cfg.insecure_tls { sess.enable_hsts = false; }
-    guard load_cli_cacert(sess, cfg) else { return 77; }
-
-    if cfg.cert_file.len > 0 || cfg.key_file.len > 0 {
-        guard cfg.cert_file.len > 0 && cfg.key_file.len > 0 &&
-            sess.set_tls_client_cert(cfg.cert_file[..], cfg.key_file[..]) else {
-            if !cfg.silent || cfg.show_error {
-                write_stderr("wing: invalid --cert / --key client certificate configuration\n");
-            }
-            return 77;
+    if tr.remote_header_name {
+        let cd = http::get_header(res_headers, "Content-Disposition");
+        let fname, ok_cd = extract_content_disposition_filename(cd);
+        if ok_cd && fname.len > 0 {
+            let _ = out_path.try_set(fname[..]);
+            return;
         }
     }
-    if cfg.http1_1_only || cfg.http1_0 {
-        let _ = sess.set_tls_alpn("http/1.1");
-    } else if cfg.http2 && !cfg.http2_prior {
-        let _ = sess.set_tls_alpn("h2,http/1.1");
+    if tr.remote_name {
+        let fname = extract_remote_filename(url_str);
+        let _ = out_path.try_set(fname[..]);
     }
-    if !cfg.compressed { sess.set_auto_decompress(false); }
-    if cfg.enable_doh {
-        let ep = if cfg.doh_url.len > 0 { cfg.doh_url[..] } else { "https://cloudflare-dns.com/dns-query" };
-        client::enable_doh(sess, ep);
-    }
-    if cfg.enable_dot { client::enable_dot(sess, cfg.dot_host[..], cfg.dot_host[..]); }
-    if cfg.enable_ech { client::enable_ech(sess, true); }
-
-    guard apply_resolve_overrides(sess, cfg) else { return 2; }
-    let _ = load_and_save_cookie_jars(sess, cfg, false);
-    if cfg.max_retries > 0 { let _ = sess.add_app_retry(cfg.max_retries, true); }
-    if cfg.basic_user.len > 0 { sess.set_credentials(cfg.basic_user[..], cfg.basic_pass[..]); }
-    return 0;
 }
 
-fn find_cli_header_value(cfg: const CliConfig&, name: const u8[:]) -> const u8[:] {
-    for &h in cfg.headers {
-        if h.name[..].eq_ascii_fold(name) {
-            return h.value[..];
-        }
+// ---- Streaming Download Path -----------------------------------------------
+
+fn throttle_download_rate(start_ns: u64, total_bytes: i64, limit_rate: i64) {
+    guard limit_rate > 0 && total_bytes > 0 else { return; }
+    let target_ms = (total_bytes * 1000) / limit_rate;
+    let now_ns = core::monotonic_now().as_nanos();
+    let elapsed_ms = (goose_core::sub_sat_u64(now_ns, start_ns) / 1000000) as i64;
+    if target_ms > elapsed_ms {
+        let wait_ms = min(target_ms - elapsed_ms, 10000);
+        core::sleep(core::Duration { nanos: goose_core::mul_sat_i64(wait_ms, 1000000) });
     }
-    return "";
 }
 
-fn execute_ws_client_cmd(cfg: const CliConfig&, sess: client::Client&) -> i64 {
-    var auth_hdr: u8[..4112] = [];
-    defer core::secure_zeroize_slice(auth_hdr[..]);
-    if cfg.bearer_token.len > 0 {
-        let _ = auth_hdr.try_set("Bearer ");
-        let _ = auth_hdr.try_append(cfg.bearer_token[..]);
-    } else {
-        let hdr_auth = find_cli_header_value(cfg, "Authorization");
-        let _ = auth_hdr.try_set(hdr_auth);
-    }
-    let subproto = find_cli_header_value(cfg, "Sec-WebSocket-Protocol");
-
-    var ws_conn = realtime::WsConn { .. };
-    guard client::dial_ws(sess, cfg.url[..], ws_conn, auth_hdr[..], subproto) else {
-        if !cfg.silent || cfg.show_error {
-            write_stderr("wing: WebSocket connection/handshake failed\n");
-        }
-        return 1;
-    }
-    defer realtime::ws_close(ws_conn);
-
-    if cfg.has_body && cfg.body.len > 0 {
-        let ok_tx = if cfg.body[..].validate_utf8() {
-            realtime::ws_send_text(ws_conn, cfg.body[..])
-        } else {
-            realtime::ws_send_binary(ws_conn, cfg.body[..])
-        };
-        guard ok_tx else {
-            if !cfg.silent || cfg.show_error { write_stderr("wing: WebSocket send failed\n"); }
-            return 1;
-        }
-    }
-
-    let wait_ms: u32 = if cfg.timeout_ms > 0 { min(cfg.timeout_ms as! u64, 60000) as u32 } else { 2000 };
-    var out_op:  u8      = 0;
-    var payload: u8[>..] = [];
-    var out_buf: u8[>..] = [];
-    var wrote_file = false;
-    loop {
-        let rc = realtime::ws_recv_frame(ws_conn, out_op, payload, wait_ms);
-        if rc == 0 { return 0; }
-        guard rc == 1 else {
-            if !cfg.silent || cfg.show_error {
-                write_stderr("wing: WebSocket receive failed\n");
-            }
-            return 1;
-        }
-        if cfg.output_file.len == 0 {
-            out_buf.clear();
-            append_cli_text(payload[..], cfg.raw_output, out_buf);
-            if out_buf.len > 0 && out_buf[out_buf.len - 1] != '\n' { out_buf.push('\n'); }
-            write_stdout(out_buf);
-            continue;
-        }
-        guard core::write_file_nofollow(cfg.output_file[..], payload[..], wrote_file) else {
-            if !cfg.silent || cfg.show_error {
-                var err_out: u8[>..] = [];
-                err_out.append("wing: failed to write output file: ");
-                sanitize_terminal_text(cfg.output_file[..], err_out);
-                err_out.push('\n');
-                write_stderr(err_out);
-            }
-            return 1;
-        }
-        wrote_file = true;
-    }
-    return 0;
-}
-
-fn stream_open_final_response(
-    sess:          client::Client&,
-    req:           const http::Request&,
-    stream:        client::ResponseStream&,
-    out_redirects: i32&,
-) -> http::Error {
-    out_redirects = 0;
-    let sig = client::AbortSignal { .. };
-    let err = client::open_response_stream(sess, req, sig, stream);
-    guard err.ok() else { return err; }
-    out_redirects = stream.redirect_count;
-    return http::Error { .. };
-}
-
-fn stream_download_chunks_to_file(
-    cfg:         const CliConfig&,
-    sess:        client::Client&,
-    stream:      client::ResponseStream&,
-    append_init: bool,
-    out_bytes:   i64&,
-) -> bool, bool {
+fn stream_pump_chunks(
+    plan:       const CliPlan&,
+    tr:         const TransferSpec&,
+    sess:       client::Client&,
+    stream:     client::ResponseStream&,
+    out_path:   const u8[:],
+    append_ini: bool,
+    cl_bytes:   i64,
+    out_bytes:  i64&,
+) -> i64 {
     defer client::close_response_stream(sess, stream);
     out_bytes = 0;
+    var fw = core::SafeFileWriter {};
+    var has_fw = false;
+    if out_path.len > 0 {
+        let wm = if append_ini { core::FileWriteMode.Append } else { core::FileWriteMode.Truncate };
+        let w, ok_w = core::safe_file_writer_open(out_path, wm);
+        guard ok_w else {
+            report_cli_msg(tr, "failed to open output file", out_path);
+            return 23;
+        }
+        fw = w;
+        has_fw = true;
+    }
+    defer if has_fw { core::safe_file_writer_close(fw); };
+
     let sig = client::AbortSignal { .. };
     var chunk: u8[65536] = [0; 65536];
-    var append_flag = append_init;
+    var prog = progress_start(tr, out_path.len > 0, cl_bytes);
+    let t0_ns = core::monotonic_now().as_nanos();
+    defer progress_finish(prog);
+
+    var out_b: u8[>..] = [];
     loop {
         let n, st = client::read_response_stream_chunk(sess, stream, chunk[..], sig);
-        if st == client::ResponseStreamReadStatus.Data && n > 0 && n <= chunk.len {
-            guard core::write_file_nofollow(cfg.output_file[..], chunk[..n], append_flag) else {
-                client::close_response_stream(sess, stream);
-                return true, false;
-            }
-            append_flag = true;
-            let rem_bytes = 0x7FFFFFFFFFFFFFFF - out_bytes;
-            out_bytes = if n > rem_bytes { 0x7FFFFFFFFFFFFFFF } else { out_bytes + n };
-            continue;
-        }
         if st == client::ResponseStreamReadStatus.Eof {
-            if out_bytes == 0 && !append_init {
-                guard core::write_file_nofollow(cfg.output_file[..], "", false) else { return true, false; }
-            }
-            return true, true;
+            return 0;
         }
-        return false, false;
+        guard st == client::ResponseStreamReadStatus.Data && n > 0 && n <= chunk.len else {
+            return 56;
+        }
+        let rem = 0x7FFFFFFFFFFFFFFF - out_bytes;
+        out_bytes = if n > rem { 0x7FFFFFFFFFFFFFFF } else { out_bytes + n };
+        if tr.max_filesize > 0 && out_bytes > tr.max_filesize {
+            report_cli_msg(tr, "maximum file size exceeded");
+            return 63;
+        }
+        if has_fw {
+            guard core::safe_file_writer_write(fw, chunk[..n]) else {
+                report_cli_msg(tr, "failed to write output file", out_path);
+                return 23;
+            }
+        } else {
+            out_b.clear();
+            append_cli_text(chunk[..n], plan.raw_output, out_b);
+            write_stdout(out_b);
+        }
+        progress_update(prog, out_bytes);
+        throttle_download_rate(t0_ns, out_bytes, tr.limit_rate);
     }
-    return true, true;
+    return 0;
 }
 
-fn try_streaming_output_download(
-    cfg:          const CliConfig&,
-    sess:         client::Client&,
-    req:          const http::Request&,
-    resume_off:   i64,
-    out_res:      http::Response&,
-    out_dl_bytes: i64&,
-    out_err:      http::Error&,
-) -> bool, bool {
-    out_dl_bytes = -1;
+fn check_stream_content_length(
+    tr:      const TransferSpec&,
+    headers: const http::HeaderMap&,
+) -> i64, bool {
+    let cl_hdr = http::get_header(headers, "Content-Length");
+    guard cl_hdr.len > 0 else { return -1, true; }
+    let parsed_cl, ok_cl = cl_hdr.parse_u64_dec();
+    guard ok_cl && parsed_cl <= 0x7FFFFFFFFFFFFFFF else { return -1, true; }
+    let cl_bytes = parsed_cl as i64;
+    if tr.max_filesize > 0 && cl_bytes > tr.max_filesize {
+        report_cli_msg(tr, "maximum file size exceeded");
+        return cl_bytes, false;
+    }
+    return cl_bytes, true;
+}
+
+fn try_streaming_transfer(
+    plan:        const CliPlan&,
+    tr:          const TransferSpec&,
+    sess:        client::Client&,
+    req:         const http::Request&,
+    url_str:     const u8[:],
+    explicit_op: const u8[:],
+    resume_off:  i64,
+    out_path:    u8[..512]&,
+    out_res:     http::Response&,
+    out_bytes:   i64&,
+    out_err:     http::Error&,
+) -> bool, i64 {
+    out_bytes = -1;
     out_err = http::Error { .. };
-    let can_stream = cfg.output_file.len > 0 && !cfg.head_only && !cfg.http3 &&
-        cfg.basic_user.len == 0 && cfg.max_retries == 0 && cfg.upload_file.len == 0;
-    guard can_stream else { return false, true; }
+    let want_stream = explicit_op.len > 0 || tr.remote_name || tr.remote_header_name || tr.no_buffer;
+    let can_stream = want_stream && !tr.head_only && tr.basic_user.len == 0 &&
+        tr.max_retries == 0 && tr.upload_file.len == 0 && !tr.show_headers;
+    guard can_stream else { return false, 0; }
 
     var stream = client::ResponseStream { .. };
-    var redirects: i32 = 0;
-    out_err = stream_open_final_response(sess, req, stream, redirects);
-    guard out_err.ok() else { return true, false; }
+    let sig = client::AbortSignal { .. };
+    out_err = client::open_response_stream(sess, req, sig, stream);
+    guard out_err.ok() else { return true, map_http_error_to_curl_exit(out_err); }
 
     let has_ce = http::get_header(stream.headers, "Content-Encoding").len > 0;
-    if cfg.compressed && has_ce {
+    if tr.compressed && has_ce {
         client::close_response_stream(sess, stream);
-        return false, true;
+        return false, 0;
     }
-
     out_res = http::Response {
         status_code:    stream.status_code,
-        redirect_count: redirects,
+        redirect_count: stream.redirect_count,
         ..
     };
     let _ = out_res.protocol.try_set(stream.protocol[..]);
     let _ = out_res.effective_url.try_set(stream.effective_url[..]);
     http::copy_headers(stream.headers, out_res.headers);
 
-    let skip_fail_body = cfg.fail_on_error && !cfg.fail_with_body && stream.status_code >= 400;
-    if skip_fail_body || (resume_off > 0 && stream.status_code != 200 && stream.status_code != 206) {
+    let cl_bytes, ok_cl = check_stream_content_length(tr, stream.headers);
+    if !ok_cl {
         client::close_response_stream(sess, stream);
-        out_dl_bytes = 0;
-        return true, skip_fail_body || stream.status_code == 416 || stream.status_code >= 400;
+        return true, 63;
     }
 
-    let ok_net, ok_file = stream_download_chunks_to_file(
-        cfg, sess, stream, resume_off > 0 && stream.status_code == 206, out_dl_bytes,
-    );
-    if !ok_net {
-        out_err = http::make_error(502, "stream", "stream download interrupted");
-    } else if !ok_file && (!cfg.silent || cfg.show_error) {
-        var err_out: u8[>..] = [];
-        err_out.append("wing: failed to write output file: ");
-        sanitize_terminal_text(cfg.output_file[..], err_out);
-        err_out.push('\n');
-        write_stderr(err_out);
+    resolve_response_output_path(tr, explicit_op, url_str, stream.headers, out_path);
+    let skip_fail_body = tr.fail_on_error && !tr.fail_with_body && stream.status_code >= 400;
+    if skip_fail_body || (resume_off > 0 && stream.status_code != 200 && stream.status_code != 206) {
+        client::close_response_stream(sess, stream);
+        out_bytes = 0;
+        let code = if skip_fail_body && tr.fail_on_error { 22 } else { 0 };
+        return true, code;
     }
-    return true, ok_net && ok_file;
+    let rc = stream_pump_chunks(
+        plan, tr, sess, stream, out_path[..], resume_off > 0 && stream.status_code == 206, cl_bytes, out_bytes,
+    );
+    if rc == 56 {
+        out_err = http::make_error(502, "stream", "stream download interrupted");
+    }
+    return true, rc;
 }
+
+// ---- Single URL Execution --------------------------------------------------
 
 fn measure_upload_file_bytes(path: const u8[:]) -> i64 {
     let mf, ok_mf = core::mmap_file_open(path);
@@ -530,82 +901,393 @@ fn measure_upload_file_bytes(path: const u8[:]) -> i64 {
     return min(mf.size, 0x7FFFFFFFFFFFFFFF) as i64;
 }
 
-fn execute_client_cmd(cfg: const CliConfig&) -> i64 {
-    var sess = client::new_client(client::Config {
-        profile:                   if cfg.raw_profile { fingerprint::Profile.None } else { fingerprint::Profile.Wing },
-        proxy_url:                 cfg.proxy_url[..],
-        use_env_proxy:             true,
-        timeout_ms:                cfg.timeout_ms,
-        connect_timeout_ms:        cfg.connect_timeout_ms,
-        follow_redirects:          cfg.follow_redirects,
-        cookie_jar:                true,
-        insecure_skip_verify:      cfg.insecure_tls,
-        http1_0:                   cfg.http1_0,
-        http3_only:                cfg.http3,
-        disable_accept_encoding:   !cfg.compressed,
-        auto_decompress:           cfg.compressed,
-        http2_prior_knowledge:     cfg.http2_prior,
-        ip_family:                 cfg.ip_family,
-        unlimited_response_stream: cfg.output_file.len > 0,
-        ..
-    });
-    defer sess.close();
-    defer sess.zeroize_auth();
+enum BodyOutputMode {
+    EmitBody,
+    Streamed,
+    SkipFailBody,
+}
 
-    let cfg_rc = configure_cli_session(cfg, sess);
-    if cfg_rc != 0 { return cfg_rc; }
-    if cfg.url[..].starts_with_fold("ws://") || cfg.url[..].starts_with_fold("wss://") {
-        return execute_ws_client_cmd(cfg, sess);
+fn emit_transfer_output(
+    plan:     const CliPlan&,
+    tr:       const TransferSpec&,
+    sess:     const client::Client&,
+    req:      const http::Request&,
+    res:      const http::Response&,
+    arena:    const http::OverflowArena&,
+    metrics:  const TransferMetrics&,
+    out_path: const u8[:],
+    bmode:    BodyOutputMode,
+) {
+    var out: u8[>..] = [];
+    if tr.show_headers {
+        let hopts = HeaderDisplayOpts {
+            no_color:   plan.no_color,
+            raw_output: plan.raw_output,
+            verbose:    tr.verbose,
+            show_err:   !tr.silent || tr.show_error,
+        };
+        append_client_response_headers(hopts, sess, res, arena, metrics.elapsed_ms, metrics.dl_bytes, out);
     }
+    if bmode == BodyOutputMode.EmitBody && out_path.len == 0 && !tr.head_only && res.body.len > 0 {
+        append_cli_text(res.body[..], plan.raw_output, out);
+        if out.len > 0 && out[out.len - 1] != '\n' { out.push('\n'); }
+    }
+    if tr.write_out.len > 0 {
+        format_write_out_ext(
+            span_view(plan.arena[..], tr.write_out),
+            sess, req, res, arena, metrics, plan.raw_output, out,
+        );
+    }
+    if out.len > 0 { write_stdout(out); }
+}
 
+fn execute_single_http_url(
+    plan:        const CliPlan&,
+    tr:          const TransferSpec&,
+    sess:        client::Client&,
+    url_str:     const u8[:],
+    explicit_op: const u8[:],
+    url_num:     i64,
+    har_entries: u8[>..]&,
+) -> i64 {
     var req = http::Request { .. };
-    var resume_off: i64 = 0;
-    guard build_cli_request(cfg, req, resume_off) else { return 2; }
-    if cfg.fail_with_body && resume_off > 0 && cfg.output_file.len > 0 {
-        if !cfg.silent || cfg.show_error {
-            write_stderr("wing: --fail-with-body cannot be combined with nonzero resume offset\n");
-        }
+    var resume_off: i64       = 0;
+    var out_path:   u8[..512] = [];
+    let _ = out_path.try_set(explicit_op);
+    if out_path.len == 0 && tr.remote_name {
+        let fn_tmp = extract_remote_filename(url_str);
+        let _ = out_path.try_set(fn_tmp[..]);
+    }
+    guard build_transfer_request(plan, tr, url_str, out_path[..], sess, req, resume_off) else {
         return 2;
     }
-    if cfg.verbose && (!cfg.silent || cfg.show_error) {
-        print_client_verbose_request(cfg, req);
+    if tr.fail_with_body && resume_off > 0 && out_path.len > 0 {
+        report_cli_msg(tr, "--fail-with-body cannot be combined with nonzero resume offset");
+        return 2;
+    }
+    if tr.verbose && (!tr.silent || tr.show_error) {
+        print_client_verbose_request(plan.no_color, req);
     }
 
-    let is_file_upload = cfg.upload_file.len > 0 && cfg.upload_file[..] != "-";
-    let ul_bytes = if is_file_upload { measure_upload_file_bytes(cfg.upload_file[..]) } else { -1 };
+    let up_path = span_view(plan.arena[..], tr.upload_file);
+    let is_file_up = up_path.len > 0 && up_path != "-";
+    let ul_bytes = if is_file_up { measure_upload_file_bytes(up_path) } else { -1 };
     var dl_bytes: i64 = -1;
     var res = http::Response { .. };
     var err = http::Error { .. };
+    var arena = http::OverflowArena { .. };
+    defer http::reset_overflow_arena(arena);
 
     let t0_ns = core::monotonic_now().as_nanos();
-    let streamed, ok_stream = try_streaming_output_download(cfg, sess, req, resume_off, res, dl_bytes, err);
+    let streamed, st_rc = try_streaming_transfer(
+        plan, tr, sess, req, url_str, explicit_op, resume_off, out_path, res, dl_bytes, err,
+    );
+    var exit_code: i64 = 0;
     if streamed {
-        if !err.ok() { report_cli_error(cfg, err); return 1; }
-        if !ok_stream { return 1; }
-    } else if is_file_upload {
-        res, err = client::execute_file_upload(sess, req, cfg.upload_file[..]);
-        if !err.ok() { report_cli_error(cfg, err); return 1; }
+        if !err.ok() { report_cli_error(tr, err); return map_http_error_to_curl_exit(err); }
+        if st_rc != 0 && st_rc != 22 { return st_rc; }
+        exit_code = st_rc;
+    } else if is_file_up {
+        res, err = client::execute_file_upload(sess, req, up_path);
+        if !err.ok() { report_cli_error(tr, err); return map_http_error_to_curl_exit(err); }
     } else {
-        res, err = sess.do(req);
-        if !err.ok() { report_cli_error(cfg, err); return 1; }
+        res, err = client::execute_request_with_arena(sess, req, arena);
+        if !err.ok() { report_cli_error(tr, err); return map_http_error_to_curl_exit(err); }
     }
     let t1_ns = core::monotonic_now().as_nanos();
-    let delta_ns = (goose_core::sub_sat_u64(t1_ns, t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
-    let elapsed_ms = max(0, core::nanos(delta_ns).as_millis()) as u64;
+    let dt_ns = (goose_core::sub_sat_u64(t1_ns, t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
+    let elapsed_ms = max(0, core::nanos(dt_ns).as_millis()) as u64;
 
-    let ok_jar = load_and_save_cookie_jars(sess, cfg, true);
-    if !write_dump_headers_file(cfg, res) && (!cfg.silent || cfg.show_error) {
-        var err_out: u8[>..] = [];
-        err_out.append("wing: failed to write dump header file: ");
-        sanitize_terminal_text(cfg.dump_header_file[..], err_out);
-        err_out.push('\n');
-        write_stderr(err_out);
+    if !streamed && tr.max_filesize > 0 && res.body.len > tr.max_filesize {
+        report_cli_msg(tr, "maximum file size exceeded");
+        return 63;
     }
     if !streamed {
-        guard write_cli_output_file(cfg, res, resume_off) else { return 1; }
+        resolve_response_output_path(tr, explicit_op, url_str, res.headers, out_path);
+        guard write_buffered_output_file(tr, out_path[..], res, resume_off) else { return 23; }
     }
-    let skip_fail_body = cfg.fail_on_error && !cfg.fail_with_body && res.status_code >= 400;
-    print_client_response(cfg, sess, req, res, elapsed_ms, skip_fail_body, dl_bytes, ul_bytes);
-    if !ok_jar { return 1; }
-    return if cfg.fail_on_error && res.status_code >= 400 { 22 } else { 0 };
+    if !write_dump_headers_spill(plan, tr, res, arena) {
+        report_cli_msg(tr, "failed to write dump header file");
+    }
+    if tr.fail_on_error && res.status_code >= 400 { exit_code = 22; }
+    let pu, _ = url::parse(res.effective_url[..]);
+    let eff_port = if pu.valid && pu.effective_port() > 0 { pu.effective_port() as u16 } else { 0 };
+    let metrics = TransferMetrics {
+        elapsed_ms:         elapsed_ms,
+        dl_bytes:           dl_bytes,
+        ul_bytes:           ul_bytes,
+        exit_code:          exit_code,
+        url_num:            url_num,
+        remote_port:        eff_port,
+        ssl_verify_result:  0,
+        effective_filename: out_path[..],
+        req_url:            url_str,
+        err_msg:            err.message[..],
+    };
+    let skip_body = tr.fail_on_error && !tr.fail_with_body && res.status_code >= 400;
+    let bmode = if streamed {
+        BodyOutputMode.Streamed
+    } else if skip_body {
+        BodyOutputMode.SkipFailBody
+    } else {
+        BodyOutputMode.EmitBody
+    };
+    emit_transfer_output(plan, tr, sess, req, res, arena, metrics, out_path[..], bmode);
+    append_har_entry_from_session(sess, har_entries);
+    return exit_code;
+}
+
+// ---- Parallel Batch Execution (-Z) -----------------------------------------
+
+fn consume_parallel_item(
+    plan:        const CliPlan&,
+    tr:          const TransferSpec&,
+    sess:        const client::Client&,
+    result:      const client::BatchResult&,
+    k:           i64,
+    u_idx:       i64,
+    har_entries: u8[>..]&,
+) -> i64 {
+    let a = plan.arena[..];
+    let ui = tr.url_start + u_idx;
+    guard ui >= 0 && ui < plan.urls.len else { return 0; }
+    let u_str = span_view(a, plan.urls[ui]);
+    let oi = tr.output_start + u_idx;
+    let exp_op = if u_idx < tr.output_count && oi >= 0 && oi < plan.outputs.len {
+        span_view(a, plan.outputs[oi])
+    } else {
+        ""
+    };
+    guard k < result.items.len else { return 0; }
+    let item = result.items[k];
+    if !item.err.ok() {
+        report_cli_error(tr, item.err);
+        return map_http_error_to_curl_exit(item.err);
+    }
+    var res = http::Response { status_code: item.status_code, .. };
+    let _ = res.protocol.try_set(item.protocol[..]);
+    let _ = res.effective_url.try_set(item.effective_url[..]);
+    http::copy_headers(item.headers, res.headers);
+    res.body.append(client::batch_body(result, k));
+    var out_path: u8[..512] = [];
+    resolve_response_output_path(tr, exp_op, u_str, res.headers, out_path);
+    guard write_buffered_output_file(tr, out_path[..], res, 0) else { return 23; }
+    let rc: i64 = if tr.fail_on_error && res.status_code >= 400 { 22 } else { 0 };
+    let bmode = if rc == 22 && !tr.fail_with_body {
+        BodyOutputMode.SkipFailBody
+    } else {
+        BodyOutputMode.EmitBody
+    };
+    var empty_req = http::new_request(tr.method[..], u_str);
+    var empty_arena = http::OverflowArena { .. };
+    let m = TransferMetrics {
+        dl_bytes:           res.body.len,
+        url_num:            u_idx,
+        exit_code:          rc,
+        effective_filename: out_path[..],
+        req_url:            u_str,
+        ..
+    };
+    emit_transfer_output(plan, tr, sess, empty_req, res, empty_arena, m, out_path[..], bmode);
+    append_har_entry_from_session(sess, har_entries);
+    return rc;
+}
+
+fn execute_parallel_transfer(
+    plan:        const CliPlan&,
+    tr:          const TransferSpec&,
+    sess:        client::Client&,
+    har_entries: u8[>..]&,
+) -> i64 {
+    let a = plan.arena[..];
+    var first_err: i64 = 0;
+    let batch_cap = max(1, plan.parallel_max as i64);
+    var offset: i64                       = 0;
+    var reqs:   client::BatchRequest[>..] = [];
+    var result = client::BatchResult { .. };
+
+    while offset < tr.url_count {
+        let count = min(batch_cap, tr.url_count - offset);
+        reqs.clear();
+        let body = span_view(a, tr.body_span);
+        for k in count {
+            let ui = tr.url_start + offset + k;
+            guard ui >= 0 && ui < plan.urls.len else { break; }
+            let u_str = span_view(a, plan.urls[ui]);
+            var br = client::new_batch_request(tr.method[..], u_str, if tr.has_body { body } else { "" });
+            br.timeout_ms = tr.timeout_ms;
+            for h_i in tr.hdr_count {
+                let hi = tr.hdr_start + h_i;
+                guard hi >= 0 && hi < plan.headers.len else { break; }
+                let h = plan.headers[hi];
+                guard !h.is_proxy && h.kind != HeaderOpKind.Remove else { continue; }
+                let val = if h.kind == HeaderOpKind.Empty { "" } else { span_view(a, h.value) };
+                http::set_header(br.headers, span_view(a, h.name), val);
+            }
+            reqs.push(br);
+        }
+        result.items.clear();
+        result.body_arena.clear();
+        let _ = client::send_batch(sess, reqs[..], result);
+        for k in count {
+            let rc = consume_parallel_item(plan, tr, sess, result, k, offset + k, har_entries);
+            if rc != 0 && first_err == 0 { first_err = rc; }
+        }
+        offset += count;
+    }
+    return first_err;
+}
+
+// ---- Top-Level Plan Execution ----------------------------------------------
+
+fn make_transfer_client_config(
+    tr:         const TransferSpec&,
+    proxy_str:  const u8[:],
+    keylog_str: const u8[:],
+    bind_addr:  const u8[:],
+    has_out:    bool,
+) -> client::Config {
+    return client::Config {
+        profile:                    map_impersonate_profile(tr.impersonate),
+        proxy_url:                  proxy_str,
+        timeout_ms:                 tr.timeout_ms,
+        connect_timeout_ms:         tr.connect_timeout_ms,
+        tls_handshake_timeout_ms:   tr.tls_timeout_ms,
+        read_timeout_ms:            tr.read_timeout_ms,
+        write_timeout_ms:           tr.write_timeout_ms,
+        http1_0:                    tr.http1_0,
+        http3_only:                 tr.http3,
+        disable_accept_encoding:    !tr.compressed,
+        follow_redirects:           tr.follow_redirects,
+        https_only:                 tr.https_only,
+        cookie_jar:                 true,
+        enable_cache:               tr.enable_cache,
+        enable_altsvc:              tr.enable_altsvc,
+        enable_protocol_racing:     tr.enable_quic_race,
+        quic_race_delay_ms:         tr.quic_race_delay_ms,
+        enable_compression_dict:    tr.enable_compression_dict,
+        http2_prior_knowledge:      tr.http2_prior,
+        auto_decompress:            tr.compressed,
+        unlimited_response_stream:  has_out,
+        strict_content_decoding:    tr.strict_decoding,
+        verify_content_digest:      tr.verify_digest,
+        enable_early_data:          tr.early_data,
+        enable_har_telemetry:       tr.har_file.len > 0,
+        insecure_skip_verify:       tr.insecure_tls,
+        tls_backend:                tr.tls_backend,
+        tls_min_version:            tr.tls_min_version,
+        tls_enable_pq_hybrid:       tr.pq_hybrid,
+        tls_enable_session_tickets: !tr.no_sessionid,
+        tls_require_ocsp_stapling:  tr.cert_status,
+        tls_keylog_file:            keylog_str,
+        enable_ktls_offload:        tr.ktls,
+        ip_family:                  tr.ip_family,
+        local_bind_addr:            bind_addr,
+        tcp_nodelay:                tr.tcp_nodelay,
+        tcp_keepalive_idle_sec:     tr.keepalive_time_sec,
+        disable_keepalive:          tr.no_keepalive,
+        use_env_proxy:              true,
+        post_redirect_keep_mask:    tr.post_redirect_keep_mask,
+        ..
+    };
+}
+
+fn execute_sequential_transfer(
+    plan:        const CliPlan&,
+    tr:          const TransferSpec&,
+    sess:        client::Client&,
+    har_entries: u8[>..]&,
+) -> i64 {
+    let a = plan.arena[..];
+    var first_err: i64 = 0;
+    for u_i in tr.url_count {
+        let ui = tr.url_start + u_i;
+        guard ui >= 0 && ui < plan.urls.len else { break; }
+        let u_str = span_view(a, plan.urls[ui]);
+        let oi = tr.output_start + u_i;
+        let exp_op = if u_i < tr.output_count && oi >= 0 && oi < plan.outputs.len {
+            span_view(a, plan.outputs[oi])
+        } else {
+            ""
+        };
+        let rc: i64 = if u_str.starts_with_fold("ws://") || u_str.starts_with_fold("wss://") {
+            execute_ws_client_cmd(plan, tr, u_str, exp_op, sess)
+        } else if tr.sse_mode {
+            execute_sse_client_cmd(plan, tr, u_str, exp_op, sess)
+        } else {
+            execute_single_http_url(plan, tr, sess, u_str, exp_op, u_i, har_entries)
+        };
+        if rc != 0 && first_err == 0 { first_err = rc; }
+    }
+    return first_err;
+}
+
+fn execute_one_transfer(
+    plan:        const CliPlan&,
+    tr:          const TransferSpec&,
+    har_entries: u8[>..]&,
+) -> i64 {
+    let a = plan.arena[..];
+    guard tr.url_count > 0 else { return 2; }
+    var proxy_buf: u8[..256] = [];
+    guard build_effective_proxy_url(plan, tr, proxy_buf) else {
+        report_cli_msg(tr, "proxy URL or credentials exceed capacity");
+        return 2;
+    }
+    var env_keylog: u8[>..] = [];
+    let keylog_str = if tr.keylog_file.len > 0 {
+        span_view(a, tr.keylog_file)
+    } else if env("SSLKEYLOGFILE", env_keylog) && env_keylog.len > 0 {
+        env_keylog[..]
+    } else {
+        ""
+    };
+    let u0 = tr.url_start;
+    guard u0 >= 0 && u0 < plan.urls.len else { return 2; }
+    let first_url = span_view(a, plan.urls[u0]);
+    let has_out = tr.output_count > 0 || tr.remote_name || tr.remote_header_name || tr.no_buffer;
+    let c_cfg = make_transfer_client_config(
+        tr, proxy_buf[..], keylog_str, span_view(a, tr.local_bind_addr), has_out,
+    );
+    var sess = client::new_client(c_cfg);
+    defer sess.close();
+    defer sess.zeroize_auth();
+
+    let cfg_rc = configure_transfer_session(plan, tr, first_url, sess);
+    if cfg_rc != 0 { return cfg_rc; }
+
+    let can_parallel = plan.parallel && tr.url_count > 1 && !tr.sse_mode &&
+        tr.upload_file.len == 0 && !first_url.starts_with_fold("ws://") &&
+        !first_url.starts_with_fold("wss://");
+    var first_err: i64 = if can_parallel {
+        execute_parallel_transfer(plan, tr, sess, har_entries)
+    } else {
+        execute_sequential_transfer(plan, tr, sess, har_entries)
+    };
+
+    if !load_plan_cookie_jar(plan, tr, first_url, sess, true) && first_err == 0 {
+        first_err = 23;
+    }
+    load_and_save_hsts_file(plan, tr, sess, true);
+    return first_err;
+}
+
+// Executes all transfers in `plan`, writing any requested HAR 1.2 archive at the end.
+fn execute_cli_plan(plan: const CliPlan&) -> i64 {
+    var first_err:   i64     = 0;
+    var har_entries: u8[>..] = [];
+    var har_path:    u8[>..] = [];
+    for &tr in plan.transfers {
+        if har_path.len == 0 && tr.har_file.len > 0 {
+            har_path.append(span_view(plan.arena[..], tr.har_file));
+        }
+        let rc = execute_one_transfer(plan, tr, har_entries);
+        if rc != 0 && first_err == 0 { first_err = rc; }
+    }
+    if har_path.len > 0 && !write_har_archive(har_path[..], har_entries[..]) {
+        var dummy_tr = TransferSpec { .. };
+        report_cli_msg(dummy_tr, "failed to write HAR file", har_path[..]);
+        if first_err == 0 { first_err = 23; }
+    }
+    return first_err;
 }

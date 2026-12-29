@@ -28,15 +28,15 @@ struct RouteRule {
     calls:        u64        = 0,
 }
 
-struct ProgrammableServerStage {
-    rules:                 RouteRule[..32] = [],
-    flaky_counter:         u64             = 0,
-    served_reqs:           u64             = 0,
-    max_reqs:              u64             = 0,
-    quiet:                 bool            = false,
-    no_color:              bool            = false,
-    allow_remote_shutdown: bool            = false,
-    shutdown_requested:    bool            = false,
+root struct ProgrammableServerStage {
+    rules:                 RouteRule[>..] = [],
+    flaky_counter:         u64            = 0,
+    served_reqs:           u64            = 0,
+    max_reqs:              u64            = 0,
+    quiet:                 bool           = false,
+    no_color:              bool           = false,
+    allow_remote_shutdown: bool           = false,
+    shutdown_requested:    bool           = false,
 }
 
 // Scans the next whitespace-delimited token from `s`, advancing `pos` past it.
@@ -217,7 +217,7 @@ fn load_scenario_text(text: const u8[:], stage: ProgrammableServerStage&) -> i64
         if trimmed.len > 0 && trimmed[0] != '#' {
             var r = RouteRule { .. };
             if parse_route_rule_line(trimmed, r) {
-                guard stage.rules.try_push(r) else { break; }
+                stage.rules.push(r);
                 added += 1;
             }
         }

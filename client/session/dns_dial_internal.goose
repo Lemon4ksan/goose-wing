@@ -100,24 +100,30 @@ inline fn is_ssrf_blocked_ip(policy: const url::SsrfPolicy&, ip: const u8[:]) ->
 }
 
 fn lookup_resolve_override(
-    session:  const client::Session&,
-    host_str: const u8[:],
-    port_num: u16,
-    out_ip:   u8[..64]&,
+    session:         const client::Session&,
+    host_str:        const u8[:],
+    port_num:        u16,
+    out_ip:          u8[..64]&,
+    out_target_port: u16&,
 ) -> bool {
+    out_target_port = 0;
     let clean_host = host_str.trim_lws().trim_end_byte('.');
     guard clean_host.len > 0 else { return false; }
-    var wild_ip: u8[..64] = [];
+    var wild_ip:   u8[..64] = [];
+    var wild_port: u16      = 0;
     for &ov in session.resolve_overrides {
         guard ov.host[..].eq_ascii_fold(clean_host) else { continue; }
         if ov.port == port_num {
+            out_target_port = ov.target_port;
             return out_ip.try_set(ov.ip[..]);
         }
         if ov.port == 0 && wild_ip.len == 0 {
             guard wild_ip.try_set(ov.ip[..]) else { return false; }
+            wild_port = ov.target_port;
         }
     }
     guard wild_ip.len > 0 else { return false; }
+    out_target_port = wild_port;
     return out_ip.try_set(wild_ip[..]);
 }
 
@@ -127,8 +133,9 @@ fn try_resolve_override_candidate(
     port_num:       u16,
     out_candidates: net::DnsCandidate[..32]&,
 ) -> bool, http::Error {
-    var ov_ip: u8[..64] = [];
-    guard lookup_resolve_override(session, host_str, port_num, ov_ip) else {
+    var ov_ip:          u8[..64] = [];
+    var ov_target_port: u16      = 0;
+    guard lookup_resolve_override(session, host_str, port_num, ov_ip, ov_target_port) else {
         return false, http::Error { .. };
     }
     if session.ssrf_guard.enabled {
@@ -152,7 +159,8 @@ fn try_resolve_override_candidate(
         );
     }
     let fam = if is_v6 { net::AddressFamily.IPv6 } else { net::AddressFamily.IPv4 };
-    let _ = out_candidates.try_push(net::new_dns_candidate(fam, ov_ip[..], port_num, net::L4Protocol.Tcp, 50));
+    let eff_port = if ov_target_port > 0 { ov_target_port } else { port_num };
+    let _ = out_candidates.try_push(net::new_dns_candidate(fam, ov_ip[..], eff_port, net::L4Protocol.Tcp, 50));
     return true, http::Error { .. };
 }
 

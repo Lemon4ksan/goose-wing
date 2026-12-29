@@ -145,11 +145,12 @@ fn parse_referrer_policy_with_fallback(val: const u8[:], fallback: ReferrerPolic
 // ---- redirect info structure -----------------------------------------------
 
 struct RedirectOptions {
-    cors_mode:          bool = false,
-    is_main_frame:      bool = false,
-    has_initiator:      bool = false,
-    tainted_origin:     bool = false,
-    had_cross_site_hop: bool = false,
+    cors_mode:               bool = false,
+    is_main_frame:           bool = false,
+    has_initiator:           bool = false,
+    tainted_origin:          bool = false,
+    had_cross_site_hop:      bool = false,
+    post_redirect_keep_mask: u8   = 0,
 }
 
 struct RedirectSanitizeOptions {
@@ -249,7 +250,9 @@ fn compute_redirect_info(
     client_internal::inherit_target_fragment(
         info.new_url, current_url, loc_trimmed, eval_ctx.preserve_fragment_on_redirect_url,
     );
-    let body_act = client_internal::mutate_redirect_method(status_code, current_method, info.new_method);
+    let body_act = client_internal::mutate_redirect_method(
+        status_code, current_method, info.new_method, eval_ctx.options.post_redirect_keep_mask,
+    );
     info.clear_body = body_act == client_internal::RedirectBodyAction.Clear;
 
     let rel = client_internal::classify_redirect_origin_relation(current_url, info.new_url);
