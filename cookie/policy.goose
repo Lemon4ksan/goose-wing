@@ -139,7 +139,7 @@ fn wing_cookie_internal::extract_site_domain<B>(host: const u8[:], out: B&) -> b
 }
 
 // Checks whether two URLs are schemefully same-site: both scheme and registrable domain (eTLD+1)
-// must match. Unlike legacy host-only same-site checks, http://example.com and https://example.com
+// must match. Unlike legacy schemeless same-site checks, http://example.com and https://example.com
 // are cross-site. For checking a request URL against a whole frame-tree context, use
 // is_first_party / is_request_same_site instead.
 // Rejects bare public suffixes (for example, co.uk) so unrelated tenants are never grouped.
@@ -321,8 +321,10 @@ fn compare_with_frame_tree_site_and_revise(site: http::SiteForCookies&, frame_ur
 }
 
 // Computes SiteForCookies for a nested frame tree (RFC 6265bis Section 5.2.1).
-// Returns null immediately when is_sandboxed is true or when any ancestor frame is cross-site
-// relative to top_url (for example, an iframe from A inside B inside A counts as cross-site).
+// Returns null when is_sandboxed is true, or when any ancestor frame is invalid, non-HTTP(S), or
+// on a different registrable domain (for example, an iframe from A inside B inside A).
+// A same-domain http/https mismatch returns a non-null SiteForCookies with schemefully_same = false,
+// so do not rely on is_null alone to detect schemefully cross-site ancestors.
 fn compute_site_for_cookies_with_ancestors(
     top_url:       const u8[:],
     ancestor_urls: const u8[:][:],
@@ -385,8 +387,9 @@ enum SameSiteContextType {
     // cross-site POST form submission). Lax and Strict are normally withheld on send, while
     // Default may still pass during its 2-minute window without cross-site redirect hops.
     SameSiteLaxMethodUnsafe,
-    // Same-site request or safe top-level navigation (GET/HEAD) from another site. Allows Lax and
-    // Default cookies, but not Strict.
+    // Same-site request or safe top-level navigation (GET/HEAD) from another site. Withholds Strict
+    // cookies on outgoing requests (allowing Lax and Default), while can_set_for_context still
+    // permits Strict cookies when processing Set-Cookie responses.
     SameSiteLax,
     // Fully same-site context. All SameSite modes (Strict, Lax, Default, None) are permitted.
     SameSiteStrict,
@@ -402,9 +405,11 @@ struct SameSiteCookieContext {
 }
 
 // Checks whether a Set-Cookie response may be stored in context (RFC 6265bis Section 5.5).
-// Returns (exclusion_code, ok). On rejection, exclusion_code matches Chromium's
-// CookieInclusionStatus constants (1=Strict, 2=Lax, 3=Default/unspecified treated as Lax,
-// 4=SameSite=None over insecure channel); on success it returns (0, true).
+// Returns (exclusion_code, ok). On rejection, exclusion_code uses package-local constants
+// (1=Strict, 2=Lax, 3=Default/unspecified treated as Lax, 4=SameSite=None over insecure channel),
+// which do not match Chromium's CookieInclusionStatus::ExclusionReason numbers (5..8).
+// On success it returns (0, true). Note that for SameSite.None this checks opts.is_secure_channel,
+// not cookie_val.secure; pair it with validate_security for full attribute validation.
 // Use is_sendable_for_samesite for outgoing requests instead of responses.
 fn can_set_for_context(
     cookie_val: const CanonicalCookie&,

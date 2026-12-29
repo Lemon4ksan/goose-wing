@@ -235,8 +235,9 @@ fn with_partition_key(cookie_ref: CanonicalCookie&, key: const u8[:]) -> Canonic
 
 // Sets expiration from a relative Max-Age duration in seconds and marks the cookie persistent.
 // Values <= 0 expire immediately (expires_utc = 0, serialized as Max-Age=0); positive values are
-// capped at 400 days per RFC 6265bis Section 5.5. Prefer this over with_expires_utc when building
-// server Set-Cookie headers so client clock skew does not shorten or extend lifetimes.
+// capped at 400 days per RFC 6265bis Section 5.5 and stored only as an absolute expires_utc.
+// Emitting a relative Max-Age= for positive expirations (to avoid clock skew) requires
+// format_with_now; format and flush_deltas have no now_us and serialize positive values as Expires=.
 //
 // RFC 6265 Section 5.2.2: The Max-Age Attribute - If delta-seconds is <= 0,
 // let expiry-time be the earliest representable date and time.
@@ -427,10 +428,13 @@ const wing_cookie_internal::COOKIE_DELTA_ORIGINAL: u8 = 0;
 const wing_cookie_internal::COOKIE_DELTA_ADDED: u8 = 1;
 const wing_cookie_internal::COOKIE_DELTA_REMOVED: u8 = 2;
 
-// ServerCookieDeltaJar tracks cookies for a single HTTP server request-response cycle.
+// ServerCookieDeltaJar tracks per-cookie states for a single HTTP server request-response cycle.
 // Seed it with cookies from the incoming Cookie header via add_original, mutate with add/remove,
-// then call flush_deltas to emit Set-Cookie headers only for net changes (and Max-Age=0 deletions
-// for cookies the client originally sent).
+// then call flush_deltas to emit Set-Cookie headers for entries marked ADDED or REMOVED.
+//
+// It tracks state flags rather than diffing values: calling add on an unchanged original cookie
+// marks it ADDED (and emits Set-Cookie), and calling remove after add drops the entry without
+// keeping a REMOVED tombstone (so flush_deltas emits no Max-Age=0 deletion for that cookie).
 //
 // For a browser/client-side store with PSL rules, SameSite filtering, and GC, use
 // CanonicalCookieJar (engine.goose) instead.

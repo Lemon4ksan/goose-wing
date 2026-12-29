@@ -35,7 +35,7 @@ helpers.
 | `SameSiteContextType` | Relationship between the page and the request/response | Describes the request context, not the cookie attribute (`CrossSite`, `SameSiteLaxMethodUnsafe`, `SameSiteLax`, `SameSiteStrict`) |
 | `Priority` | Non-standard Chromium eviction tier | Only affects GC order above 180 domain / 3300 global cookies; ignored on the wire order |
 | `SourceScheme` | Scheme that originally set the cookie | Separate from `Secure`; prevents `http://` from overwriting an `https://` cookie |
-| `DeleteCause` | Removal or rejection reason | `cookie/parser.goose` currently emits only `CONTROL_CHAR` and `UNKNOWN` (including on success); check the returned `bool` |
+| `DeleteCause` | Removal or rejection reason | `cookie/parser.goose` now emits only `CONTROL_CHAR` and `UNKNOWN` (including on success); check the returned `bool` |
 | `PslRuleType` | Mozilla PSL rule kind | `Exception` (`!www.ck`) overrides `Wildcard` (`*.ck`) and `Normal` (`co.uk`) |
 | `PslSection` | Mozilla PSL authority | `Icann` (`.com`, `.co.uk`) vs `Private` (`github.io`); both block `Domain=` supercookies |
 | `StoreOpType` | Queued DB write-back op | `Delete` cancels a queued `InsertOrUpdate` for the same key |
@@ -46,7 +46,7 @@ helpers.
 | Task | Use | Instead of |
 | :--- | :--- | :--- |
 | Client cookie jar (PSL, SameSite, GC, CHIPS) | `CanonicalCookieJar` | `ServerCookieDeltaJar` (single HTTP exchange only) |
-| Server response emitting only changed `Set-Cookie` headers | `ServerCookieDeltaJar` + `flush_deltas` | `CanonicalCookieJar` |
+| Server response emitting `ADDED`/`REMOVED` `Set-Cookie` headers | `ServerCookieDeltaJar` + `flush_deltas` (tracks state flags, not value diffs; `add` then `remove` drops the entry without a `Max-Age=0` header) | `CanonicalCookieJar` |
 | Parse client `Set-Cookie:` response header | `parse_canonical_set_cookie` (or `_into` to reuse a struct) | `parse_server_cookie_header` |
 | Read one cookie from server `Cookie:` request header | `find_cookie_value` (zero-alloc) | `parse_server_cookie_header` |
 | Scan all cookies from server `Cookie:` request header | `next_span` (zero-alloc) or `parse_server_cookie_header` (`CanonicalCookie`) | `parse_canonical_set_cookie` |
@@ -57,9 +57,9 @@ helpers.
 | Serialize `Set-Cookie` with `Max-Age=` | `format_with_now` | `format` (emits `Expires=` only for persistent cookies) |
 | Check public suffix or `eTLD+1` without custom rules | `is_public_suffix_domain` / `extract_etld_plus_one(host, out)` | `PslDatabase` overloads |
 | Check `is_public_suffix` excluding unknown TLD fallback | `is_known_public_suffix(db, domain)` | `is_public_suffix(db, domain)` |
-| Reject untrusted public-suffix `cookie_domain` on match | `domain_match(db, host, cookie_domain)` | `domain_match(host, cookie_domain)` |
+| Reject untrusted public-suffix `cookie_domain` on match | `domain_match(db, host, cookie_domain)` with `db = new_psl_database()` or `use_dafsa = true` | `domain_match(host, cookie_domain)` (or default `PslDatabase { .. }` with custom rules) |
 | Check cookie sendability vs setability | `is_sendable_for_samesite` (requests) / `can_set_for_context` (responses) | Mixing the two |
-| Lossless persistence across restarts | `export_json` / `import_json` or `WriteBackBatcher` (SQLite v24) | `export_netscape` (drops `SameSite`, `Priority`, `SourceScheme`, CHIPS) |
+| Attribute-preserving persistence across restarts | `export_json` / `import_json` (revalidates on import; replaces `creation_utc == 0` with `now_us`) or `WriteBackBatcher` (SQLite v24; `InsertOrUpdate`+`Delete` cancels without a DB `DELETE`) | `export_netscape` (drops `SameSite`, `Priority`, `SourceScheme`, CHIPS) |
 
 ## Public API
 

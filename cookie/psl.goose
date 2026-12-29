@@ -64,8 +64,10 @@ struct PslRule {
     section:   PslSection  = PslSection.Icann,
 }
 
-// PslDatabase combines the compiled PSL DAFSA (use_dafsa = true, provided by url::dafsa_find_public_suffix)
-// with optional custom PslRule overrides added via add_rule or update_with_list.
+// PslDatabase combines the compiled PSL DAFSA (provided by url::dafsa_find_public_suffix) with
+// optional custom PslRule overrides added via add_rule or update_with_list.
+// Default-constructed PslDatabase { .. } sets use_dafsa = false, so once any custom rule is added
+// lookups skip the compiled PSL. Use new_psl_database() or set use_dafsa = true to keep both.
 // For standard lookups without custom rules, prefer the database-free overloads
 // (extract_etld_plus_one(host, out) and is_public_suffix_domain).
 struct PslDatabase {
@@ -386,8 +388,10 @@ fn wing_cookie_internal::psl_find_registrable_domain(clean_host: const u8[:], su
 }
 
 // Extracts eTLD+1 (registrable domain) using db (compiled DAFSA plus custom rules).
-// Writes the result into out, or clears out if host is invalid or a bare public suffix.
-// IP literals pass through unchanged. Use the 2-argument overload when you have no custom rules.
+// Writes the result into out, or clears out if host is invalid or matches an explicit public suffix
+// rule (unlisted single-label hosts such as "localhost" are written to out).
+// Normalized IP literals pass through (for example, "[::1]" becomes "::1").
+// Use the 2-argument overload when you have no custom rules.
 //
 // Example:
 //   host = "sub.example.co.uk"

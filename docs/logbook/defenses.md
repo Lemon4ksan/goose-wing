@@ -540,13 +540,13 @@ manually.
 
 ## cookie-fqdn-dot
 
-- [cookie/canonical.goose:274](../../cookie/canonical.goose#L274) (`matches_domain`):
+- [cookie/canonical.goose:275](../../cookie/canonical.goose#L275) (`matches_domain`):
   Does not fold trailing-dot FQDNs in host-only matching to prevent cross-origin
   leakage (RFC 6055).
 
 ## cookie-import-psl-ctl
 
-- [cookie/store.goose:457](../../cookie/store.goose#L457) (`import_netscape`):
+- [cookie/store.goose:459](../../cookie/store.goose#L459) (`import_netscape`):
   Rejects public-suffix supercookies and CTL bytes during Netscape jar import.
 
 ## cookie-jar-disabled

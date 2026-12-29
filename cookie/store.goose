@@ -378,8 +378,10 @@ fn wing_cookie_internal::try_append_netscape_cookie_line<B>(c: const cookie::Can
 }
 
 // Exports cookies as Netscape cookies.txt (curl/wget compatible).
-// Netscape format cannot represent SameSite, Priority, SourceScheme, or CHIPS partition keys;
-// use export_json (or WriteBackBatcher SQLite v24) when you need lossless persistence.
+// Netscape format cannot represent SameSite, Priority, SourceScheme, or CHIPS partition keys.
+// export_json keeps those attributes, though import_json revalidates entries and replaces
+// creation_utc == 0 with now_us. WriteBackBatcher drops a queued InsertOrUpdate+Delete pair without
+// emitting a DELETE for rows already stored in SQLite.
 // Rolls back out and returns false if buffer capacity is exceeded.
 fn export_netscape<B>(jar: const CanonicalCookieJar&, out: B&) -> bool {
     let saved_len = out.len;
@@ -609,9 +611,12 @@ fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::
     return true;
 }
 
-// Exports CanonicalCookieJar as structured Chromium V24 JSON, preserving SameSite, Priority,
+// Exports CanonicalCookieJar as structured Chromium V24 JSON, including SameSite, Priority,
 // SourceScheme, source_port, partition_key, and encrypted_value_b64.
-// Prefer this over export_netscape when modern security attributes must survive round-tripping.
+// Prefer this over export_netscape when modern security attributes matter. Note that round-trips
+// are not strictly lossless: import_json revalidates via set_canonical_cookie (so cookies added
+// via jar.add may be rejected) and replaces creation_utc == 0 with now_us, which can alter
+// SameSite Default 2-minute window sendability.
 // Rolls back out and returns false if buffer capacity is exceeded.
 fn export_json<B>(jar: const CanonicalCookieJar&, out: B&) -> bool {
     let saved_len = out.len;

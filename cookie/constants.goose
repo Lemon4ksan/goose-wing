@@ -39,8 +39,8 @@ enum SameSite {
     // the primary landing-page session unless you expect a re-login flow.
     Strict,
     // Explicit SameSite=None. Sent on cross-site requests including third-party iframes, fetch,
-    // and OAuth POST callbacks. Browsers reject SameSite=None without Secure (validate_security and
-    // can_set_for_context both enforce this).
+    // and OAuth POST callbacks. validate_security rejects SameSite=None without cookie_val.secure;
+    // can_set_for_context separately checks opts.is_secure_channel (not cookie_val.secure).
     None,
     // Server sent an unrecognized SameSite value (for example, "SameSite=Foo"). parse_same_site
     // returns Unknown instead of guessing; is_sendable_for_samesite treats it like Default.
@@ -117,17 +117,21 @@ fn parse_priority(raw_val: const u8[:]) -> Priority {
 
 // SourceScheme records which URL scheme originally created the cookie (Chromium Origin-Bound
 // Cookies). It is separate from the Secure attribute: a cookie set over https:// without the Secure
-// flag still gets SourceScheme.Secure so an http:// response on the same host cannot silently
-// overwrite or shadow it.
+// flag still gets SourceScheme.Secure so an http:// response on the same host cannot replace that
+// slot in place. This does not stop shadowing: for domain-scoped cookies where the HTTPS cookie
+// lacks Secure, a plain http:// Set-Cookie creates a separate entry that can coexist and match
+// HTTPS requests.
 //
 // CanonicalCookieJar allows Secure to upgrade NonSecure, but blocks NonSecure from overwriting
 // Secure.
 enum SourceScheme {
     // Origin scheme was not recorded (typical for newly constructed structs or legacy imports).
     Unset,
-    // Cookie was created over plain http:// (non-trustworthy origin).
+    // Cookie was created over plain http:// (including HTTP loopback cookies without Secure or on
+    // non-80 ports such as 8080, so NonSecure does not always mean a non-trustworthy origin).
     NonSecure,
-    // Cookie was created over https:// or a trustworthy loopback origin (localhost, 127.0.0.1, ::1).
+    // Cookie was created over https://, or over HTTP loopback (localhost, 127.0.0.1, ::1) when
+    // the cookie has Secure and uses port 80 or an unspecified port (rewritten to port 443).
     Secure,
     // Serialized storage held a scheme code this version does not recognize.
     Unknown,
