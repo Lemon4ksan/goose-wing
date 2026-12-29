@@ -36,19 +36,40 @@ inline fn ct_select_u8(bit: u8, if_true: u8, if_false: u8) -> u8 {
     return (if_false & (~mask)) | (if_true & mask);
 }
 
+// Branchless 32-byte SIMD XOR-OR difference accumulator for constant-time slice comparison.
+checkfree simd fn ct_eq_diff_simd(bytes_a: const u8[:], bytes_b: const u8[:]) -> i64, u8 {
+    let n = bytes_a.len;
+    guard n == bytes_b.len && n >= 64 else { return 0, 0; }
+    var diff: u8  = 0;
+    var i:    i64 = 0;
+    while i >= 0 && i <= n - 32 {
+        let a_blk = bytes_a[i..i + 32];
+        let b_blk = bytes_b[i..i + 32];
+        for j in 32 {
+            diff |= a_blk[j] ^ b_blk[j];
+        }
+        i += 32;
+    }
+    return i, diff;
+}
+
 // Constant-time slice equality check returning 1 if equal, 0 otherwise without branching on bytes.
 fn ct_eq_bytes_bit(bytes_a: const u8[:], bytes_b: const u8[:]) -> u8 {
     guard bytes_a.len == bytes_b.len else { return 0; }
-    let words = bytes_a.len / 4;
-    var diff_accum: u32 = 0;
-    for w in words {
-        let off = w * 4;
-        diff_accum |= goose_core::read_le_u32(bytes_a, off) ^ goose_core::read_le_u32(bytes_b, off);
+    var off:        i64 = 0;
+    var tail_accum: u8  = 0;
+    if bytes_a.len >= 64 {
+        let next_off, diff_simd = ct_eq_diff_simd(bytes_a, bytes_b);
+        off = next_off;
+        tail_accum = diff_simd;
     }
-    let tail_off = words * 4;
-    guard tail_off >= 0 && bytes_a.len == bytes_b.len else { return 0; }
-    var tail_accum: u8 = 0;
-    for i in tail_off..bytes_a.len {
+    var diff_accum: u32 = 0;
+    while off >= 0 && off <= bytes_a.len - 4 && bytes_a.len == bytes_b.len {
+        diff_accum |= goose_core::read_le_u32(bytes_a, off) ^ goose_core::read_le_u32(bytes_b, off);
+        off += 4;
+    }
+    guard off >= 0 && bytes_a.len == bytes_b.len else { return 0; }
+    for i in off..bytes_a.len {
         tail_accum |= bytes_a[i] ^ bytes_b[i];
     }
     let total_diff = diff_accum | tail_accum;

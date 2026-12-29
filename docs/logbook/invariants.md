@@ -109,6 +109,12 @@ manually.
   setting `in_use = false`, keeping `release_rsa_key_slot_locked`
   (`nest_arena_trim`) out of `tls_unseal_records_direct`.
 
+## blake3-8chunk-root
+
+- [core/crypto/blake3.goose:548](../../core/crypto/blake3.goose#L548):
+  Strictly `>` 8192 so chunk `base_ctr + 7` is never the final root chunk (a
+  final chunk must defer `BLAKE3_ROOT` until `blake3_finalize_xof`).
+
 ## blake3-cv-stack
 
 - [core/crypto/blake3.goose:59](../../core/crypto/blake3.goose#L59) (`Blake3Hasher`):

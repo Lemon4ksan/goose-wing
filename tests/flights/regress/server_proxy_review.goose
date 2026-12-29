@@ -1470,6 +1470,58 @@ struct TinyMethodReq {
     is_http10: bool     = false,
 }
 
+fn test_simd_ws_and_hdr_val(t: lit::T&) {
+    let lens: i64[21] = [
+        0, 1, 3, 4, 7, 8, 15, 31, 32, 63, 64, 65, 127, 128, 129, 255, 256, 511, 512, 513, 4096,
+    ];
+    let hdr_lens: i64[5] = [2, 6, 8, 10, 14];
+    let mask:     u8[4]  = [0x37, 0xFA, 0x21, 0x3D];
+    var work:    u8[>..] = [];
+    var ref_buf: u8[>..] = [];
+    for sz in lens {
+        work.resize(sz, 0);
+        ref_buf.resize(sz, 0);
+        for i in sz {
+            let v = ((i * 73 + 41) & 0xFF) as u8;
+            work[i] = v;
+            ref_buf[i] = v ^ mask[i & 3];
+        }
+        realtime::apply_mask_in_place(work[..], mask);
+        t.assert_true(work[..] == ref_buf[..], "apply_mask_in_place matches scalar ref");
+        for hl in hdr_lens {
+            work.resize(hl + sz, 0);
+            for i in hl { work[i] = (0xA0 + i) as u8; }
+            for i in sz { work[hl + i] = ((i * 29 + 17) & 0xFF) as u8; }
+            ref_buf.resize(sz, 0);
+            for i in sz { ref_buf[i] = work[hl + i] ^ mask[i & 3]; }
+            let out = realtime::unmask_websocket_shifted(work[..], hl, sz, mask);
+            t.assert_true(out == ref_buf[..], "unmask_websocket_shifted matches scalar ref");
+        }
+    }
+
+    let valid_lens: i64[7] = [0, 1, 127, 128, 129, 160, 512];
+    var hbuf: u8[>..] = [];
+    for sz in valid_lens {
+        hbuf.resize(sz, 'a');
+        t.assert_true(http::is_valid_header_value(hbuf[..]), "valid header value passes SIMD/SWAR");
+    }
+    let test_pos: i64[7] = [0, 31, 32, 127, 128, 159, 160];
+    hbuf.resize(192, 'a');
+    for pos in test_pos {
+        for b_i in 256 {
+            let b = b_i as u8;
+            hbuf[pos] = b;
+            let expected = b == 0x09 || (b >= 0x20 && b != 0x7F);
+            t.assert_eq(
+                http::is_valid_header_value(hbuf[..]),
+                expected,
+                "is_valid_header_value matches RFC 9110 for all 256 bytes",
+            );
+        }
+        hbuf[pos] = 'a';
+    }
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
@@ -1478,6 +1530,7 @@ fn run() -> i32 {
     lit::run_case(runner, "4. Code-scan residual fixes (#800, #775, #824)", test_code_scan_residuals);
     lit::run_case(runner, "5. Proxy edge opt, UpstreamPool & H3 WT rollback", test_proxy_edge_opt_and_h3_rollback);
     lit::run_case(runner, "6. v0.8 Proto/Proxy Regressions (Items 3, 4, 15, 17, 22)", test_v08_proto_proxy_regressions);
+    lit::run_case(runner, "7. SIMD WebSocket Mask & Header Value Validation", test_simd_ws_and_hdr_val);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

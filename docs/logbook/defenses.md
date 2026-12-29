@@ -281,18 +281,18 @@ manually.
 
 ## b64-canonical
 
-- [core/crypto/base64.goose:235](../../core/crypto/base64.goose#L235) (`base64url_decode`):
+- [core/crypto/base64.goose:444](../../core/crypto/base64.goose#L444) (`base64url_decode`):
   Rejects non-zero padding bits, len%4==1, malformed padding, and trailing bytes
   to prevent malleable encodings (RFC 4648 Section 3.5).
 
 ## b64-decode-zeroize
 
-- [core/crypto/base64.goose:175](../../core/crypto/base64.goose#L175):
-  Wipe hoisted 3-byte decode scratch on every exit path.
+- [core/crypto/base64.goose:305](../../core/crypto/base64.goose#L305):
+  Wipe SIMD decode scratch on every exit path.
 
 ## b64-rollback-zeroize
 
-- [core/crypto/base64.goose:87](../../core/crypto/base64.goose#L87):
+- [core/crypto/base64.goose:176](../../core/crypto/base64.goose#L176):
   Clear partial encoded bytes in slack capacity on overflow.
 
 ## basic-auth-bounds-reset
@@ -1210,7 +1210,7 @@ manually.
 
 ## h1-swar-tchar
 
-- [http/headers/lexical.goose:538](../../http/headers/lexical.goose#L538) (`scan_header_field_name_swar`):
+- [http/headers/lexical.goose:566](../../http/headers/lexical.goose#L566) (`scan_header_field_name_swar`):
   Validates every header-name byte against RFC 9110 Section 5.6.2 tchar classes
   so non-tchar delimiters cannot bypass header parsing.
 
@@ -2828,7 +2828,7 @@ manually.
 
 ## stack-scrub
 
-- [core/crypto/blake3.goose:399](../../core/crypto/blake3.goose#L399):
+- [core/crypto/blake3.goose:527](../../core/crypto/blake3.goose#L527):
   Scrub caller stack frames only in keyed/KDF modes so secret chaining words do
   not linger after returning without penalizing unkeyed hashing throughput.
 
@@ -2904,7 +2904,7 @@ manually.
 
 ## te-chunked-final
 
-- [http/headers/lexical.goose:442](../../http/headers/lexical.goose#L442) (`validate_transfer_encoding_value`):
+- [http/headers/lexical.goose:470](../../http/headers/lexical.goose#L470) (`validate_transfer_encoding_value`):
   Requires chunked to appear exactly once and last in Transfer-Encoding to
   prevent desync (RFC 9112 Section 6.1).
 
@@ -3174,7 +3174,7 @@ manually.
 
 ## ws-ctrl-priority
 
-- [realtime/websocket.goose:528](../../realtime/websocket.goose#L528) (`set_max_backpressure`):
+- [realtime/websocket.goose:571](../../realtime/websocket.goose#L571) (`set_max_backpressure`):
   Exempts Ping and Close frames from data backpressure drops so peers retain
   liveness and clean teardown (RFC 6455 Section 5.5).
 
@@ -3202,7 +3202,7 @@ manually.
 
 ## ws-heartbeat-clamp
 
-- [realtime/websocket.goose:385](../../realtime/websocket.goose#L385) (`arm_heartbeat`):
+- [realtime/websocket.goose:428](../../realtime/websocket.goose#L428) (`arm_heartbeat`):
   Clamps idle_timeout_s to 239 before halving for the modular 240-slot tick
   wheel so multiples of 240 s cannot wrap ping_delay to 0.
 
@@ -3252,13 +3252,13 @@ manually.
 
 ## ws-rx-buf-cap
 
-- [realtime/websocket.goose:1002](../../realtime/websocket.goose#L1002) (`append_ws_session_rx_chunk`):
+- [realtime/websocket.goose:1045](../../realtime/websocket.goose#L1045) (`append_ws_session_rx_chunk`):
   Caps max_wire_cap to ws_buf_cap(in_buf) before append so ws.max_payload_length
   > in_buf.cap cannot trigger a capacity abort.
 
 ## ws-single-close
 
-- [realtime/websocket.goose:1039](../../realtime/websocket.goose#L1039) (`serve_ws_session_buf`):
+- [realtime/websocket.goose:1082](../../realtime/websocket.goose#L1082) (`serve_ws_session_buf`):
   close_on_exit = false lets callers holding defer tcp_close avoid double-close.
 - [realtime/ws_pmd_internal.goose:302](../../realtime/ws_pmd_internal.goose#L302):
   Drain unread bytes and half-close, skipping tr.close() when caller owns fd.

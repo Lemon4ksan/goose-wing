@@ -843,6 +843,85 @@ fn test_jwks_cors_dns_hygiene(t: lit::T&) {
     };
 }
 
+fn test_simd_base64_and_rollback(t: lit::T&) {
+    var src:        u8[>..] = [];
+    var enc:        u8[>..] = [];
+    var dec:        u8[>..] = [];
+    var extra_lens: i64[6]  = [191, 192, 193, 256, 512, 4096];
+    for sz in 101 {
+        src.resize(sz, 0);
+        for i in sz { src[i] = ((i * 53 + 19) & 0xFF) as u8; }
+        enc.clear();
+        dec.clear();
+        t.assert_true(core::try_base64_encode(src[..], enc), "b64 enc small");
+        t.assert_true(core::base64_decode(enc[..], dec) && dec[..] == src[..], "b64 rt small");
+        enc.clear();
+        dec.clear();
+        t.assert_true(core::try_base64url_encode(src[..], enc), "b64url enc small");
+        t.assert_true(core::base64url_decode(enc[..], dec) && dec[..] == src[..], "b64url rt small");
+    }
+    for sz in extra_lens {
+        src.resize(sz, 0);
+        for i in sz { src[i] = ((i * 97 + 11) & 0xFF) as u8; }
+        enc.clear();
+        dec.clear();
+        t.assert_true(core::try_base64_encode(src[..], enc), "b64 enc large");
+        t.assert_true(core::base64_decode(enc[..], dec) && dec[..] == src[..], "b64 rt large");
+        enc.clear();
+        dec.clear();
+        t.assert_true(core::try_base64url_encode(src[..], enc), "b64url enc large");
+        t.assert_true(core::base64url_decode(enc[..], dec) && dec[..] == src[..], "b64url rt large");
+    }
+
+    // RFC 4648 Section 10 test vectors.
+    let rfc_in:  const u8[:][7] = ["", "f", "fo", "foo", "foob", "fooba", "foobar"];
+    let rfc_out: const u8[:][7] = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"];
+    for i in 7 {
+        enc.clear();
+        t.assert_true(core::try_base64_encode(rfc_in[i], enc) && enc[..] == rfc_out[i], "rfc4648 enc");
+        dec.clear();
+        t.assert_true(core::base64_decode(rfc_out[i], dec) && dec[..] == rfc_in[i], "rfc4648 dec");
+    }
+
+    // Invalid byte injection inside and outside 128-byte SIMD blocks rolls back destination.
+    src.resize(192, 0x5A);
+    enc.clear();
+    t.assert_true(core::try_base64_encode(src[..], enc) && enc.len == 256, "enc 192->256");
+    let bad_offs:  i64[7] = [0, 31, 63, 95, 127, 128, 160];
+    let bad_chars: u8[5]  = ['@', '!', '=', '\n', 0x80];
+    var out_b: u8[..512] = [];
+    for off in bad_offs {
+        let orig = enc[off];
+        for bc in bad_chars {
+            enc[off] = bc;
+            out_b.clear();
+            out_b.append("PRE:");
+            t.assert_false(core::base64_decode(enc[..], out_b), "bad b64 rejected");
+            t.assert_true(out_b.len == 4 && out_b[..] == "PRE:", "bad b64 rolled back");
+        }
+        enc[off] = orig;
+    }
+
+    enc.clear();
+    t.assert_true(core::try_base64url_encode(src[..], enc) && enc.len == 256, "enc url 192->256");
+    for off in bad_offs {
+        let orig = enc[off];
+        enc[off] = '+';
+        out_b.clear();
+        out_b.append("URL:");
+        t.assert_false(core::base64url_decode(enc[..], out_b), "bad b64url rejected");
+        t.assert_true(out_b.len == 4 && out_b[..] == "URL:", "bad b64url rolled back");
+        enc[off] = orig;
+    }
+
+    // Bounded-buffer encode overflow rollback.
+    var cap130: u8[..130] = [];
+    cap130.append("KEEP");
+    src.resize(256, 0x33);
+    t.assert_false(core::try_base64_encode(src[..], cap130), "encode overflow returns false");
+    t.assert_true(cap130.len == 4 && cap130[..] == "KEEP", "encode overflow rolled back");
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("regress_core_auth_sec_uncut_test", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. PSL Full Coverage & Unification", test_psl_full_coverage_and_unification);
@@ -853,6 +932,7 @@ fn run() -> i32 {
     lit::run_case(runner, "6. Security Uncut Fixes", test_security_uncut_fixes);
     lit::run_case(runner, "7. Auth Uncut Fixes", test_auth_uncut_fixes);
     lit::run_case(runner, "8. JWKS/CORS/DNS Hygiene Regressions", test_jwks_cors_dns_hygiene);
+    lit::run_case(runner, "9. SIMD Base64/Base64URL & Rollback", test_simd_base64_and_rollback);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }
