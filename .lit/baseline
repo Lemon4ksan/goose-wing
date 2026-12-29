@@ -7848,7 +7848,7 @@ server/reactor_accel_internal.goose 1293 tlswing_tls::h3_drain_one_qpack_stream 
 server/reactor_accel_internal.goose 1332 tlswing_tls::h3_drain_qpack_streams 1.00 0 0.00
 server/reactor_accel_internal.goose 1345 tlswing_tls::h3_encode_and_send_edge_response 64.00 0 0.00
 server/reactor_accel_internal.goose 1386 tlswing_tls::h3_copy_edge_non_pseudo_headers 169.00 0 0.00
-server/reactor_accel_internal.goose 1428 tlswing_tls::h3_dispatch_edge_pipeline 225.00 0 0.00
+server/reactor_accel_internal.goose 1428 tlswing_tls::h3_dispatch_edge_pipeline 484.00 0 0.00
 server/reactor_accel_internal.goose 1483 tlswing_tls::h3_copy_edge_request_headers 16.00 0 0.00
 server/reactor_accel_internal.goose 1499 tlswing_tls::h3_find_active_stream_slot 16.00 0 0.00
 server/reactor_accel_internal.goose 1509 tlswing_tls::h3_dispatch_completed_edge_stream 9.00 0 0.00
@@ -8048,7 +8048,7 @@ server/reactor_io_internal.goose 1198 tlswing_tls::reactor_try_prebody_100_conti
 server/reactor_io_internal.goose 1237 tlswing_tls::reactor_promote_ws_slot 100.00 0 0.00
 server/reactor_io_internal.goose 1275 tlswing_tls::reactor_try_upgrade_h2c_slot 121.00 0 0.00
 server/reactor_io_internal.goose 1324 tlswing_tls::reactor_try_upgrade_h1_slot 484.00 0 0.00
-server/reactor_io_internal.goose 1401 tlswing_tls::reactor_finish_h1_dispatch 226.00 0 0.00
+server/reactor_io_internal.goose 1401 tlswing_tls::reactor_finish_h1_dispatch 430.00 0 0.00
 server/reactor_io_internal.goose 1455 tlswing_tls::reactor_dispatch_plaintext_h1 169.00 0 0.00
 server/reactor_io_internal.goose 1521 tlswing_tls::reactor_handle_probe_prebody_expect 64.00 0 0.00
 server/reactor_io_internal.goose 1554 tlswing_tls::reactor_process_slot_plaintext 5101.00 0 0.00
@@ -11095,8 +11095,8 @@ core/compress/deflate.goose 3093 wing_core::prepare_dist_tree_counts 109.00 0 0.
 core/compress/deflate.goose 3115 wing_core::emit_dynamic_deflate_block 25.00 0 0.00
 core/compress/deflate.goose 3177 wing_core::finalize_deflate_block 4.00 0 0.00
 core/compress/deflate.goose 3197 wing_core::finish_deflate_chunk_tokens 261.00 0 0.00
-core/compress/deflate.goose 3240 wing_core::deflate_block_chunk 94.00 0 0.00
-core/compress/deflate.goose 3284 wing_core::deflate_block 259.00 0 0.00
+core/compress/deflate.goose 3240 wing_core::deflate_block_chunk 166.00 0 0.00
+core/compress/deflate.goose 3284 wing_core::deflate_block 331.00 0 0.00
 core/compress/deflate.goose 3340 wing_core::deflate 1.00 0 0.00
 core/compress/deflate.goose 3346 wing_core::deflate_with_dict 1.00 0 0.00
 core/compress/deflate.goose 3353 wing_core::deflate_sync_flush_with_dict 9.00 0 0.00
@@ -11130,14 +11130,14 @@ core/compress/stream.goose 375 wing_core::new_zstream_decompressor 1.00 0 0.00
 core/compress/stream.goose 383 wing_core::drain_in_buf 85.00 0 0.00
 core/compress/stream.goose 407 wing_core::try_resolve_auto_stream_format 64.00 0 0.00
 core/compress/stream.goose 435 wing_core::parse_zlib_stream_header 94.00 0 0.00
-core/compress/stream.goose 469 wing_core::parse_stream_header 81.00 0 0.00
+core/compress/stream.goose 469 wing_core::parse_stream_header 100.00 0 0.00
 core/compress/stream.goose 498 wing_core::calc_stream_step_limit 81.00 0 0.00
 core/compress/stream.goose 512 wing_core::zstream_decompress_zstd_step 25.00 0 0.00
 core/compress/stream.goose 537 wing_core::zstream_decompress_brotli_step 9.00 0 0.00
 core/compress/stream.goose 563 wing_core::validate_zstream_trailer 144.00 0 0.00
-core/compress/stream.goose 610 wing_core::zstream_decompress_deflate_step 169.00 0 0.00
+core/compress/stream.goose 610 wing_core::zstream_decompress_deflate_step 256.00 0 0.00
 core/compress/stream.goose 653 wing_core::zstream_resume_finished 9.00 0 0.00
-core/compress/stream.goose 668 wing_core::zstream_step_single_member 100.00 0 0.00
+core/compress/stream.goose 668 wing_core::zstream_step_single_member 169.00 0 0.00
 core/compress/stream.goose 698 wing_core::zstream_step_decompress_loop 94.00 0 0.00
 core/compress/stream.goose 721 wing_core::zstream_decompress_write_limit 94.00 0 0.00
 core/compress/stream.goose 741 wing_core::zstream_decompress_write 1.00 0 0.00

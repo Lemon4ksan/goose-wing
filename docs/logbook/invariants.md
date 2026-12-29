@@ -262,7 +262,7 @@ manually.
 
 ## gzip-trailer
 
-- [core/compress/stream.goose:583](../../core/compress/stream.goose#L583):
+- [core/compress/stream.goose:584](../../core/compress/stream.goose#L584):
   Compares ISIZE against bytes emitted since `member_start_out` mod 2^32 so
   concatenated multi-member Gzip streams do not fail on prior member output.
 
@@ -713,7 +713,7 @@ manually.
 
 ## rfc-9000-stream-demux
 
-- [server/reactor_accel_internal.goose:1657](../../server/reactor_accel_internal.goose#L1657) (`h3_dispatch_quic_event`):
+- [server/reactor_accel_internal.goose:1661](../../server/reactor_accel_internal.goose#L1661) (`h3_dispatch_quic_event`):
   Demuxes StreamReadable events by stream ID low bits (& 0x03): 2 routes
   client-initiated unidirectional streams to h3_edge_feed_uni_stream, 0 routes
   client-initiated bidirectional streams to h3_edge_feed_bidi_stream (RFC 9000
@@ -725,7 +725,7 @@ manually.
   Peeks QPACK instructions via h3_peek_qpack_kind and consumes only bytes
   written to QUIC or queued into state.tx_streams, keeping strict in-order
   delivery on encoder/decoder unidirectional streams (RFC 9204).
-- [server/reactor_accel_internal.goose:1945](../../server/reactor_accel_internal.goose#L1945) (`h3_small_drain_one_qpack_stream`):
+- [server/reactor_accel_internal.goose:1949](../../server/reactor_accel_internal.goose#L1949) (`h3_small_drain_one_qpack_stream`):
   Mirrors peek-then-consume ordering on H3EdgeSmallState, draining queued QPACK
   bytes ahead of new direct writes.
 
