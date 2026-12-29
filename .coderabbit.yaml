@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  path_filters:
+    - "!CHANGELOG.md"
+    - "!version.txt"
+    - "!.release-please-manifest.json"
+    - "!release-please-config.json"
+    - "!docs/logbook/**"
+    - "!.lit/**"
+    - "!.github/assets/**"
+    - "!.github/dependabot.yml"
+    - "!.coderabbit.yaml"
+    - "!.goosemarklint"
+    - "!.litconfig"
+    - "!.editorconfig"
+    - "!.gitattributes"
+    - "!.gitignore"
+    - "!.dockerignore"
+    - "!.clangd"
+    - "!**/*.lock"
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    ignore_title_keywords:
+      - "chore(main): release"
+      - "chore(deps)"
+      - "chore(deps-dev)"
+      - "ci(deps)"
+      - "WIP"
+      - "[skip review]"
+    ignore_usernames:
+      - "github-actions[bot]"
+      - "dependabot[bot]"
+      - "renovate[bot]"
+    labels:
+      - "!autorelease: pending"
+      - "!autorelease: tagged"
+      - "!dependencies"
