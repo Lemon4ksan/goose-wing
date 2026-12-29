@@ -62,7 +62,7 @@ structure ChunkedStreamDecoder where
   chunk_bytes_remaining : UInt64 := 0
   crlf_step : Int32 := 0
   line_buf : Array UInt8 := (#[] : Array UInt8)
-  trailers : HeaderMap := ({ } : HeaderMap)
+  trailers : HeaderMap
   trailer_count : Int32 := 0
   total_trailer_bytes : Int64 := 0
   bytes_consumed_total : UInt64 := 0
