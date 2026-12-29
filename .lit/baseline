@@ -5267,7 +5267,7 @@ proxy/h2_upstream.goose 743 rfcwing_rfc::close_up_streams_above 81.00 0 0.00
 proxy/h2_upstream.goose 759 rfcwing_rfc::validate_up_request_target 64.00 0 0.00
 proxy/h2_upstream.goose 783 rfcwing_rfc::has_sensitive_in_map 16.00 0 0.00
 proxy/h2_upstream.goose 792 rfcwing_rfc::validate_incoming_req_headers 64.00 0 0.00
-proxy/h2_upstream.goose 817 rfcwing_rfc::should_skip_h2_req_header 121.00 0 0.00
+proxy/h2_upstream.goose 817 rfcwing_rfc::should_skip_h2_req_header 169.00 0 0.00
 proxy/h2_upstream.goose 846 rfcwing_rfc::calc_up_request_list_size 171.00 0 0.00
 proxy/h2_upstream.goose 879 rfcwing_rfc::validate_up_te_headers 16.00 0 0.00
 proxy/h2_upstream.goose 893 rfcwing_rfc::encode_up_request_entries 169.00 0 0.00
@@ -5351,7 +5351,7 @@ proxy/headers_internal.goose 597 wirewing_wire::link_out_header_entry 115.00 0 0
 proxy/headers_internal.goose 629 wirewing_wire::append_out_entry_fast 114.00 0 0.00
 proxy/headers_internal.goose 668 wirewing_wire::append_injected_header_fast 9.00 0 0.00
 proxy/headers_internal.goose 686 wirewing_wire::should_forward_wk_entry 100.00 0 0.00
-proxy/headers_internal.goose 707 wirewing_wire::should_forward_custom_entry 144.00 0 0.00
+proxy/headers_internal.goose 707 wirewing_wire::should_forward_custom_entry 196.00 0 0.00
 proxy/headers_internal.goose 741 wirewing_wire::format_chained_xff 16.00 0 0.00
 proxy/headers_internal.goose 751 wirewing_wire::append_chained_xff 1.00 0 0.00
 proxy/headers_internal.goose 762 wirewing_wire::append_forwarded_for 4.00 0 0.00

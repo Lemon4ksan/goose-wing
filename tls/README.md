@@ -295,6 +295,7 @@ fn format_ossl_groups_list(groups: const u16[:], out: u8[..128]&) -> bool
 fn tls_endpoint_is_established(ep: const TlsEndpoint&) -> bool
 fn tls_endpoint_pending_wire(ep: const TlsEndpoint&) -> i64
 fn tls_endpoint_shutdown(ep: TlsEndpoint&) -> TlsBackendStatus
+fn tls_endpoint_reject_sni(ep: TlsEndpoint&) -> TlsBackendStatus
 fn endpoint_client_handshake_fd(fd: i64, cfg: const TlsBackendConfig&, timeout_ms: u32 = 5000) -> i64, u8[..64], TlsBackendStatus
 fn endpoint_server_handshake_fd(fd: i64, cfg: const TlsBackendConfig&, timeout_ms: u32 = 5000) -> i64, u8[..64], TlsBackendStatus
 recursive fn endpoint_transport_send(fd: i64, slot_id: i64, data: const u8[:]) -> i32
@@ -514,6 +515,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `pure_endpoint_read_app` | `tls/backend_pure_internal.goose` | Decrypts pending TLS 1.3 application data into `dst` |
 | `pure_endpoint_read_early_data` | `tls/backend_pure_internal.goose` | Decrypts buffered 0-RTT early data on a server endpoint |
 | `pure_endpoint_session_reused` | `tls/backend_pure_internal.goose` | Reports whether PSK session resumption occurred on `ep` |
+| `pure_endpoint_reject_sni` | `tls/backend_pure_internal.goose` | Rejects a deferred-SNI PureGoose endpoint with fatal `unrecognized_name` |
 | `pure_endpoint_set_server_credentials_pem` | `tls/backend_pure_internal.goose` | Loads PEM server cert and key onto a PureGoose endpoint |
 | `pure_endpoint_set_stapled_ocsp` | `tls/backend_pure_internal.goose` | Attaches a pooled OCSP staple handle to a PureGoose endpoint |
 | `pure_endpoint_shutdown` | `tls/backend_pure_internal.goose` | Queues a `close_notify` alert on a PureGoose endpoint |

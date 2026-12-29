@@ -1522,6 +1522,70 @@ fn test_simd_ws_and_hdr_val(t: lit::T&) {
     }
 }
 
+fn test_underscore_request_headers_policy(t: lit::T&) {
+    var in_hdrs = http::HeaderMap { .. };
+    var in_arena = http::OverflowArena { .. };
+    t.assert_true(http::append_header(in_hdrs, "Host", "example.com"), "Host");
+    t.assert_true(http::append_header(in_hdrs, "Transfer_Encoding", "chunked"), "Transfer_Encoding");
+    t.assert_true(http::append_header(in_hdrs, "Content_Length", "5"), "Content_Length");
+    t.assert_true(http::append_header(in_hdrs, "X_Custom_Bad", "1"), "X_Custom_Bad");
+    t.assert_true(http::append_header(in_hdrs, "X-Good", "ok"), "X-Good");
+
+    let cfg_default = proxy::Config { .. };
+    let cfg_allow = proxy::Config { underscores_in_headers: true, .. };
+
+    var out_fast = http::HeaderMap { .. };
+    t.assert_true(
+        proxy::filter_and_forward_headers(in_hdrs, out_fast, "198.51.100.1", "https", "up.local", cfg_default),
+        "fast filter default",
+    );
+    t.assert_true(!http::has_header(out_fast, "Transfer_Encoding"), "fast drops Transfer_Encoding");
+    t.assert_true(!http::has_header(out_fast, "Content_Length"), "fast drops Content_Length");
+    t.assert_true(!http::has_header(out_fast, "X_Custom_Bad"), "fast drops X_Custom_Bad");
+    t.assert_true(http::get_header(out_fast, "X-Good") == "ok", "fast keeps X-Good");
+
+    var out_fast_allow = http::HeaderMap { .. };
+    t.assert_true(
+        proxy::filter_and_forward_headers(in_hdrs, out_fast_allow, "198.51.100.1", "https", "up.local", cfg_allow),
+        "fast filter allow",
+    );
+    t.assert_true(http::has_header(out_fast_allow, "Transfer_Encoding"), "fast allow keeps Transfer_Encoding");
+    t.assert_true(http::has_header(out_fast_allow, "Content_Length"), "fast allow keeps Content_Length");
+    t.assert_true(http::has_header(out_fast_allow, "X_Custom_Bad"), "fast allow keeps X_Custom_Bad");
+
+    var out_spill = http::HeaderMap { .. };
+    var out_arena = http::OverflowArena { .. };
+    t.assert_true(
+        proxy::filter_and_forward_headers_spill(
+            in_hdrs, in_arena, out_spill, out_arena, "198.51.100.1", "https", "up.local", cfg_default,
+        ),
+        "spill filter default",
+    );
+    t.assert_true(!http::has_header_spill(out_spill, out_arena, "Transfer_Encoding"), "spill drops Transfer_Encoding");
+    t.assert_true(!http::has_header_spill(out_spill, out_arena, "Content_Length"), "spill drops Content_Length");
+    t.assert_true(!http::has_header_spill(out_spill, out_arena, "X_Custom_Bad"), "spill drops X_Custom_Bad");
+    t.assert_true(http::get_header_spill(out_spill, out_arena, "X-Good") == "ok", "spill keeps X-Good");
+
+    t.assert_true(
+        proxy::should_skip_h2_req_header(
+            in_hdrs, "transfer_encoding", "up.local", proxy::H2UpstreamHeaderFilter.DirectHeaders, cfg_default,
+        ),
+        "h2 drops transfer_encoding by default",
+    );
+    t.assert_true(
+        !proxy::should_skip_h2_req_header(
+            in_hdrs, "transfer_encoding", "up.local", proxy::H2UpstreamHeaderFilter.DirectHeaders, cfg_allow,
+        ),
+        "h2 keeps transfer_encoding when allowed",
+    );
+    t.assert_true(
+        !proxy::should_skip_h2_req_header(
+            in_hdrs, "x-good", "up.local", proxy::H2UpstreamHeaderFilter.DirectHeaders, cfg_default,
+        ),
+        "h2 keeps x-good",
+    );
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
@@ -1531,6 +1595,7 @@ fn run() -> i32 {
     lit::run_case(runner, "5. Proxy edge opt, UpstreamPool & H3 WT rollback", test_proxy_edge_opt_and_h3_rollback);
     lit::run_case(runner, "6. v0.8 Proto/Proxy Regressions (Items 3, 4, 15, 17, 22)", test_v08_proto_proxy_regressions);
     lit::run_case(runner, "7. SIMD WebSocket Mask & Header Value Validation", test_simd_ws_and_hdr_val);
+    lit::run_case(runner, "8. Underscore request headers drop policy", test_underscore_request_headers_policy);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }
