@@ -157,7 +157,7 @@ fn base64_encode_tail_groups<B>(
         for r in take {
             let n = goose_core::read_be_u24(data, (start_g + done + r) * 3);
             let o = r * 4;
-            guard o >= 0 && o + 4 <= small.len else { return false; }
+            guard o >= 0 && o <= small.len - 4 else { return false; }
             small[o] = base64_encode_common_sextet(n >> 18, ch62, ch63);
             small[o + 1] = base64_encode_common_sextet(n >> 12, ch62, ch63);
             small[o + 2] = base64_encode_common_sextet(n >> 6, ch62, ch63);
@@ -355,7 +355,7 @@ fn base64_decode_tail_groups<B>(
             guard (v0 | v1 | v2 | v3) >= 0 else { return false; }
             let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
             let o = r * 3;
-            guard o >= 0 && o + 3 <= small.len else { return false; }
+            guard o >= 0 && o <= small.len - 3 else { return false; }
             small[o] = ((n >> 16) & 0xFF) as u8;
             small[o + 1] = ((n >> 8) & 0xFF) as u8;
             small[o + 2] = (n & 0xFF) as u8;

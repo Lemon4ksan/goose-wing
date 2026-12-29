@@ -81,6 +81,7 @@ fn unmask_websocket_shifted(frame: u8[:], header_len: i64, payload_len: i64, mas
         frame[i] = frame[src_i] ^ mask_key[mk_i];
         i += 1;
     }
+    guard payload_len >= 0 && payload_len <= frame.len else { return frame[..0]; }
     return frame[..payload_len];
 }
 
