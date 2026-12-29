@@ -914,12 +914,12 @@ fn test_simd_base64_and_rollback(t: lit::T&) {
         enc[off] = orig;
     }
 
-    // Bounded-buffer encode overflow rollback.
-    var cap130: u8[..130] = [];
-    cap130.append("KEEP");
+    // Bounded-buffer encode overflow rollback after the first 128-byte SIMD append succeeds.
+    var cap132: u8[..132] = [];
+    cap132.append("KEEP");
     src.resize(256, 0x33);
-    t.assert_false(core::try_base64_encode(src[..], cap130), "encode overflow returns false");
-    t.assert_true(cap130.len == 4 && cap130[..] == "KEEP", "encode overflow rolled back");
+    t.assert_false(core::try_base64_encode(src[..], cap132), "encode overflow returns false");
+    t.assert_true(cap132.len == 4 && cap132[..] == "KEEP", "encode overflow rolled back");
 }
 
 fn run() -> i32 {

@@ -537,7 +537,7 @@ fn test_simd_blake3_and_ct_eq() {
     var data: u8[>..] = [];
     for sz in lens {
         data.resize(sz, 0);
-        for i in sz { data[i] = ((i * 37 + 13) & 0xFF) as u8; }
+        for i in sz { data[i] = ((i * 37 + 13) % 251) as u8; }
 
         let d_fast = core::blake3(data[..]);
         var h_ref = core::blake3_hasher_new();
@@ -560,7 +560,7 @@ fn test_simd_blake3_and_ct_eq() {
 
     // Unaligned multi-chunk streaming (100 + 20000 + 500) matches 1 KiB reference feed.
     data.resize(20600, 0);
-    for i in data.len { data[i] = ((i * 19 + 7) & 0xFF) as u8; }
+    for i in data.len { data[i] = ((i * 19 + 7) % 251) as u8; }
     var h_un = core::blake3_hasher_new();
     core::blake3_update(h_un, data[..100]);
     core::blake3_update(h_un, data[100..20100]);
