@@ -1453,31 +1453,35 @@ fn h3_dispatch_edge_pipeline(
         return h3_encode_and_send_edge_response(
             qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, bad_res, resp_wire, qpack_tx, served,
         );
-    }
-    let sni_conflict = if req_meta.tls_sni.len > 0 {
-        server_internal::h2_stream_conflicts_with_sni(req_meta.tls_sni, req_meta.authority, req.headers)
-    } else if server::sni_registry_count(server.sni_registry) > 0 {
-        let raw_h = if req_meta.authority.len > 0 { req_meta.authority } else { http::header(req, "host") };
-        let norm_h = server_internal::strip_authority_port_and_dot(raw_h);
-        let _, has_vhost = server::resolve_sni_credentials(server, norm_h);
-        has_vhost
     } else {
-        false
-    };
-    if sni_conflict {
-        let mis_res = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
-        return h3_encode_and_send_edge_response(
-            qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, mis_res, resp_wire, qpack_tx, served,
-        );
+        let sni_conflict = if req_meta.tls_sni.len > 0 {
+            server_internal::h2_stream_conflicts_with_sni(req_meta.tls_sni, req_meta.authority, req.headers)
+        } else if server::sni_registry_count(server.sni_registry) > 0 {
+            let raw_h = if req_meta.authority.len > 0 { req_meta.authority } else { http::header(req, "host") };
+            let norm_h = server_internal::strip_authority_port_and_dot(raw_h);
+            let _, has_vhost = server::resolve_sni_credentials(server, norm_h);
+            has_vhost
+        } else {
+            false
+        };
+        if sni_conflict {
+            let mis_res = http::Response { status_code: rfc::STATUS_MISDIRECTED_REQUEST, .. };
+            return h3_encode_and_send_edge_response(
+                qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, mis_res, resp_wire, qpack_tx, served,
+            );
+        } else {
+            if req_meta.body.len > 0 { req.body.append(req_meta.body); }
+            var res = http::Response { .. };
+            var future = server_internal::new_inline_handler_future(0);
+            server::execute_pipeline(
+                server.pipeline, server.timer, req_meta.peer_ip, req, req_meta.now_ns, res, future,
+            );
+            server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
+            return h3_encode_and_send_edge_response(
+                qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, res, resp_wire, qpack_tx, served,
+            );
+        }
     }
-    if req_meta.body.len > 0 { req.body.append(req_meta.body); }
-    var res = http::Response { .. };
-    var future = server_internal::new_inline_handler_future(0);
-    server::execute_pipeline(server.pipeline, server.timer, req_meta.peer_ip, req, req_meta.now_ns, res, future);
-    server.requests_processed = goose_core::add_sat_u64(server.requests_processed, 1);
-    return h3_encode_and_send_edge_response(
-        qep, state, req_meta.conn_id, req_meta.stream_id, h3_sess, res, resp_wire, qpack_tx, served,
-    );
 }
 
 fn h3_copy_edge_request_headers(

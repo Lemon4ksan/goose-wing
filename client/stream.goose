@@ -85,12 +85,12 @@ enum ChunkedStreamState {
 }
 
 struct ChunkedStreamDecoder {
-    state:                 ChunkedStreamState       = ChunkedStreamState.ChunkSizeLine,
-    expected_chunk_size:   u64                      = 0,
-    chunk_bytes_remaining: u64                      = 0,
-    crlf_step:             i32                      = 0,
-    line_buf:              u8[..1024]               = [],
-    trailers:              http::HeaderMap          = http::HeaderMap { .. },
+    state:                 ChunkedStreamState = ChunkedStreamState.ChunkSizeLine,
+    expected_chunk_size:   u64                = 0,
+    chunk_bytes_remaining: u64                = 0,
+    crlf_step:             i32                = 0,
+    line_buf:              u8[..1024]         = [],
+    trailers:              http::HeaderMap,
     trailer_count:         i32                      = 0,
     total_trailer_bytes:   i64                      = 0,
     bytes_consumed_total:  u64                      = 0,

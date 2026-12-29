@@ -64,7 +64,7 @@ fn parse_link_header<E>(raw: const u8[:], out_links: E&) -> bool {
             guard next_start >= 0 && next_start <= rem.len else { break; }
             rem = rem[next_start..];
         } else {
-            rem = "";
+            rem = rem[rem.len..];
         }
 
         var link = EarlyHintLink { .. };

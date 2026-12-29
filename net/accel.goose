@@ -206,21 +206,32 @@ fn reactor_queue_uring_sqe(accel: ReactorAccelRuntime&, sqe: const net_internal:
     return accel.uring_sqe_batch.try_push(sqe);
 }
 
+const ZERO_4K: u8[4096] = [0; 4096];
+
+fn grow_zero_slab(buf: u8[>..]&, target: i64) {
+    while buf.len < target {
+        let rem = target - buf.len;
+        let step = if rem < ZERO_4K.len { rem } else { ZERO_4K.len };
+        guard step > 0 && step <= ZERO_4K.len else { break; }
+        buf.append(ZERO_4K[..step]);
+    }
+}
+
 inline fn ensure_reactor_accel_slab(accel: ReactorAccelRuntime&) {
     if accel.slab.len < REACTOR_ACCEL_SLAB_BYTES {
-        accel.slab.resize(REACTOR_ACCEL_SLAB_BYTES, 0);
+        grow_zero_slab(accel.slab, REACTOR_ACCEL_SLAB_BYTES);
     }
 }
 
 inline fn ensure_uring_tx_slab_small(accel: ReactorAccelRuntime&) {
     if accel.slab.len < REACTOR_URING_LARGE_TX_BASE {
-        accel.slab.resize(REACTOR_URING_LARGE_TX_BASE, 0);
+        grow_zero_slab(accel.slab, REACTOR_URING_LARGE_TX_BASE);
     }
 }
 
 inline fn ensure_uring_tx_slab(accel: ReactorAccelRuntime&) {
     if accel.slab.len < REACTOR_URING_SLAB_BYTES {
-        accel.slab.resize(REACTOR_URING_SLAB_BYTES, 0);
+        grow_zero_slab(accel.slab, REACTOR_URING_SLAB_BYTES);
     }
 }
 
