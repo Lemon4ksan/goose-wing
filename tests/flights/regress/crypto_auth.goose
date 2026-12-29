@@ -24,6 +24,7 @@ namespace flight_crypto_auth;
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.chacha20;
+import crypto.bignum.hpke;
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "../../..";
@@ -596,6 +597,101 @@ fn test_simd_blake3_and_ct_eq() {
     print("SIMD_BLAKE3_AND_CT_EQ: true\n");
 }
 
+fn hpke_diff_setup_and_export(
+    aead_id: u16,
+    ctx_sc:  core::HpkeContext&,
+    ctx_rc:  core::HpkeContext&,
+) -> bignum::HpkeContext, bignum::HpkeContext {
+    var ikm_r: u8[32] = [0; 32];
+    var ikm_e: u8[32] = [0; 32];
+    for i in 32 {
+        ikm_r[i] = ((i * 7 + aead_id as i64 * 13 + 3) & 0xFF) as u8;
+        ikm_e[i] = ((i * 11 + aead_id as i64 * 17 + 9) & 0xFF) as u8;
+    }
+    let sk_r_v, pk_r_v = bignum::hpke_derive_key_pair(bignum::HPKE_DHKEM_X25519, ikm_r[..]);
+    let sk_e_v, _ = bignum::hpke_derive_key_pair(bignum::HPKE_DHKEM_X25519, ikm_e[..]);
+    var sk_r: u8[32] = [0; 32];
+    var pk_r: u8[32] = [0; 32];
+    var sk_e: u8[32] = [0; 32];
+    for i in 32 {
+        sk_r[i] = sk_r_v[i];
+        pk_r[i] = pk_r_v[i];
+        sk_e[i] = sk_e_v[i];
+    }
+
+    let info:    const u8[:] = "wing-hpke-diff-oracle";
+    let exp_ctx: const u8[:] = "exporter-check";
+    let kem = core::HPKE_KEM_DHKEM_X25519_HKDF_SHA256;
+    let kdf = core::HPKE_KDF_HKDF_SHA256;
+    var enc_c: u8[32] = [0; 32];
+    let enc_b, ctx_sb, ok_sb = bignum::hpke_sender_with(
+        bignum::HPKE_DHKEM_X25519, bignum::HPKE_HKDF_SHA256, aead_id, pk_r_v[..], info, ikm_e[..],
+    );
+    assert(ok_sb && enc_b.len == 32);
+    let ctx_rb, ok_rb = bignum::hpke_recipient(
+        bignum::HPKE_DHKEM_X25519, bignum::HPKE_HKDF_SHA256, aead_id, sk_r_v[..], enc_b[..], info,
+    );
+    assert(ok_rb);
+    assert(core::hpke_setup_base_s(pk_r, info, kem, kdf, aead_id, sk_e, enc_c, ctx_sc));
+    assert(core::hpke_setup_base_r(enc_c, sk_r, info, kem, kdf, aead_id, ctx_rc));
+    assert(core::ct_eq_bytes(enc_c[..], enc_b[..]));
+
+    var exp_sc: u8[32] = [0; 32];
+    var exp_rc: u8[32] = [0; 32];
+    assert(core::hpke_export(ctx_sc, exp_ctx, exp_sc[..]));
+    assert(core::hpke_export(ctx_rc, exp_ctx, exp_rc[..]));
+    let exp_sb, ok_esb = bignum::hpke_export(ctx_sb, exp_ctx, 32);
+    let exp_rb, ok_erb = bignum::hpke_export(ctx_rb, exp_ctx, 32);
+    assert(ok_esb && ok_erb);
+    assert(core::ct_eq_bytes(exp_sc[..], exp_sb[..]));
+    assert(core::ct_eq_bytes(exp_rc[..], exp_rb[..]));
+    return ctx_sb, ctx_rb;
+}
+
+fn hpke_diff_check_aead(aead_id: u16) {
+    var ctx_sc = core::HpkeContext { .. };
+    var ctx_rc = core::HpkeContext { .. };
+    var ctx_sb, ctx_rb = hpke_diff_setup_and_export(aead_id, ctx_sc, ctx_rc);
+
+    let pts:  const u8[:][3] = ["", "hello-hpke-seq1", "0123456789abcdef0123456789abcdef"];
+    let aads: const u8[:][3] = ["aad-0", "", "aad-2-diff"];
+    var ct_c: u8[..256] = [];
+    var pt_c: u8[..256] = [];
+    for m in 3 {
+        ct_c.clear();
+        assert(core::hpke_seal(ctx_sc, aads[m], pts[m], ct_c));
+        let ct_b, ok_seal_b = bignum::hpke_seal(ctx_sb, aads[m], pts[m]);
+        assert(ok_seal_b && ct_c[..] == ct_b[..]);
+
+        // Tampered ciphertext and wrong AAD must fail without advancing seq.
+        var bad_ct = copy(ct_b);
+        bad_ct[0] ^= 0x01;
+        let _, ok_bad_b = bignum::hpke_open(ctx_rb, aads[m], bad_ct[..]);
+        let _, ok_aad_b = bignum::hpke_open(ctx_rb, "wrong-aad", ct_b[..]);
+        pt_c.clear();
+        let ok_bad_c = core::hpke_open(ctx_rc, aads[m], bad_ct[..], pt_c);
+        let ok_aad_c = core::hpke_open(ctx_rc, "wrong-aad", ct_b[..], pt_c);
+        assert(!ok_bad_b && !ok_aad_b && !ok_bad_c && !ok_aad_c);
+        assert(ctx_rb.seq == (m as u64) && ctx_rc.seq == (m as u64));
+
+        // Cross-open: core->bignum and bignum->core.
+        let pt_b, ok_open_b = bignum::hpke_open(ctx_rb, aads[m], ct_c[..]);
+        assert(ok_open_b && pt_b[..] == pts[m]);
+        pt_c.clear();
+        assert(core::hpke_open(ctx_rc, aads[m], ct_b[..], pt_c));
+        assert(pt_c[..] == pts[m]);
+    }
+    core::zeroize_hpke_context(ctx_sc);
+    core::zeroize_hpke_context(ctx_rc);
+}
+
+fn test_hpke_diff_oracle() {
+    hpke_diff_check_aead(core::HPKE_AEAD_AES_128_GCM);
+    hpke_diff_check_aead(core::HPKE_AEAD_AES_256_GCM);
+    hpke_diff_check_aead(core::HPKE_AEAD_CHACHA20_POLY1305);
+    print("HPKE_DIFF_ORACLE: true\n");
+}
+
 fn run_cycle2() -> i32 {
     test_cab_c2_01_x509_chain_and_parser();
     test_cab_c2_02_cookie_samesite_and_psl();
@@ -603,6 +699,7 @@ fn run_cycle2() -> i32 {
     test_cab_c2_04_jwe_and_device_grant();
     test_v08_chacha20_xor_inplace_and_append();
     test_simd_blake3_and_ct_eq();
+    test_hpke_diff_oracle();
     return 0;
 }
 
