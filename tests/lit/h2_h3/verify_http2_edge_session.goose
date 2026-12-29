@@ -86,6 +86,13 @@ fn pump_tls_until_established(cli: tls::TlsEndpoint&, srv: tls::TlsEndpoint&) ->
     return false;
 }
 
+fn drain_srv_alert(srv: tls::TlsEndpoint&, alert_rec: u8[..64]&) {
+    var raw_al: u8[64] = [0; 64];
+    let al_n, al_st = tls::tls_endpoint_drain_wire(srv, raw_al[..]);
+    assert(al_st == tls::TlsBackendStatus.Ok && al_n > 0);
+    assert(alert_rec.try_set(raw_al[..al_n]));
+}
+
 fn run_alpn_loopback_case(
     cert_pem:           const u8[:],
     key_pem:            const u8[:],
@@ -129,16 +136,23 @@ fn run_alpn_loopback_case(
     var alert_rec: u8[..64] = [];
     let sst0 = tls::tls_endpoint_step_handshake(srv);
     if sst0 == tls::TlsBackendStatus.HandshakeError {
-        var raw_al: u8[64] = [0; 64];
-        let al_n, al_st = tls::tls_endpoint_drain_wire(srv, raw_al[..]);
-        assert(al_st == tls::TlsBackendStatus.Ok && al_n > 0);
-        assert(alert_rec.try_set(raw_al[..al_n]));
+        drain_srv_alert(srv, alert_rec);
         return sst0, [], [], alert_rec;
     }
 
     assert(sst0 == tls::TlsBackendStatus.NeedSniCredentials);
     assert(tls::tls_endpoint_client_sni(srv)[..] == "edge.example.test");
     assert(tls::tls_endpoint_set_server_credentials_pem(srv, cert_pem, key_pem) == tls::TlsBackendStatus.Ok);
+    // Deferred-SNI fast-path (extract_ch_sni_fast) defers ALPN negotiation until after credentials are set.
+    let sst1 = tls::tls_endpoint_step_handshake(srv);
+    if sst1 == tls::TlsBackendStatus.HandshakeError {
+        drain_srv_alert(srv, alert_rec);
+        return sst1, [], [], alert_rec;
+    }
+    assert(sst1 == tls::TlsBackendStatus.Ok ||
+        sst1 == tls::TlsBackendStatus.WantRead ||
+        sst1 == tls::TlsBackendStatus.WantWrite);
+    assert(drain_and_feed_tls(srv, cli));
     assert(pump_tls_until_established(cli, srv));
 
     let srv_alpn = tls::tls_endpoint_selected_alpn(srv);
