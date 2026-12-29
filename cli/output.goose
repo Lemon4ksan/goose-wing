@@ -137,6 +137,21 @@ fn effective_transfer_us(sess: const client::Client&, elapsed_ms: u64) -> i64 {
     return if sess.last_total_us > 0 { sess.last_total_us } else { fallback_us };
 }
 
+fn has_earlier_header_name(
+    res:   const http::Response&,
+    arena: const http::OverflowArena&,
+    limit: i64,
+    name:  const u8[:],
+) -> bool {
+    for prev in limit {
+        let ep, okp = http::header_entry_at_spill(res.headers, arena, prev);
+        if okp && http::entry_name_spill(res.headers, arena, ep).eq_ascii_fold(name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn append_header_json<B>(
     res:        const http::Response&,
     arena:      const http::OverflowArena&,
@@ -145,23 +160,15 @@ fn append_header_json<B>(
 ) {
     out.push('{');
     let total = http::header_count_spill(res.headers, arena);
-    var seen_names: u8[..128][>..] = [];
+    var low: u8[>..] = [];
     var first_key = true;
     for i in total {
         let e, ok = http::header_entry_at_spill(res.headers, arena, i);
         guard ok else { continue; }
         let raw_name = http::entry_name_spill(res.headers, arena, e);
-        var low: u8[..128] = [];
+        if has_earlier_header_name(res, arena, i, raw_name) { continue; }
+        low.clear();
         raw_name.to_lower_ascii(low);
-        var already = false;
-        for &sn in seen_names {
-            if sn[..] == low[..] {
-                already = true;
-                break;
-            }
-        }
-        if already { continue; }
-        seen_names.push(low);
         if !first_key { out.push(','); }
         first_key = false;
         goose_core::format_json_key(out, low[..]);

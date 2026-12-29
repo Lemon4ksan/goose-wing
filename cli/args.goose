@@ -613,7 +613,7 @@ fn read_data_source_bytes(
     return true;
 }
 
-fn append_percent_encoded<B>(src: const u8[:], out: B&) {
+fn append_percent_encoded(src: const u8[:], out: u8[>..]&) {
     for &b in src {
         if goose_core::is_uri_unreserved(b) {
             out.push(b);
@@ -1743,17 +1743,23 @@ fn project_plan_collections_to_config(
         cfg.inline_routes.push(rb);
     }
     for i in tr.hdr_count {
-        let h = plan.headers[tr.hdr_start + i];
+        let hi = tr.hdr_start + i;
+        guard hi >= 0 && hi < plan.headers.len else { break; }
+        let h = plan.headers[hi];
         var hp = HeaderPair { .. };
         let _ = hp.name.try_set(span_view(a, h.name));
         let _ = hp.value.try_set(span_view(a, h.value));
         cfg.headers.push(hp);
     }
     for i in tr.resolve_count {
-        cfg.resolves.push(plan.resolves[tr.resolve_start + i]);
+        let ri = tr.resolve_start + i;
+        guard ri >= 0 && ri < plan.resolves.len else { break; }
+        cfg.resolves.push(plan.resolves[ri]);
     }
     for i in tr.form_count {
-        let f = plan.forms[tr.form_start + i];
+        let fi = tr.form_start + i;
+        guard fi >= 0 && fi < plan.forms.len else { break; }
+        let f = plan.forms[fi];
         var fs = FormFieldSpec { is_file: f.is_file, .. };
         let _ = fs.name.try_set(span_view(a, f.name));
         let _ = fs.value.try_set(span_view(a, f.value));
@@ -1790,9 +1796,15 @@ fn project_plan_to_config(plan: const CliPlan&, cfg: CliConfig&) {
     cfg.has_body = tr.has_body;
     cfg.body.clear();
     cfg.body.append(span_view(a, tr.body_span));
-    if tr.url_count > 0 { let _ = cfg.url.try_set(span_view(a, plan.urls[tr.url_start])); }
-    if tr.output_count > 0 {
-        let _ = cfg.output_file.try_set(span_view(a, plan.outputs[tr.output_start]));
+    let us = tr.url_start;
+    let ulen = plan.urls.len;
+    if tr.url_count > 0 && us >= 0 && us < ulen {
+        let _ = cfg.url.try_set(span_view(a, plan.urls[us]));
+    }
+    let oi = tr.output_start;
+    let olen = plan.outputs.len;
+    if tr.output_count > 0 && oi >= 0 && oi < olen {
+        let _ = cfg.output_file.try_set(span_view(a, plan.outputs[oi]));
     } else if tr.remote_name && cfg.url.len > 0 {
         let fname = extract_remote_filename(cfg.url[..]);
         let _ = cfg.output_file.try_set(fname[..]);

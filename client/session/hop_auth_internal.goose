@@ -422,8 +422,9 @@ fn find_auth_header_from_response<B>(
     if try_find_scheme_auth_header(session, ctx, current_url, resp, arena, "Digest", out) {
         return true;
     }
-    // Never fall back to cleartext Basic if the server offered a Digest challenge that failed.
-    if has_www_auth_scheme_spill(resp.headers, arena, "Digest") {
+    // Defense(digest-no-basic-downgrade): Refuse cleartext Basic fallback when the caller
+    // requested Digest-only auth (--digest) or when the server offered a Digest challenge that failed.
+    if session.creds.digest_only || has_www_auth_scheme_spill(resp.headers, arena, "Digest") {
         return false;
     }
     if !ctx.auth_retried {

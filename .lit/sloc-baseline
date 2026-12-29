@@ -1,9 +1,9 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 471 249229 175425 2016801 23080 -1 1
+TOTAL 471 249263 175445 2017064 23081 -1 1
 DIR . 31 1067 1072 5355 153 0
 DIR auth 24 8339 6575 68737 1118 0
-DIR cli 9 5810 4500 47195 325 0
-DIR client 30 20475 13294 160183 1104 0
+DIR cli 9 5830 4515 47387 325 0
+DIR client 30 20489 13299 160254 1105 0
 DIR cookie 8 4543 3194 36259 754 0
 DIR core 58 21533 14697 200454 1930 1
 DIR dns 6 2580 1981 19807 378 0
@@ -77,17 +77,17 @@ FILE auth/layers.goose 35 24 277 17 69 -1 0
 FILE auth/oauth_internal.goose 360 274 2605 81 76 -1 0
 FILE auth/pkce.goose 101 102 893 25 101 -1 0
 FILE auth/types.goose 258 41 1707 27 16 -1 0
-FILE cli/args.goose 1702 1378 14983 88 81 -1 0
-FILE cli/client.goose 1199 878 9753 31 73 -1 0
+FILE cli/args.goose 1714 1391 15094 88 81 -1 0
+FILE cli/client.goose 1201 880 9784 31 73 -1 0
 FILE cli/main.goose 52 40 276 3 77 -1 0
-FILE cli/output.goose 493 423 4086 38 86 -1 0
+FILE cli/output.goose 499 423 4136 38 85 -1 0
 FILE cli/plan.goose 819 544 6082 91 66 -1 0
 FILE cli/realtime.goose 217 172 1538 15 79 -1 0
 FILE cli/rules.goose 747 594 6020 41 80 -1 0
 FILE cli/server.goose 156 115 1132 4 74 -1 0
 FILE cli/term.goose 425 356 3325 14 84 -1 0
 FILE client/acme.goose 571 409 4481 56 72 -1 0
-FILE client/client.goose 1203 679 9746 135 56 -1 0
+FILE client/client.goose 1212 682 9783 135 56 -1 0
 FILE client/contract.goose 237 134 1971 34 57 -1 0
 FILE client/interceptor.goose 330 177 2159 28 54 -1 0
 FILE client/internal.goose 464 275 3393 37 59 -1 0
@@ -405,12 +405,12 @@ FILE wire/hpack.goose 610 399 4851 109 65 -1 0
 FILE wire/pipeline.goose 351 222 2396 51 63 -1 0
 FILE wire/service.goose 238 131 1726 44 55 -1 0
 FILE wire/types.goose 18 6 79 16 33 -1 0
-FILE client/session/dns_dial_internal.goose 1529 955 11909 29 62 -1 0
+FILE client/session/dns_dial_internal.goose 1534 957 11937 29 62 -1 0
 FILE client/session/exec.goose 213 135 1602 19 63 -1 0
 FILE client/session/h1_h2_internal.goose 3066 2141 23600 97 70 -1 0
 FILE client/session/h3_internal.goose 153 125 1274 18 82 -1 0
 FILE client/session/h3_quic_internal.goose 1423 972 11854 30 68 -1 0
-FILE client/session/hop_auth_internal.goose 696 488 5624 33 70 -1 0
+FILE client/session/hop_auth_internal.goose 696 488 5630 34 70 -1 0
 FILE client/session/hop_context_internal.goose 714 390 5235 43 55 -1 0
 FILE client/session/hop_dispatch_internal.goose 696 423 5391 15 61 -1 0
 FILE client/session/mock.goose 31 19 271 14 61 -1 0

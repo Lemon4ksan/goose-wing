@@ -170,6 +170,7 @@ struct Credentials {
     username:        u8[..128]             = [],
     password:        u8[..128]             = [],
     has_credentials: bool                  = false,
+    digest_only:     bool                  = false,
     nonce_counter:   u32                   = 1,
     cnonce:          u8[..32]              = [],
     last_digest:     auth::DigestChallenge = auth::DigestChallenge { .. },
@@ -755,7 +756,12 @@ fn clear_pipeline_logs(session: Session&) {
 
 // ---- authentication credentials configuration (rfc 7616 digest & basic) ----
 
-fn set_credentials(session: Session&, username: const u8[:], password: const u8[:]) -> bool {
+fn set_credentials(
+    session:     Session&,
+    username:    const u8[:],
+    password:    const u8[:],
+    digest_only: bool = false,
+) -> bool {
     guard username.len <= session.creds.username.cap && password.len <= session.creds.password.cap else {
         return false;
     }
@@ -770,9 +776,11 @@ fn set_credentials(session: Session&, username: const u8[:], password: const u8[
     session.creds.last_digest = auth::DigestChallenge { .. };
     guard session.creds.username.try_set(username) && session.creds.password.try_set(password) else {
         session.creds.has_credentials = false;
+        session.creds.digest_only = false;
         return false;
     }
     session.creds.has_credentials = true;
+    session.creds.digest_only = digest_only;
     session.creds.nonce_counter = 1;
     return true;
 }
@@ -1355,6 +1363,7 @@ fn zeroize_auth(session: Session&) {
     session.creds.nonce_counter = 1;
     session.creds.last_digest = auth::DigestChallenge { .. };
     session.creds.has_credentials = false;
+    session.creds.digest_only = false;
 
     wipe_sensitive_interceptor_headers(session.pipeline.app_headers);
     if session.pipeline.app_headers.len == 0 {

@@ -598,7 +598,7 @@ cli/args.goose 1595 tlswing_tls::apply_config_file_to_plan 16.00 0 0.00
 cli/args.goose 1613 tlswing_tls::step_plan_arg 361.00 0 0.00
 cli/args.goose 1670 tlswing_tls::parse_cli_plan 676.00 0 0.00
 cli/args.goose 1734 tlswing_tls::project_plan_collections_to_config 286.00 0 0.00
-cli/args.goose 1766 tlswing_tls::project_plan_to_config 25.00 0 0.00
+cli/args.goose 1766 tlswing_tls::project_plan_to_config 49.00 0 0.00
 cli/args.goose 1851 tlswing_tls::parse_cli_args 1.00 0 0.00
 cli/client.goose 46 rfcwing_rfc::map_http_error_to_curl_exit 256.00 0 0.00
 cli/client.goose 76 rfcwing_rfc::report_cli_error 4.00 0 0.00
@@ -10419,7 +10419,7 @@ client/session/dns_dial_internal.goose 63 tlswing_tls::calc_phase_timeout_ms 16.
 client/session/dns_dial_internal.goose 71 tlswing_tls::validate_resolved_ips_against_ssrf 81.00 0 0.00
 client/session/dns_dial_internal.goose 93 tlswing_tls::is_ssrf_blocked_ip 9.00 0 0.00
 client/session/dns_dial_internal.goose 102 tlswing_tls::lookup_resolve_override 121.00 0 0.00
-client/session/dns_dial_internal.goose 130 tlswing_tls::try_resolve_override_candidate 225.00 0 0.00
+client/session/dns_dial_internal.goose 130 tlswing_tls::try_resolve_override_candidate 289.00 0 0.00
 client/session/dns_dial_internal.goose 167 tlswing_tls::collect_ipv4_dns_candidates 4.00 0 0.00
 client/session/dns_dial_internal.goose 184 tlswing_tls::collect_ipv6_dns_candidates 4.00 0 0.00
 client/session/dns_dial_internal.goose 201 tlswing_tls::is_ssrf_blocked_port 16.00 0 0.00
@@ -10646,7 +10646,7 @@ client/session/hop_auth_internal.goose 302 securitywing_security::redeem_matchin
 client/session/hop_auth_internal.goose 327 securitywing_security::compute_401_auth_header 100.00 0 0.00
 client/session/hop_auth_internal.goose 367 securitywing_security::try_find_scheme_auth_header 49.00 0 0.00
 client/session/hop_auth_internal.goose 390 securitywing_security::has_www_auth_scheme_spill 16.00 0 0.00
-client/session/hop_auth_internal.goose 405 securitywing_security::find_auth_header_from_response 81.00 0 0.00
+client/session/hop_auth_internal.goose 405 securitywing_security::find_auth_header_from_response 100.00 0 0.00
 client/session/hop_auth_internal.goose 437 securitywing_security::prepare_auth_retry_hop 1.00 0 0.00
 client/session/hop_auth_internal.goose 457 securitywing_security::try_handle_early_data_or_dpop_challenge 225.00 0 0.00
 client/session/hop_auth_internal.goose 513 securitywing_security::should_retry_request 169.00 0 0.00

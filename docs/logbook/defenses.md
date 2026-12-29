@@ -269,7 +269,7 @@ manually.
 
 ## auth-retry-cookie-refresh
 
-- [client/session/hop_auth_internal.goose:435](../../client/session/hop_auth_internal.goose#L435) (`prepare_auth_retry_hop`):
+- [client/session/hop_auth_internal.goose:436](../../client/session/hop_auth_internal.goose#L436) (`prepare_auth_retry_hop`):
   Removes existing Cookie header before reloading jar after 401 Set-Cookie
   ingestion; removing keeps stale cookies when a 401 expires them.
 
@@ -600,7 +600,7 @@ manually.
 
 ## creds-wipe-on-rotate
 
-- [client/client.goose:762](../../client/client.goose#L762):
+- [client/client.goose:768](../../client/client.goose#L768):
   Zeroize prior credentials and Digest challenge state before writing new values
   so stale secrets or nonces never persist across rotation.
 
@@ -673,7 +673,7 @@ manually.
 
 ## dict-decode-before-store
 
-- [client/session/hop_auth_internal.goose:637](../../client/session/hop_auth_internal.goose#L637) (`process_dictionary_response`):
+- [client/session/hop_auth_internal.goose:638](../../client/session/hop_auth_internal.goose#L638) (`process_dictionary_response`):
   Decompresses dcz/dcb and verifies magic/hash before inserting out[prev_len..]
   into dict_cache; inserting raw_body poisons the cache on decode failure.
 
@@ -698,6 +698,12 @@ manually.
 - [http/digest_fields.goose:137](../../http/digest_fields.goose#L137) (`verify_request_content_digest`):
   Combines all Digest field lines up to 4096 B before verification and routes
   Want-*-Digest through a capacity-guarded 4096 B buffer.
+
+## digest-no-basic-downgrade
+
+- [client/session/hop_auth_internal.goose:425](../../client/session/hop_auth_internal.goose#L425):
+  Refuse cleartext Basic fallback when the caller requested Digest-only auth
+  (--digest) or when the server offered a Digest challenge that failed.
 
 ## digest-wipe-atomic
 
@@ -822,7 +828,7 @@ manually.
 
 ## ech-fresh-only
 
-- [client/client.goose:1258](../../client/client.goose#L1258) (`resolve_ech_config`):
+- [client/client.goose:1266](../../client/client.goose#L1266) (`resolve_ech_config`):
   Queries dns_cache with now_sec and accepts only Fresh entries into a clean
   try_set buffer; passing 0 or accepting Stale serves expired ECH configs
   indefinitely.
@@ -1964,13 +1970,13 @@ manually.
 
 ## mock-route-bounds
 
-- [client/client.goose:1145](../../client/client.goose#L1145):
+- [client/client.goose:1153](../../client/client.goose#L1153):
   Reject overflowed routes or full tables via checked try_set instead of
   panicking append or returning mock_routes[0] (Rule 13).
 
 ## mock-sse-cookie-bounds
 
-- [client/client.goose:1214](../../client/client.goose#L1214) (`add_mock_sse`):
+- [client/client.goose:1222](../../client/client.goose#L1222) (`add_mock_sse`):
   Uses checked try_set/try_append into MockExchange.body (1024B) and set_cookie
   raw_hdr (4128B); unchecked appends panic on >1024B SSE mocks or >2048B
   cookies.
@@ -2237,7 +2243,7 @@ manually.
 
 ## profile-custom-reset
 
-- [client/client.goose:537](../../client/client.goose#L537) (`set_profile`):
+- [client/client.goose:538](../../client/client.goose#L538) (`set_profile`):
   Dispatches Profile.Custom through new_client_profile and apply_profile;
   omitting Custom leaves prior profile_spec and default_headers active.
 
@@ -2991,7 +2997,7 @@ manually.
 
 ## tls-ticket-port-nik
 
-- [client/session/dns_dial_internal.goose:1557](../../client/session/dns_dial_internal.goose#L1557):
+- [client/session/dns_dial_internal.goose:1562](../../client/session/dns_dial_internal.goose#L1562):
   Key TLS 1.3 PSK tickets on port and full PoolKey partition/auth binding.
 
 ## tls-truncation
@@ -3153,7 +3159,7 @@ manually.
 
 ## wipe-interceptor-compact
 
-- [client/client.goose:1306](../../client/client.goose#L1306):
+- [client/client.goose:1314](../../client/client.goose#L1314):
   Remove sensitive entries completely and zeroize both name and value so
   subsequent requests never emit empty sensitive headers.
 

@@ -790,6 +790,94 @@ fn test_cli_safe_writer_write_out_and_live_loopback(t: lit::T&) {
     };
 }
 
+fn test_security_findings_888_to_891(t: lit::T&) {
+    t.run("#888: header_json handles >128B response header name without panic") { sub =>
+        var sess = client::new_client(client::Config { .. });
+        var req = http::new_request("GET", "http://ex.test/long-hdr");
+        var res = http::Response { status_code: 200, .. };
+        var arena = http::OverflowArena { .. };
+        var long_name: u8[>..] = [];
+        long_name.append("X-Long-");
+        for _ in 173 {
+            long_name.push('A');
+        }
+        sub.assert_true(http::append_header_spill(res.headers, arena, long_name[..], "val"), "spill header added");
+        let metrics = TransferMetrics {
+            elapsed_ms: 10,
+            dl_bytes:   0,
+            ul_bytes:   0,
+            req_url:    "http://ex.test/long-hdr",
+            ..
+        };
+        var out_wo: u8[>..] = [];
+        format_write_out_ext("%{header_json}", sess, req, res, arena, metrics, false, out_wo);
+        var exp_key: u8[>..] = [];
+        exp_key.append("\"x-long-");
+        for _ in 173 {
+            exp_key.push('a');
+        }
+        exp_key.append("\":[\"val\"]");
+        sub.assert_true(goose_core::contains(out_wo[..], exp_key[..]), "lowercased 180B header key emitted");
+    };
+
+    t.run("#890: build_effective_proxy_url rejects >256B encoded creds cleanly") { sub =>
+        var big_pass: u8[>..] = [];
+        for _ in 100 {
+            big_pass.push('@');
+        }
+        var cred_arg: u8[>..] = [];
+        cred_arg.append("u:");
+        cred_arg.append(big_pass[..]);
+        var plan = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(plan);
+        let argv = ["wing", "--proxy", "http://proxy.local:8080", "-U", cred_arg[..], "http://ex.test"];
+        sub.assert_true(parse_cli_plan(argv[..], plan), "plan parsed");
+        sub.require_true(plan.transfers.len == 1, "one transfer");
+        var out_proxy: u8[..256] = [];
+        let ok = build_effective_proxy_url(plan, plan.transfers[0], out_proxy);
+        sub.assert_false(ok, "oversized percent-encoded proxy creds rejected");
+        sub.assert_eq(out_proxy.len, 0, "out_proxy cleared on failure");
+    };
+
+    t.run("#889: --digest (digest_only) refuses cleartext Basic downgrade") { sub =>
+        var sess = client::new_client(client::Config { .. });
+        sub.assert_true(sess.set_credentials("alice", "s3cr3t", true), "digest-only creds set");
+        let _ = client::mock_route(sess, "GET", "http://auth.test/priv", 401, "unauth");
+        client::add_mock_header(sess, "WWW-Authenticate", "Basic realm=\"trap\"");
+        let res, err = client::get(sess, "http://auth.test/priv");
+        sub.assert_true(http::ok(err), "mock response received");
+        sub.assert_eq(res.status_code, 401, "no Basic retry sent when digest_only=true");
+
+        var ctx = client_internal::RequestExecutionContext { .. };
+        let cur_u, _ = url::parse("http://auth.test/priv");
+        let _ = ctx.url_chain.try_push(cur_u);
+        var resp401 = http::Response { status_code: 401, .. };
+        http::set_header(resp401.headers, "WWW-Authenticate", "Basic realm=\"trap\"");
+        var empty_arena = http::OverflowArena { .. };
+        var auth_out: u8[..256] = [];
+        let got_auth = client_internal::find_auth_header_from_response(
+            sess, ctx, cur_u, resp401, empty_arena, auth_out,
+        );
+        sub.assert_false(got_auth, "find_auth_header_from_response refuses Basic downgrade");
+        sub.assert_eq(auth_out.len, 0, "no Basic auth header generated");
+    };
+
+    t.run("#891: ResolveOverride target_port enforces ssrf_guard port policy") { sub =>
+        var sess = client::new_client(client::Config { .. });
+        sess.ssrf_guard = url::SsrfPolicy { enabled: true, deny_local_network: true, .. };
+        sub.assert_true(
+            sess.add_resolve_override("api.example.com", 443, "93.184.216.34", 25),
+            "override registered",
+        );
+        var cands: net::DnsCandidate[..32] = [];
+        let handled, err = client_internal::try_resolve_override_candidate(sess, "api.example.com", 443, cands);
+        sub.assert_true(handled, "override handled");
+        sub.assert_false(http::ok(err), "blocked port rejected");
+        sub.assert_eq(err.code, rfc::STATUS_FORBIDDEN, "returns 403 Forbidden");
+        sub.assert_eq(cands.len, 0, "no candidate emitted");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit PR #36 & Security #661-#665 Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Realtime WS/PMD/WT/TopicTree regressions", test_realtime_ws_pmd_and_topic_tree);
@@ -798,6 +886,7 @@ fn run() -> i32 {
     lit::run_case(runner, "4. Client mTLS PEM pubkey binding", test_client_mtls_pem_pubkey_binding);
     lit::run_case(runner, "5. Ultimate CLI Plan, globbing, config, netrc, and curl semantics", test_cli_ultimate_plan_and_curl_semantics);
     lit::run_case(runner, "6. SafeFileWriter, --write-out, exit codes, and live loopback", test_cli_safe_writer_write_out_and_live_loopback);
+    lit::run_case(runner, "7. Security #888-#891 regressions", test_security_findings_888_to_891);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

@@ -138,6 +138,7 @@ fn try_resolve_override_candidate(
     guard lookup_resolve_override(session, host_str, port_num, ov_ip, ov_target_port) else {
         return false, http::Error { .. };
     }
+    let eff_port = if ov_target_port > 0 { ov_target_port } else { port_num };
     if session.ssrf_guard.enabled {
         let blocked = if session.ssrf_guard.deny_local_network {
             url::is_private_or_reserved_ip(ov_ip[..])
@@ -147,6 +148,11 @@ fn try_resolve_override_candidate(
         if blocked {
             return true, http::make_error(
                 rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: resolve override to private IP blocked",
+            );
+        }
+        if is_ssrf_blocked_port(session.ssrf_guard, eff_port) {
+            return true, http::make_error(
+                rfc::STATUS_FORBIDDEN, "ssrf_guard", "SSRF: resolve override to blocked port",
             );
         }
     }
@@ -159,7 +165,6 @@ fn try_resolve_override_candidate(
         );
     }
     let fam = if is_v6 { net::AddressFamily.IPv6 } else { net::AddressFamily.IPv4 };
-    let eff_port = if ov_target_port > 0 { ov_target_port } else { port_num };
     let _ = out_candidates.try_push(net::new_dns_candidate(fam, ov_ip[..], eff_port, net::L4Protocol.Tcp, 50));
     return true, http::Error { .. };
 }

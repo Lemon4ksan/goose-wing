@@ -146,8 +146,8 @@ fn build_effective_proxy_url(
     let scheme = raw_proxy[..scheme_end];
     let rest = raw_proxy[scheme_end..];
     guard out_proxy.try_set(scheme) else { return false; }
-    var enc_u: u8[..128] = [];
-    var enc_p: u8[..128] = [];
+    var enc_u: u8[>..] = [];
+    var enc_p: u8[>..] = [];
     defer core::secure_zeroize_slice(enc_u[..]);
     defer core::secure_zeroize_slice(enc_p[..]);
     append_percent_encoded(span_view(a, tr.proxy_user), enc_u);
@@ -155,6 +155,7 @@ fn build_effective_proxy_url(
     guard out_proxy.try_append(enc_u[..]) && out_proxy.try_push(':') &&
         out_proxy.try_append(enc_p[..]) && out_proxy.try_push('@') &&
         out_proxy.try_append(rest) else {
+        core::secure_zeroize_slice(out_proxy[..]);
         out_proxy.clear();
         return false;
     }
@@ -439,7 +440,8 @@ fn configure_transfer_session(
         }
     }
     if tr.basic_user.len > 0 {
-        let _ = sess.set_credentials(span_view(a, tr.basic_user), span_view(a, tr.basic_pass));
+        let digest_only = tr.auth_mode == AuthMode.Digest;
+        let _ = sess.set_credentials(span_view(a, tr.basic_user), span_view(a, tr.basic_pass), digest_only);
     }
     return 0;
 }
@@ -566,7 +568,7 @@ fn apply_netrc_for_url(
     defer core::secure_zeroize_slice(n_user[..]);
     defer core::secure_zeroize_slice(n_pass[..]);
     if lookup_netrc_credentials(path_buf[..], u.hostname(), n_user, n_pass) {
-        let _ = sess.set_credentials(n_user[..], n_pass[..]);
+        let _ = sess.set_credentials(n_user[..], n_pass[..], tr.auth_mode == AuthMode.Digest);
         if tr.auth_mode == AuthMode.Basic {
             let _ = req.basic_auth(n_user[..], n_pass[..]);
         }
