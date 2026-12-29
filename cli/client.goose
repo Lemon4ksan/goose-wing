@@ -1279,7 +1279,7 @@ fn follow_parallel_redirect(
         out_err = http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "invalid redirect");
         return false;
     }
-    let untrusted_cross = rinfo.is_cross_origin && !tr.location_trusted;
+    let untrusted_cross = (rinfo.is_cross_origin && !tr.location_trusted) || rinfo.is_scheme_downgrade;
     var red_req = http::new_request(rinfo.new_method[..], rinfo.new_url.href[..]);
     http::copy_headers(sent_req.headers, red_req.headers);
     client::sanitize_headers_on_redirect(
@@ -1289,7 +1289,7 @@ fn follow_parallel_redirect(
             cors_mode:                   false,
             tainted_origin:              untrusted_cross,
             enable_referer:              sess.enable_referer,
-            trusted_location_forwarding: tr.location_trusted,
+            trusted_location_forwarding: tr.location_trusted && !rinfo.is_scheme_downgrade,
         },
     );
     client::apply_custom_redirect_strip(
@@ -1304,7 +1304,7 @@ fn follow_parallel_redirect(
     }
     red_req.has_site_for_cookies = true;
     red_req.site_for_cookies = copy(rinfo.new_site_for_cookies);
-    red_req.tainted_origin = untrusted_cross;
+    red_req.tainted_origin = rinfo.is_cross_origin || rinfo.is_scheme_downgrade;
     if !rinfo.clear_body && sent_req.body.len > 0 {
         http::set_request_body(red_req, sent_req.body);
     }
@@ -1583,6 +1583,7 @@ fn execute_one_transfer(
     let a = plan.arena[..];
     guard tr.url_count > 0 else { return 2; }
     var proxy_buf: u8[..256] = [];
+    defer core::secure_zeroize_slice(proxy_buf[..]);
     guard build_effective_proxy_url(plan, tr, proxy_buf) else {
         report_cli_msg(tr, "proxy URL or credentials exceed capacity");
         return 2;

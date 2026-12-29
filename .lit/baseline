@@ -636,14 +636,14 @@ cli/client.goose 1040 rfcwing_rfc::emit_transfer_output 216.00 0 0.00
 cli/client.goose 1074 rfcwing_rfc::build_transfer_metrics 9.00 0 0.00
 cli/client.goose 1101 rfcwing_rfc::finalize_single_error 1.00 0 0.00
 cli/client.goose 1124 rfcwing_rfc::execute_single_http_url 1369.00 0 0.00
-cli/client.goose 1254 rfcwing_rfc::follow_parallel_redirect 181.00 0 0.00
+cli/client.goose 1254 rfcwing_rfc::follow_parallel_redirect 256.00 0 0.00
 cli/client.goose 1332 rfcwing_rfc::consume_parallel_item 406.00 0 0.00
 cli/client.goose 1413 rfcwing_rfc::execute_parallel_batch_window 816.00 0 0.00
 cli/client.goose 1474 rfcwing_rfc::execute_parallel_transfer 76.00 0 0.00
 cli/client.goose 1495 rfcwing_rfc::make_transfer_client_config 1.00 0 0.00
 cli/client.goose 1548 rfcwing_rfc::execute_sequential_transfer 331.00 0 0.00
 cli/client.goose 1578 rfcwing_rfc::execute_one_transfer 225.00 0 0.00
-cli/client.goose 1630 rfcwing_rfc::execute_cli_plan 121.00 0 0.00
+cli/client.goose 1631 rfcwing_rfc::execute_cli_plan 121.00 0 0.00
 cli/main.goose 23 corewing_core::init_cli_color_default 4.00 0 0.00
 cli/main.goose 29 corewing_core::main 9.00 0 0.00
 cli/output.goose 64 rfcwing_rfc::extract_rfc5987_value 61.00 0 0.00

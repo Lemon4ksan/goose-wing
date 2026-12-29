@@ -1114,6 +1114,20 @@ fn test_security_findings_888_to_891(t: lit::T&) {
         );
         sub.assert_true(ok_same && r_same.status_code == 200, "same-origin 307 followed");
         sub.assert_bytes_eq(r_same.final_method[..], "POST", "same-origin 307 kept POST");
+
+        // #893: HTTPS -> HTTP downgrade clears creds even with --location-trusted
+        let _ = client::mock_route(pr_sess, "GET", "http://origin-a.test/plain", 401, "auth-required");
+        client::add_mock_header(pr_sess, "WWW-Authenticate", "Basic realm=\"plain\"");
+        var br_down = client::new_batch_request("GET", "https://origin-a.test/start", "");
+        http::set_header(br_down.headers, "Authorization", "Bearer tok");
+        var r_down = http::Response { status_code: 302, .. };
+        http::set_header(r_down.headers, "Location", "http://origin-a.test/plain");
+        let tr_trusted = TransferSpec { follow_redirects: true, location_trusted: true, .. };
+        let ok_down = follow_parallel_redirect(
+            tr_trusted, pr_sess, "https://origin-a.test/start", br_down, r_down, r_arena, r_err,
+        );
+        sub.assert_true(ok_down && r_down.status_code == 401, "scheme downgrade did not send creds");
+        sub.assert_true(pr_sess.creds.has_credentials, "session creds restored after downgrade hop");
     };
 }
 

@@ -1896,10 +1896,10 @@ manually.
 
 ## lock-order
 
-- [tls/backend_pure_internal.goose:1753](../../tls/backend_pure_internal.goose#L1753):
+- [tls/backend_pure_internal.goose:1767](../../tls/backend_pure_internal.goose#L1767):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
-- [tls/backend_pure_internal.goose:1986](../../tls/backend_pure_internal.goose#L1986):
+- [tls/backend_pure_internal.goose:2000](../../tls/backend_pure_internal.goose#L2000):
   ensure IO buffer before acquiring CIPHER_SLOTS so lock order stays ENDPOINT ->
   CIPHER.
 
@@ -1943,10 +1943,10 @@ manually.
 
 ## masque-uri-zone-and-range
 
-- [net/tunnel_internal.goose:628](../../net/tunnel_internal.goose#L628) (`decode_connect_udp_target_host`):
+- [net/tunnel_internal.goose:631](../../net/tunnel_internal.goose#L631) (`decode_connect_udp_target_host`):
   Rejects raw ':' and decoded '%' (blocking zone IDs like %253A) per RFC 9298
   Section 3; omitting breaks URI target parsing.
-- [net/tunnel_internal.goose:743](../../net/tunnel_internal.goose#L743) (`is_valid_ip_range`):
+- [net/tunnel_internal.goose:746](../../net/tunnel_internal.goose#L746) (`is_valid_ip_range`):
   Enforces start_ip <= end_ip for ROUTE_ADVERTISEMENT entries; removing installs
   inverted RFC 9484 Section 4.7.3 ranges.
 
@@ -2175,7 +2175,7 @@ manually.
 
 ## pool-slot-reclaim
 
-- [net/pool.goose:889](../../net/pool.goose#L889) (`register_connection`):
+- [net/pool.goose:888](../../net/pool.goose#L888) (`register_connection`):
   Reclaims closed or idle slots at pool cap 64 and returns -1 when all slots are
   active to prevent starvation.
 
@@ -2294,9 +2294,9 @@ manually.
 
 ## pure-tls-scaling
 
-- [tls/backend_pure_internal.goose:1938](../../tls/backend_pure_internal.goose#L1938):
+- [tls/backend_pure_internal.goose:1952](../../tls/backend_pure_internal.goose#L1952):
   Seal app-data outside global TLS_LOCK_* once `in_step` pins this slot.
-- [tls/backend_pure_internal.goose:2335](../../tls/backend_pure_internal.goose#L2335):
+- [tls/backend_pure_internal.goose:2349](../../tls/backend_pure_internal.goose#L2349):
   Decrypt app-data records outside global TLS_LOCK_* once `in_step` pins this
   slot.
 
@@ -2470,7 +2470,7 @@ manually.
 
 ## reassembly-overhead
 
-- [tls/backend_pure_internal.goose:1271](../../tls/backend_pure_internal.goose#L1271) (`pure_decrypt_one_hs_record_buf`):
+- [tls/backend_pure_internal.goose:1273](../../tls/backend_pure_internal.goose#L1273) (`pure_decrypt_one_hs_record_buf`):
   Checks decrypted dec_len against hs_plain capacity after AEAD open; checking
   pre-decrypt ciphertext length rejects valid near-cap multi-record flights (RFC
   8446 Section 5.1).
@@ -2930,7 +2930,7 @@ manually.
 
 ## tls-app-fatal-alert
 
-- [tls/backend_pure_internal.goose:2008](../../tls/backend_pure_internal.goose#L2008) (`pure_seal_app_fatal_alert`):
+- [tls/backend_pure_internal.goose:2022](../../tls/backend_pure_internal.goose#L2022) (`pure_seal_app_fatal_alert`):
   Sets slot.last_alert and seals an RFC 8446 Section 6.2 encrypted fatal alert
   onto io.wire_out before latching fatal closure so peers receive the exact
   alert code.
@@ -2969,7 +2969,7 @@ manually.
 
 ## tls-fatal-latch
 
-- [tls/backend_pure_internal.goose:2193](../../tls/backend_pure_internal.goose#L2193) (`mark_pure_slot_fatal`):
+- [tls/backend_pure_internal.goose:2207](../../tls/backend_pure_internal.goose#L2207) (`mark_pure_slot_fatal`):
   Latches slot.stage=Failed alongside slot.peer_closed, cs.peer_closed, and
   cs.fatal_closed so write_app and close_notify refuse sealing after fatal read
   errors (RFC 8446 Section 6.2).
