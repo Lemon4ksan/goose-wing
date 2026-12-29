@@ -62,7 +62,7 @@ namespace wire = wing_wire;
 
 Add `url` and `crypto` only when the selected dotted subsystems need them (for
 example, `wing_base` + `wing_base.dns` needs only `goose_core`).
-`wing_base.build` registers all 14 platform C11 shims so any subsystem
+`wing_base.build` registers all 15 platform C11 shims so any subsystem
 combination links on Linux, macOS, and Windows.
 
 Available dotted entrypoints under `wing_base`:
@@ -96,12 +96,12 @@ Every root pairs with a `.build` file listing the C11 shims it compiles:
 | Entrypoint | Namespace | `goose-core` | `goose-url` | `goose-crypto` | C shims | Best for |
 | :--- | :--- | :--- | :--- | :--- | ---: | :--- |
 | [`wing.goose`](wing.goose) | `wing` | Yes | Yes | Yes | 14 | Full client, server, TLS, H1-H3, QUIC, gRPC |
-| [`wing_base.goose`](wing_base.goose) | `wing_core` | Yes | Per subsys | Per subsys | 14 | Anchor for dotted `wing_base.<subsys>` imports |
+| [`wing_base.goose`](wing_base.goose) | `wing_core` | Yes | Per subsys | Per subsys | 15 | Anchor for dotted `wing_base.<subsys>` imports |
 | [`wing_core.goose`](wing_core.goose) | `wing_core` | Yes | Yes | Yes | 5 | Core I/O, compression, crypto, time, GCRA |
 | [`wing_tls.goose`](wing_tls.goose) | `wing_tls` | Yes | Yes | Yes | 7 | Sans-IO TLS 1.3, X.509/PKI, ECH, ML-KEM-768 |
 | [`wing_http2.goose`](wing_http2.goose) | `wing_http2` | Yes | Yes | Yes | 5 | Sans-IO HTTP/2 framing, HPACK, stream FSM |
 | [`wing_auth.goose`](wing_auth.goose) | `wing_auth` | Yes | Yes | Yes | 6 | JWT/JWS/JWE, JWKS, PKCE, DPoP, Digest, ACME |
-| [`wing_h1_crypto.goose`](wing_h1_crypto.goose) | `wing_h1_crypto` | Yes | Yes | Yes | 7/OS | HTTP/1.1 + TCP with CSPRNG and CT helpers |
+| [`wing_h1_crypto.goose`](wing_h1_crypto.goose) | `wing_h1`, `wing_core` | Yes | Yes | Yes | 7/OS | HTTP/1.1 + TCP with CSPRNG and CT helpers |
 | [`wing_h1.goose`](wing_h1.goose) | `wing_h1` | Yes | Yes | No | 6/OS | Minimal HTTP/1.1 client/server with TCP |
 | [`wing_dns.goose`](wing_dns.goose) | `wing_dns` | Yes | No | No | 1 | DNS wire codec, SVCB/HTTPS, DoH, DoT, cache |
 | [`wing_spar.goose`](wing_spar.goose) | `wing_spar` | Yes | No | No | 1 | Zero-global, zero-`[>..]` Sans-IO H1/H2 slice |
