@@ -278,6 +278,7 @@ fn dial_live_via_proxy(
     guard purl.valid && purl.hostname().len > 0 && (is_socks || is_http) else { return -1, false; }
 
     var socks_ip_buf: u8[..128] = [];
+    var socks_port:   u16       = target_port;
     if is_socks && pscheme == "socks5" {
         // Defense(socks5-ssrf): Resolve and enforce SsrfGuardPolicy, resolve_overrides,
         // DoH/DoT, and ip_family before dialing the SOCKS5 proxy.
@@ -289,6 +290,7 @@ fn dial_live_via_proxy(
         guard http::ok(dns_err) else { return -1, false; }
         for &c in candidates {
             guard socks_ip_buf.try_set(c.ip[..]) else { return -1, false; }
+            if c.port > 0 { socks_port = c.port; }
             break;
         }
         guard socks_ip_buf.len > 0 else { return -1, false; }
@@ -306,7 +308,7 @@ fn dial_live_via_proxy(
     if is_socks {
         let socks_target = if pscheme == "socks5h" { target_host } else { socks_ip_buf[..] };
         return dial_live_socks5_proxy(
-            pfd, pscheme == "socks5h", socks_target, target_port, puser[..], ppass[..], timeout_ms,
+            pfd, pscheme == "socks5h", socks_target, socks_port, puser[..], ppass[..], timeout_ms,
         );
     }
 
@@ -993,10 +995,13 @@ fn sse_recv_event(conn: SseConn&, out_ev: realtime::SseEvent&, timeout_ms: u32 =
         if pop_pending_sse_event(conn, out_ev) { return 1; }
         if conn.failed { return -1; }
         guard conn.open else { return 0; }
-        let now_ns = core::monotonic_now().as_nanos();
-        let elapsed_ms = if now_ns > start_ns { (now_ns - start_ns) / 1000000 } else { 0 };
-        guard elapsed_ms < budget_ms else { return -2; }
-        let rem_ms = (budget_ms - elapsed_ms) as u32;
+        var rem_ms: u32 = 0;
+        if budget_ms > 0 {
+            let now_ns = core::monotonic_now().as_nanos();
+            let elapsed_ms = if now_ns > start_ns { (now_ns - start_ns) / 1000000 } else { 0 };
+            guard elapsed_ms < budget_ms else { return -2; }
+            rem_ms = (budget_ms - elapsed_ms) as u32;
+        }
         let rd = read_sse_wire_chunk(conn, chunk, rem_ms);
         if rd != 1 { return rd; }
     }

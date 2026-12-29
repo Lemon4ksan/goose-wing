@@ -777,13 +777,61 @@ fn throttle_download_rate(
     }
 }
 
+fn apply_stream_decompression_policy(
+    tr:      const TransferSpec&,
+    sess:    const client::Client&,
+    res:     http::Response&,
+    out_err: http::Error&,
+) -> i64 {
+    let strict_dec = sess.strict_content_decoding || sess.verify_content_digest;
+    let max_decomp = if sess.max_response_body_bytes > 0 { sess.max_response_body_bytes } else { 16777216 };
+    let now_sec = div_euclid(client::effective_clock_us(sess), 1000000);
+    let ok_dec, limit_hit = http::decode_body_with_dictionary_checked(
+        res, sess.dict_cache, now_sec, max_decomp,
+    );
+    if limit_hit {
+        res.body.clear();
+        out_err = http::make_error(
+            rfc::STATUS_CONTENT_TOO_LARGE,
+            "protocol",
+            "ERR_RESPONSE_BODY_TOO_LARGE: response body exceeds max_response_body_bytes",
+        );
+        report_cli_error(tr, out_err);
+        return 63;
+    }
+    if !ok_dec && strict_dec {
+        res.body.clear();
+        out_err = http::make_error(
+            rfc::STATUS_BAD_GATEWAY,
+            "protocol",
+            "ERR_CONTENT_DECODING_FAILED: content-encoding decompression failed",
+        );
+        report_cli_error(tr, out_err);
+        return map_http_error_to_curl_exit(out_err);
+    }
+    if strict_dec && http::has_header(res.headers, rfc::HEADER_REPR_DIGEST) &&
+        !http::verify_response_repr_digest(res) {
+        res.body.clear();
+        out_err = http::make_error(
+            rfc::STATUS_BAD_GATEWAY,
+            "protocol",
+            "ERR_CONTENT_DECODING_FAILED: response digest verification failed",
+        );
+        report_cli_error(tr, out_err);
+        return map_http_error_to_curl_exit(out_err);
+    }
+    return 0;
+}
+
 fn drain_compressed_stream(
-    tr:        const TransferSpec&,
-    sess:      client::Client&,
-    stream:    client::ResponseStream&,
-    out_path:  const u8[:],
-    res:       http::Response&,
-    out_bytes: i64&,
+    tr:         const TransferSpec&,
+    sess:       client::Client&,
+    stream:     client::ResponseStream&,
+    out_path:   const u8[:],
+    resume_off: i64,
+    res:        http::Response&,
+    out_bytes:  i64&,
+    out_err:    http::Error&,
 ) -> i64 {
     defer client::close_response_stream(sess, stream);
     out_bytes = 0;
@@ -806,14 +854,15 @@ fn drain_compressed_stream(
         res.body.append(chunk[..n]);
         throttle_download_rate(t0_ns, out_bytes, tr.limit_rate, tr.timeout_ms);
     }
-    let _ = http::decode_body(res);
+    let dec_rc = apply_stream_decompression_policy(tr, sess, res, out_err);
+    if dec_rc != 0 { return dec_rc; }
     out_bytes = res.body.len;
     if tr.max_filesize > 0 && res.body.len > tr.max_filesize {
         report_cli_msg(tr, "maximum file size exceeded");
         return 63;
     }
     if out_path.len > 0 {
-        guard write_buffered_output_file(tr, out_path, res, 0) else { return 23; }
+        guard write_buffered_output_file(tr, out_path, res, resume_off) else { return 23; }
     }
     return 0;
 }
@@ -958,7 +1007,9 @@ fn try_streaming_transfer(
 
     let has_ce = http::get_header(stream.headers, "Content-Encoding").len > 0;
     if tr.compressed && has_ce {
-        let d_rc = drain_compressed_stream(tr, sess, stream, out_path[..], out_res, out_bytes);
+        let d_rc = drain_compressed_stream(
+            tr, sess, stream, out_path[..], resume_off, out_res, out_bytes, out_err,
+        );
         if d_rc == 0 && out_path.len == 0 { out_emit_decoded = true; }
         return true, d_rc;
     }
@@ -1107,6 +1158,7 @@ fn execute_single_http_url(
     var arena = http::OverflowArena { .. };
     defer http::reset_overflow_arena(arena);
 
+    let start_us = client::effective_clock_us(sess);
     let t0_ns = core::monotonic_now().as_nanos();
     var emit_decoded = false;
     let streamed, st_rc = try_streaming_transfer(
@@ -1193,21 +1245,20 @@ fn execute_single_http_url(
         BodyOutputMode.EmitBody
     };
     emit_transfer_output(plan, tr, sess, req, res, arena, metrics, out_path[..], bmode);
-    append_har_entry_from_transfer(req, res, arena, url_str, elapsed_ms, dl_bytes, har_entries);
+    append_har_entry_from_transfer(req, res, arena, url_str, start_us, elapsed_ms, dl_bytes, har_entries);
     return exit_code;
 }
 
 // ---- Parallel Batch Execution (-Z) -----------------------------------------
 
 fn follow_parallel_redirect(
-    tr:         const TransferSpec&,
-    sess:       client::Client&,
-    u_str:      const u8[:],
-    req_method: const u8[:],
-    req_body:   const u8[:],
-    res:        http::Response&,
-    out_arena:  http::OverflowArena&,
-    out_err:    http::Error&,
+    tr:        const TransferSpec&,
+    sess:      client::Client&,
+    u_str:     const u8[:],
+    sent_req:  const client::BatchRequest&,
+    res:       http::Response&,
+    out_arena: http::OverflowArena&,
+    out_err:   http::Error&,
 ) -> bool {
     guard tr.follow_redirects && res.status_code >= 300 && res.status_code < 400 &&
         sess.max_redirects > 0 else {
@@ -1216,7 +1267,7 @@ fn follow_parallel_redirect(
     let loc = res.header("Location");
     guard loc.len > 0 else { return true; }
     let rinfo = client::compute_redirect_info(
-        req_method,
+        sent_req.method[..],
         res.status_code,
         u_str,
         loc,
@@ -1225,19 +1276,55 @@ fn follow_parallel_redirect(
         client::RedirectOptions { post_redirect_keep_mask: tr.post_redirect_keep_mask, .. },
     );
     guard rinfo.error == client::RedirectError.None && rinfo.new_url.valid else {
+        out_err = http::make_error(rfc::STATUS_BAD_REQUEST, "redirect", "invalid redirect");
         return false;
     }
+    let untrusted_cross = rinfo.is_cross_origin && !tr.location_trusted;
     var red_req = http::new_request(rinfo.new_method[..], rinfo.new_url.href[..]);
-    if !rinfo.clear_body && req_body.len > 0 {
-        http::set_request_body(red_req, req_body);
+    http::copy_headers(sent_req.headers, red_req.headers);
+    client::sanitize_headers_on_redirect(
+        red_req.headers,
+        rinfo,
+        client::RedirectSanitizeOptions {
+            cors_mode:                   false,
+            tainted_origin:              untrusted_cross,
+            enable_referer:              sess.enable_referer,
+            trusted_location_forwarding: tr.location_trusted,
+        },
+    );
+    client::apply_custom_redirect_strip(
+        red_req.headers,
+        rinfo.is_cross_origin,
+        sess.custom_redirect_strip_policy,
+    );
+    let orig_u, _ = url::parse(u_str);
+    if orig_u.valid {
+        red_req.has_initiator = true;
+        red_req.initiator = url::origin(orig_u);
     }
+    red_req.has_site_for_cookies = true;
+    red_req.site_for_cookies = copy(rinfo.new_site_for_cookies);
+    red_req.tainted_origin = untrusted_cross;
+    if !rinfo.clear_body && sent_req.body.len > 0 {
+        http::set_request_body(red_req, sent_req.body);
+    }
+    // Defense(parallel-redirect-creds): Clear shared session creds across untrusted cross-origin hops
+    // so a different host cannot receive Basic/Digest auth via execute_request_with_arena.
+    let saved_has_creds = sess.creds.has_credentials;
+    if untrusted_cross { sess.creds.has_credentials = false; }
     let saved_max = sess.max_redirects;
     sess.max_redirects = max(0, saved_max - 1);
-    defer { sess.max_redirects = saved_max; };
+    defer {
+        sess.max_redirects = saved_max;
+        sess.creds.has_credentials = saved_has_creds;
+    };
     http::reset_overflow_arena(out_arena);
     let next_res, next_err = client::execute_request_with_arena(sess, red_req, out_arena);
     out_err = next_err;
     res = copy(next_res);
+    if res.final_method.len == 0 {
+        let _ = res.final_method.try_set(rinfo.new_method[..]);
+    }
     res.redirect_count += 1;
     return out_err.ok();
 }
@@ -1249,6 +1336,7 @@ fn consume_parallel_item(
     result:      const client::BatchResult&,
     sent_req:    const client::BatchRequest&,
     resume_off:  i64,
+    start_us:    i64,
     k:           i64,
     u_idx:       i64,
     har_entries: u8[>..]&,
@@ -1284,9 +1372,7 @@ fn consume_parallel_item(
     res.body.append(client::batch_body(result, k));
 
     var red_err = http::Error { .. };
-    if !follow_parallel_redirect(
-        tr, sess, u_str, sent_req.method[..], sent_req.body, res, arena, red_err,
-    ) {
+    if !follow_parallel_redirect(tr, sess, u_str, sent_req, res, arena, red_err) {
         report_cli_error(tr, red_err);
         let ec = map_http_error_to_curl_exit(red_err);
         return finalize_single_error(
@@ -1320,7 +1406,7 @@ fn consume_parallel_item(
         u_str, out_path[..], res, red_err, 0, res.body.len, -1, rc, u_idx,
     );
     emit_transfer_output(plan, tr, sess, empty_req, res, arena, m, out_path[..], bmode);
-    append_har_entry_from_transfer(empty_req, res, arena, u_str, 0, res.body.len, har_entries);
+    append_har_entry_from_transfer(empty_req, res, arena, u_str, start_us, 0, res.body.len, har_entries);
     return rc;
 }
 
@@ -1372,12 +1458,13 @@ fn execute_parallel_batch_window(
     }
     result.items.clear();
     result.body_arena.clear();
+    let start_us = client::effective_clock_us(sess);
     let _ = client::send_batch(sess, reqs[..], result);
     for k in reqs.len {
         let r_off = if k >= 0 && k < resume_offs.len { resume_offs[k] } else { 0 };
         guard k >= 0 && k < reqs.len else { break; }
         let rc = consume_parallel_item(
-            plan, tr, sess, result, reqs[k], r_off, k, offset + k, har_entries,
+            plan, tr, sess, result, reqs[k], r_off, start_us, k, offset + k, har_entries,
         );
         if rc != 0 && first_err == 0 { first_err = rc; }
     }

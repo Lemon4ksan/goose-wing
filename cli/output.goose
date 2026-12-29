@@ -460,11 +460,28 @@ fn format_write_out_ext<B>(
 
 // ---- HAR 1.2 Archive Writer ------------------------------------------------
 
+fn format_cli_har_iso8601_us(start_us: i64, out: u8[>..]&) {
+    var ts: u8[..48] = [];
+    let t = core::unix_micro(start_us);
+    core::format_rfc3339(ts, t);
+    if ts.len > 0 && ts[ts.len - 1] == 'Z' {
+        ts.resize(ts.len - 1);
+    }
+    let ms = div_euclid(max(start_us, 0), 1000) % 1000;
+    let _ = ts.try_push('.');
+    let _ = ts.try_push(('0' + (div_euclid(ms, 100) as i32)) as u8);
+    let _ = ts.try_push(('0' + ((div_euclid(ms, 10) % 10) as i32)) as u8);
+    let _ = ts.try_push(('0' + ((ms % 10) as i32)) as u8);
+    let _ = ts.try_push('Z');
+    goose_core::format_json_string(out, ts[..]);
+}
+
 fn append_har_entry_from_transfer(
     req:         const http::Request&,
     res:         const http::Response&,
     arena:       const http::OverflowArena&,
     req_url:     const u8[:],
+    start_us:    i64,
     elapsed_ms:  u64,
     dl_bytes:    i64,
     har_entries: u8[>..]&,
@@ -480,7 +497,9 @@ fn append_har_entry_from_transfer(
     if har_entries.len > 0 {
         har_entries.push(',');
     }
-    har_entries.append("{\"time\":");
+    har_entries.append("{\"startedDateTime\":");
+    format_cli_har_iso8601_us(start_us, har_entries);
+    har_entries.append(",\"time\":");
     elapsed_ms.format_u64_dec(har_entries);
     har_entries.append(",\"request\":{\"method\":");
     goose_core::format_json_string(har_entries, eff_m);
@@ -500,7 +519,9 @@ fn append_har_entry_from_transfer(
     goose_core::format_json_string(har_entries, ct);
     har_entries.append("},\"bodySize\":");
     body_sz.format_i64_dec(har_entries);
-    har_entries.append("}}");
+    har_entries.append("},\"cache\":{},\"timings\":{\"send\":0,\"wait\":");
+    elapsed_ms.format_u64_dec(har_entries);
+    har_entries.append(",\"receive\":0}}");
 }
 
 fn write_har_archive(har_path: const u8[:], har_entries: const u8[:]) -> bool {

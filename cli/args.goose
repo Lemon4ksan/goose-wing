@@ -743,6 +743,24 @@ fn finalize_transfer_query_mode(plan: CliPlan&, ctx: ParseCtx&) -> bool {
     return true;
 }
 
+// RFC 3986 Section 3.1: Scheme - Checks for `ALPHA *(ALPHA / DIGIT / "+" / "-" / ".") "://"` at start.
+fn has_leading_url_scheme(s: const u8[:]) -> bool {
+    guard s.len >= 4 && goose_core::is_ascii_alpha(s[0]) else { return false; }
+    var i: i64 = 1;
+    let n = s.len;
+    while i >= 0 && i < n {
+        let b = s[i];
+        if b == ':' {
+            return i + 2 < n && s[i + 1] == '/' && s[i + 2] == '/';
+        }
+        let ok_ch = goose_core::is_ascii_alpha(b) || goose_core::is_ascii_digit(b) ||
+            b == '+' || b == '-' || b == '.';
+        guard ok_ch else { return false; }
+        i += 1;
+    }
+    return false;
+}
+
 fn expand_deferred_transfer_urls(plan: CliPlan&, ctx: ParseCtx&) -> bool {
     ctx.cur.url_start = plan.urls.len;
     ctx.cur.output_start = plan.outputs.len;
@@ -752,7 +770,7 @@ fn expand_deferred_transfer_urls(plan: CliPlan&, ctx: ParseCtx&) -> bool {
     for &u_sp, i in ctx.raw_urls {
         let raw_arg = span_view(plan.arena[..], u_sp);
         full.clear();
-        if !goose_core::contains(raw_arg, "://") {
+        if !has_leading_url_scheme(raw_arg) {
             full.append(if proto.len > 0 { proto } else { "http" });
             full.append("://");
         }

@@ -51,7 +51,7 @@ fn find_plan_header_value(
 
 fn is_managed_realtime_header(name: const u8[:], skip_subproto: bool) -> bool {
     if name.eq_ascii_fold("Host") || name.eq_ascii_fold("Authorization") ||
-        name.eq_ascii_fold("Last-Event-ID") {
+        name.eq_ascii_fold("Last-Event-ID") || name.eq_ascii_fold("Connection") {
         return true;
     }
     return skip_subproto && name.eq_ascii_fold("Sec-WebSocket-Protocol");
@@ -221,6 +221,8 @@ fn execute_sse_client_cmd(
         let rc = client::sse_recv_event(sse_conn, ev, wait_ms);
         if rc == 0 { return 0; }
         if rc == -2 {
+            let _, still_has_time = realtime_remaining_ms(deadline_ns, 10000);
+            if still_has_time { continue; }
             if !tr.silent || tr.show_error { write_stderr("wing: SSE receive timed out\n"); }
             return 28;
         }
@@ -377,6 +379,10 @@ fn execute_ws_client_cmd(
         let rc = realtime::ws_recv_frame(ws_conn, out_op, payload, wait_ms);
         if rc == 0 { return 0; }
         if rc == -2 {
+            if deadline_ns > 0 {
+                let _, still_has_time = realtime_remaining_ms(deadline_ns, 2000);
+                if still_has_time { continue; }
+            }
             if !tr.silent || tr.show_error { write_stderr("wing: WebSocket receive timed out\n"); }
             return 28;
         }

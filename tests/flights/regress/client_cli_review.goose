@@ -1025,6 +1025,96 @@ fn test_security_findings_888_to_891(t: lit::T&) {
         let _ = delete_file("tmp_cli_nested/sub");
         let _ = delete_file("tmp_cli_nested");
     };
+
+    t.run("CodeRabbit round-2: scheme, Connection, HAR 1.2, strict decode, resume, parallel redirect") { sub =>
+        // 5087392637: '://' inside query string does not suppress default scheme prefix
+        var p_qs = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_qs);
+        let argv_qs = ["wing", "example.com/redirect?next=https://dest.test/", "https://ex.test/a"];
+        sub.assert_true(parse_cli_plan(argv_qs[..], p_qs), "query :// URL parsed");
+        sub.assert_eq(p_qs.urls.len, 2, "two URLs stored");
+        sub.assert_bytes_eq(
+            span_view(p_qs.arena[..], p_qs.urls[0]),
+            "http://example.com/redirect?next=https://dest.test/",
+            "default http:// prepended despite query ://",
+        );
+        sub.assert_bytes_eq(
+            span_view(p_qs.arena[..], p_qs.urls[1]),
+            "https://ex.test/a",
+            "leading scheme preserved",
+        );
+
+        // 5087392695: managed Connection header filtered before realtime handshake
+        sub.assert_true(is_managed_realtime_header("Connection", false), "Connection filtered");
+        var p_rt = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_rt);
+        let argv_rt = ["wing", "-H", "Connection: close", "-H", "X-Custom: ok", "http://ex.test/sse"];
+        sub.assert_true(parse_cli_plan(argv_rt[..], p_rt), "realtime plan parsed");
+        var rt_hdrs: u8[>..] = [];
+        build_realtime_extra_headers(p_rt, p_rt.transfers[0], false, rt_hdrs);
+        sub.assert_false(goose_core::contains(rt_hdrs[..], "Connection"), "Connection omitted");
+        sub.assert_true(goose_core::contains(rt_hdrs[..], "X-Custom: ok"), "custom header kept");
+
+        // 5087392684: HAR 1.2 entry includes startedDateTime, cache, timings
+        var har_req = http::new_request("GET", "http://ex.test/har");
+        var har_res = http::Response { status_code: 200, .. };
+        var har_arena = http::OverflowArena { .. };
+        var har_buf: u8[>..] = [];
+        append_har_entry_from_transfer(har_req, har_res, har_arena, "http://ex.test/har", 1700000000000000, 42, 7, har_buf);
+        sub.assert_true(goose_core::contains(har_buf[..], "\"startedDateTime\":\"2023-11-14T"), "HAR startedDateTime");
+        sub.assert_true(goose_core::contains(har_buf[..], "\"cache\":{}"), "HAR cache object");
+        sub.assert_true(goose_core::contains(har_buf[..], "\"timings\":{\"send\":0,\"wait\":42,\"receive\":0}"), "HAR timings");
+
+        // 5087392646: strict decoding rejects invalid gzip and clears body
+        var dec_sess = client::new_client(client::Config { strict_content_decoding: true, .. });
+        var bad_gz = http::Response { status_code: 200, .. };
+        http::set_header(bad_gz.headers, "Content-Encoding", "gzip");
+        bad_gz.body.append("not-valid-gzip");
+        var dec_err = http::Error { .. };
+        let tr_dec = TransferSpec { strict_decoding: true, .. };
+        let dec_rc = apply_stream_decompression_policy(tr_dec, dec_sess, bad_gz, dec_err);
+        sub.assert_true(dec_rc != 0 && !dec_err.ok() && bad_gz.body.len == 0, "invalid gzip rejected in strict mode");
+
+        // 5087392653: write_buffered_output_file with resume_off appends 206 body
+        let tmp_res = "tmp_cli_resume_206.bin";
+        defer { let _ = delete_file(tmp_res); };
+        sub.require_true(write_file(tmp_res, "ABCD"), "resume seed written");
+        var res206 = http::Response { status_code: 206, .. };
+        res206.body.append("EFGH");
+        let tr_empty = TransferSpec { .. };
+        sub.assert_true(write_buffered_output_file(tr_empty, tmp_res, res206, 4), "206 append ok");
+        var got_res: u8[>..] = [];
+        sub.assert_true(read_file(tmp_res, got_res) && got_res[..] == "ABCDEFGH", "resumed bytes appended");
+
+        // 5087392673 & 5087392663: parallel cross-origin redirect does not leak creds; same-origin keeps method
+        var pr_sess = client::new_client(client::Config { .. });
+        sub.assert_true(pr_sess.set_credentials("alice", "pw"), "session creds set");
+        let _ = client::mock_route(pr_sess, "GET", "http://origin-b.test/final", 401, "auth-required");
+        client::add_mock_header(pr_sess, "WWW-Authenticate", "Basic realm=\"b\"");
+        var br_cross = client::new_batch_request("GET", "http://origin-a.test/start", "");
+        http::set_header(br_cross.headers, "Authorization", "Bearer tok");
+        var r_cross = http::Response { status_code: 302, .. };
+        http::set_header(r_cross.headers, "Location", "http://origin-b.test/final");
+        var r_arena = http::OverflowArena { .. };
+        var r_err = http::Error { .. };
+        let tr_red = TransferSpec { follow_redirects: true, .. };
+        let ok_cross = follow_parallel_redirect(
+            tr_red, pr_sess, "http://origin-a.test/start", br_cross, r_cross, r_arena, r_err,
+        );
+        sub.assert_true(ok_cross && r_cross.status_code == 401, "untrusted cross-origin hop did not send creds");
+        sub.assert_true(pr_sess.creds.has_credentials, "session creds restored after cross-origin hop");
+
+        let _ = client::mock_route(pr_sess, "POST", "http://origin-a.test/step2", 200, "kept");
+        var br_same = client::new_batch_request("POST", "http://origin-a.test/step1", "body");
+        http::set_header(br_same.headers, "Content-Type", "application/json");
+        var r_same = http::Response { status_code: 307, .. };
+        http::set_header(r_same.headers, "Location", "http://origin-a.test/step2");
+        let ok_same = follow_parallel_redirect(
+            tr_red, pr_sess, "http://origin-a.test/step1", br_same, r_same, r_arena, r_err,
+        );
+        sub.assert_true(ok_same && r_same.status_code == 200, "same-origin 307 followed");
+        sub.assert_bytes_eq(r_same.final_method[..], "POST", "same-origin 307 kept POST");
+    };
 }
 
 fn run() -> i32 {
