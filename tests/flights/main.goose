@@ -23,7 +23,7 @@ import wing.h1.router;
 import wing.h1.pipeline;
 import wing.h1.client;
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 
 import regress.anti_cut_corners;

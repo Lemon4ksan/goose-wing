@@ -19,7 +19,7 @@
 namespace wing_h1;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import core.io.ring;
 import .transport;
 import .wire;

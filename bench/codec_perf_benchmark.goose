@@ -13,7 +13,7 @@
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "..";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
@@ -486,7 +486,7 @@ fn bench_aes128_gcm(
     for _ in iters {
         let tag, ok = core::aes128_gcm_seal_inplace(key16, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += tag[0] + work[0];
+        checksum += (tag[0] as u64) + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
@@ -531,7 +531,7 @@ fn bench_aes256_gcm(
     for _ in iters {
         let tag, ok = core::aes256_gcm_seal_inplace(key32, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += tag[0] + work[0];
+        checksum += (tag[0] as u64) + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
@@ -576,7 +576,7 @@ fn bench_chacha20_poly1305(
     for _ in iters {
         let tag, ok = core::chacha20_poly1305_seal_inplace(key32, nonce, work[..], aad[..]);
         assert(ok);
-        checksum += tag[0] + work[0];
+        checksum += (tag[0] as u64) + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);
@@ -658,7 +658,7 @@ fn bench_aes_gcm_prepared(
     for _ in iters {
         let tag, n, ok = core::aes_gcm_seal_prepared_inplace(ctx, nonce, work[..], aad[..]);
         assert(ok && n == AEAD_RECORD_SIZE);
-        checksum += tag[0] + work[0];
+        checksum += (tag[0] as u64) + work[0];
     }
     let dt_seal = core::elapsed(w_seal);
     let total_bytes = goose_core::mul_sat_u64(iters as u64, AEAD_RECORD_SIZE as u64);

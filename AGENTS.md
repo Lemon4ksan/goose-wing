@@ -16,7 +16,7 @@ form the `goose-wing` rulebook. Both load into `<user_rules>`; keep each under
 
 | Package | Namespace / CLI | Scope |
 |---|---|---|
-| `Lemon4ksan/goose-core@v0.1.0` | `goose_core::` | Zero-global bytes, SWAR, trim/split, dec/hex codec, UTF-8, JSON, checked/sat math, endian, `WyRand`, CRC32 |
+| `Lemon4ksan/goose-core@v0.1.2` | `goose_core::` | Zero-global bytes, SWAR, trim/split, dec/hex codec, UTF-8, JSON, checked/sat math, endian, `WyRand`, CRC32 |
 | `Lemon4ksan/goose-url@v0.1.0` | `url::` | WHATWG URL parse/origin/query, IDNA/NFC, IP/CIDR, PSL DAFSA, 3-tier SSRF (`url::SsrfPolicy`, `ssrf_check*`) |
 | `Lemon4ksan/goose-path@v0.1.0` | `goose_path::` | Path helpers (`cli/`) |
 | `Lemon4ksan/goose-cli@v0.1.0` | `cli::` | CLI arg/terminal helpers (`cli/`) |

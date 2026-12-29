@@ -20,7 +20,7 @@
 namespace wing_http;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import core;
 import .headers.lexical;
 import .mime;

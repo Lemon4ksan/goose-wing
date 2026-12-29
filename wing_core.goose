@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Collision-free Goose Core Systems Library entrypoint (bytes, math, time, compress, crypto, io, ufcs).
-// Preferred over `core.goose` for external consumers importing `Lemon4ksan/goose-core@v0.1.0`,
+// Preferred over `core.goose` for external consumers importing `Lemon4ksan/goose-core@v0.1.2`,
 // avoiding package-root collision with `goose-core`'s `core/` subdirectory.
 namespace wing_core;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 
 import core.math;

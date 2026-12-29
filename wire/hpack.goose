@@ -17,7 +17,7 @@
 namespace wing_wire;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import core.ufcs_base;
 import rfc.h2;
 import rfc.http;

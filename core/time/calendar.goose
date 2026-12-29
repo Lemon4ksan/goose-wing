@@ -5,7 +5,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 // Gregorian calendar month. `month_number` maps variants to 1..12; `month_name` and
 // `month_short_name` return English full and 3-letter names (matching HTTP-date IMF-fixdate).
