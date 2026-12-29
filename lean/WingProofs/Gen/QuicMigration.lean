@@ -56,6 +56,21 @@ def can_send__QuicPath__u64 (path : QuicPath) (bytes_to_send : UInt64) : Res Boo
   let limit := (← path_amplification_limit path.bytes_received)
   return (path.bytes_sent + bytes_to_send) <= limit
 
+def ct_eq_diff_simd (bytes_a : Array UInt8) (bytes_b : Array UInt8) : Res (Int64 × UInt8) := do
+  let n := Hiss.len bytes_a
+  if !((n == (Hiss.len bytes_b)) && (n >= 64)) then
+    return (0, 0)
+  let mut diff : UInt8 := 0
+  let mut i : Int64 := 0
+  while (i >= 0) && (i <= (n - 32)) do
+    let a_blk := (← Hiss.slice bytes_a i (i + 32))
+    let b_blk := (← Hiss.slice bytes_b i (i + 32))
+    for _h0 in [0 : Hiss.rangeCount (0) (32)] do
+      let j : Int64 := (0) + Int64.ofNat _h0
+      diff := diff ||| ((← Hiss.get a_blk j) ^^^ (← Hiss.get b_blk j))
+    i := i + (32)
+  return (i, diff)
+
 def read_le_u32 (data : Array UInt8) (offset : Int64) : Res UInt32 := do
   if !((offset >= 0) && (offset <= ((Hiss.len data) - 4))) then
     return 0
@@ -65,18 +80,20 @@ def read_le_u32 (data : Array UInt8) (offset : Int64) : Res UInt32 := do
 def ct_eq_bytes_bit (bytes_a : Array UInt8) (bytes_b : Array UInt8) : Res UInt8 := do
   if !((Hiss.len bytes_a) == (Hiss.len bytes_b)) then
     return 0
-  let words := (← Hiss.div (Hiss.len bytes_a) 4)
-  let mut diff_accum : UInt32 := 0
-  for _h0 in [0 : Hiss.rangeCount (0) (words)] do
-    let w : Int64 := (0) + Int64.ofNat _h0
-    let off := w * 4
-    diff_accum := diff_accum ||| ((← read_le_u32 bytes_a off) ^^^ (← read_le_u32 bytes_b off))
-  let tail_off := words * 4
-  if !((tail_off >= 0) && ((Hiss.len bytes_a) == (Hiss.len bytes_b))) then
-    return 0
+  let mut off : Int64 := 0
   let mut tail_accum : UInt8 := 0
-  for _h1 in [0 : Hiss.rangeCount (tail_off) (Hiss.len bytes_a)] do
-    let i : Int64 := (tail_off) + Int64.ofNat _h1
+  if (Hiss.len bytes_a) >= 64 then
+    let (next_off, diff_simd) := (← ct_eq_diff_simd bytes_a bytes_b)
+    off := next_off
+    tail_accum := diff_simd
+  let mut diff_accum : UInt32 := 0
+  while ((off >= 0) && (off <= ((Hiss.len bytes_a) - 4))) && ((Hiss.len bytes_a) == (Hiss.len bytes_b)) do
+    diff_accum := diff_accum ||| ((← read_le_u32 bytes_a off) ^^^ (← read_le_u32 bytes_b off))
+    off := off + (4)
+  if !((off >= 0) && ((Hiss.len bytes_a) == (Hiss.len bytes_b))) then
+    return 0
+  for _h0 in [0 : Hiss.rangeCount (off) (Hiss.len bytes_a)] do
+    let i : Int64 := (off) + Int64.ofNat _h0
     tail_accum := tail_accum ||| ((← Hiss.get bytes_a i) ^^^ (← Hiss.get bytes_b i))
   let total_diff := diff_accum ||| (Hiss.cast tail_accum : UInt32)
   let non_zero := Hiss.shr (total_diff ||| (0 - total_diff)) 31

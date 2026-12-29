@@ -521,12 +521,88 @@ fn test_v08_chacha20_xor_inplace_and_append() {
     assert(ok);
 }
 
+fn blake3_feed_1k(h: core::Blake3Hasher&, data: const u8[:]) {
+    var off: i64 = 0;
+    while off < data.len {
+        let take = min(1024, data.len - off);
+        core::blake3_update(h, data[off..off + take]);
+        off += take;
+    }
+}
+
+fn test_simd_blake3_and_ct_eq() {
+    let lens: i64[7] = [1024, 8191, 8192, 8193, 16384, 16385, 65536];
+    let key:  u8[32] = [0x42; 32];
+    let ctx = "goose-wing simd blake3 derive test";
+    var data: u8[>..] = [];
+    for sz in lens {
+        data.resize(sz, 0);
+        for i in sz { data[i] = ((i * 37 + 13) & 0xFF) as u8; }
+
+        let d_fast = core::blake3(data[..]);
+        var h_ref = core::blake3_hasher_new();
+        blake3_feed_1k(h_ref, data[..]);
+        let d_ref = core::blake3_finalize(h_ref);
+        assert(core::ct_eq_tag32(d_fast, d_ref));
+
+        let k_fast = core::blake3_keyed_hash(key, data[..]);
+        var hk_ref = core::blake3_hasher_new_keyed(key);
+        blake3_feed_1k(hk_ref, data[..]);
+        let k_ref = core::blake3_finalize(hk_ref);
+        assert(core::ct_eq_tag32(k_fast, k_ref));
+
+        let dk_fast = core::blake3_derive_key(ctx, data[..]);
+        var hd_ref = core::blake3_hasher_new_derive_key(ctx);
+        blake3_feed_1k(hd_ref, data[..]);
+        let dk_ref = core::blake3_finalize(hd_ref);
+        assert(core::ct_eq_tag32(dk_fast, dk_ref));
+    }
+
+    // Unaligned multi-chunk streaming (100 + 20000 + 500) matches 1 KiB reference feed.
+    data.resize(20600, 0);
+    for i in data.len { data[i] = ((i * 19 + 7) & 0xFF) as u8; }
+    var h_un = core::blake3_hasher_new();
+    core::blake3_update(h_un, data[..100]);
+    core::blake3_update(h_un, data[100..20100]);
+    core::blake3_update(h_un, data[20100..]);
+    var h_ref2 = core::blake3_hasher_new();
+    blake3_feed_1k(h_ref2, data[..]);
+    let u_fast = core::blake3_finalize(h_un);
+    let u_ref = core::blake3_finalize(h_ref2);
+    assert(core::ct_eq_tag32(u_fast, u_ref));
+
+    // CT equality SIMD: equal and single-bit mismatch across lengths and offsets.
+    let ct_lens:  i64[10] = [0, 1, 31, 32, 33, 63, 64, 65, 128, 256];
+    let bad_idxs: i64[8]  = [0, 15, 31, 32, 63, 64, 127, 255];
+    var a: u8[>..] = [];
+    var b: u8[>..] = [];
+    for sz in ct_lens {
+        a.resize(sz, 0);
+        b.resize(sz, 0);
+        for i in sz {
+            let v = ((i * 11 + 5) & 0xFF) as u8;
+            a[i] = v;
+            b[i] = v;
+        }
+        assert(core::ct_eq_bytes(a[..], b[..]));
+        for idx in bad_idxs {
+            if idx < sz {
+                b[idx] ^= 0x01;
+                assert(!core::ct_eq_bytes(a[..], b[..]));
+                b[idx] ^= 0x01;
+            }
+        }
+    }
+    print("SIMD_BLAKE3_AND_CT_EQ: true\n");
+}
+
 fn run_cycle2() -> i32 {
     test_cab_c2_01_x509_chain_and_parser();
     test_cab_c2_02_cookie_samesite_and_psl();
     test_cab_c2_03_crypto_jar_and_cors();
     test_cab_c2_04_jwe_and_device_grant();
     test_v08_chacha20_xor_inplace_and_append();
+    test_simd_blake3_and_ct_eq();
     return 0;
 }
 

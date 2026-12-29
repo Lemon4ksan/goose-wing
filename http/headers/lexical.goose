@@ -300,9 +300,37 @@ checkfree fn is_valid_header_name_h2(name: const u8[:]) -> bool {
     return true;
 }
 
+// Branchless 32-byte SIMD field-value validator (RFC 9110 Section 5.5).
+// Bit 7 of each lane is 1 iff the byte is CTL (other than HTAB) or DEL (0x7F).
+checkfree simd fn hdr_val_valid_blocks_simd(val: const u8[:]) -> i64, bool {
+    let n = val.len;
+    var i:   i64    = 0;
+    var acc: u8[32] = [0; 32];
+    while i >= 0 && i <= n - 32 {
+        let blk = val[i..i + 32];
+        for j in 32 {
+            let b = blk[j];
+            let lt20 = (b - 0x20) & (~b);
+            let eq09 = ~((b - 0x09) | (0x09 - b));
+            let eq7f = ~((b - 0x7F) | (0x7F - b));
+            acc[j] |= (lt20 & (~eq09)) | eq7f;
+        }
+        i += 32;
+    }
+    var bad: u8 = 0;
+    for j in 32 { bad |= acc[j]; }
+    return i, (bad & 0x80) == 0;
+}
+
 checkfree fn is_valid_header_value(val: const u8[:]) -> bool {
     let n = val.len;
     var i: i64 = 0;
+    // Dispatch SIMD above 128 B so short headers stay on the 64-bit SWAR fast path.
+    if n >= 128 {
+        let next_i, ok_simd = hdr_val_valid_blocks_simd(val);
+        guard ok_simd else { return false; }
+        i = next_i;
+    }
     while i >= 0 && i <= n - 8 {
         let w = goose_core::read_le_u64(val, i);
         if goose_core::swar_has_ctl_or_del(w) { break; }

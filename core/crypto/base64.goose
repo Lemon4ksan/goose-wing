@@ -80,6 +80,95 @@ inline fn base64_encode_tail<B>(
     return true;
 }
 
+// Constant-time unit-stride Base64/Base64URL sextet block encoder (96 B -> 128 B, zero LUT).
+checkfree simd fn base64_encode_96_simd(
+    src: const u8[:],
+    sx:  u8[128]&,
+    dst: u8[128]&,
+    d62: u8,
+    d63: u8,
+) {
+    guard src.len >= 96 else { return; }
+    var i: i64 = 0;
+    var o: i64 = 0;
+    for _ in 32 {
+        guard i >= 0 && i <= src.len - 3 && o >= 0 && o <= sx.len - 4 else { break; }
+        let b0 = src[i];
+        let b1 = src[i + 1];
+        let b2 = src[i + 2];
+        sx[o] = b0 >> 2;
+        sx[o + 1] = ((b0 & 0x03) << 4) | (b1 >> 4);
+        sx[o + 2] = ((b1 & 0x0F) << 2) | (b2 >> 6);
+        sx[o + 3] = b2 & 0x3F;
+        i += 3;
+        o += 4;
+    }
+    for k in 128 {
+        let x = sx[k];
+        let ge26: u8 = 0 - ((25 - x) >> 7);
+        let ge52: u8 = 0 - ((51 - x) >> 7);
+        let eq62: u8 = 0 - (~((x - 62) | (62 - x)) >> 7);
+        let eq63: u8 = 0 - (~((x - 63) | (63 - x)) >> 7);
+        dst[k] = x + 65 + (ge26 & 6) - (ge52 & 75) + (eq62 & d62) + (eq63 & d63);
+    }
+}
+
+fn base64_encode_simd_chunks<B>(
+    data:   const u8[:],
+    groups: i64,
+    d62:    u8,
+    d63:    u8,
+    out:    B&,
+) -> i64, bool {
+    var sx:  u8[128] = [0; 128];
+    var dst: u8[128] = [0; 128];
+    defer secure_zeroize_slice(sx[..]);
+    defer secure_zeroize_slice(dst[..]);
+    var g: i64 = 0;
+    while g + 32 <= groups {
+        let off = g * 3;
+        guard off >= 0 && off <= data.len - 96 else { break; }
+        base64_encode_96_simd(data[off..off + 96], sx, dst, d62, d63);
+        guard out.try_append(dst[..]) else { return g, false; }
+        g += 32;
+    }
+    return g, true;
+}
+
+fn base64_encode_tail_groups<B>(
+    data:       const u8[:],
+    start_g:    i64,
+    rem_groups: i64,
+    ch62:       u32,
+    ch63:       u32,
+    out:        B&,
+) -> bool {
+    var small:    u8[32] = [0; 32];
+    var max_used: i64    = 0;
+    defer if max_used > 0 && max_used <= small.len {
+        secure_zeroize_slice(small[..max_used]);
+    };
+    var done: i64 = 0;
+    while done < rem_groups {
+        let take = min(8, rem_groups - done);
+        let batch_bytes = take * 4;
+        guard batch_bytes >= 0 && batch_bytes <= small.len else { return false; }
+        if batch_bytes > max_used { max_used = batch_bytes; }
+        for r in take {
+            let n = goose_core::read_be_u24(data, (start_g + done + r) * 3);
+            let o = r * 4;
+            guard o >= 0 && o + 4 <= small.len else { return false; }
+            small[o] = base64_encode_common_sextet(n >> 18, ch62, ch63);
+            small[o + 1] = base64_encode_common_sextet(n >> 12, ch62, ch63);
+            small[o + 2] = base64_encode_common_sextet(n >> 6, ch62, ch63);
+            small[o + 3] = base64_encode_common_sextet(n, ch62, ch63);
+        }
+        guard out.try_append(small[..batch_bytes]) else { return false; }
+        done += take;
+    }
+    return true;
+}
+
 fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
@@ -88,16 +177,22 @@ fn base64_encode_common<B>(data: const u8[:], ch62: u32, ch63: u32, padded: bool
         secure_zeroize_buf_tail(out, saved_len);
         out.resize(saved_len);
     };
-    var chunk: u8[4] = [0; 4];
-    defer secure_zeroize_slice(chunk[..]);
     let groups = data.len / 3;
-    for g in groups {
-        let n = goose_core::read_be_u24(data, g * 3);
-        chunk[0] = base64_encode_common_sextet(n >> 18, ch62, ch63);
-        chunk[1] = base64_encode_common_sextet(n >> 12, ch62, ch63);
-        chunk[2] = base64_encode_common_sextet(n >> 6, ch62, ch63);
-        chunk[3] = base64_encode_common_sextet(n, ch62, ch63);
-        guard out.try_append(chunk[..]) else { return false; }
+    var g: i64 = 0;
+    if groups >= 32 {
+        let next_g, ok_simd = base64_encode_simd_chunks(
+            data,
+            groups,
+            (ch62 as u8) - 58,
+            (ch63 as u8) - 59,
+            out,
+        );
+        guard ok_simd else { return false; }
+        g = next_g;
+    }
+    let rem_groups = groups - g;
+    if rem_groups > 0 {
+        guard base64_encode_tail_groups(data, g, rem_groups, ch62, ch63, out) else { return false; }
     }
     let tail_off = groups * 3;
     guard tail_off >= 0 && tail_off <= data.len else { return false; }
@@ -157,6 +252,120 @@ inline fn base64_decode_tail<B>(tail: const u8[:], ch62: u32, ch63: u32, out: B&
     return true;
 }
 
+// Constant-time unit-stride Base64/Base64URL block decoder (128 B -> 96 B, zero LUT).
+checkfree simd fn base64_decode_128_simd(
+    src:   const u8[:],
+    sv:    u8[128]&,
+    bad_v: u8[128]&,
+    dst:   u8[96]&,
+    ch62:  u8,
+    ch63:  u8,
+) -> u8 {
+    guard src.len >= 128 else { return 0xFF; }
+    for k in 128 {
+        let c = src[k];
+        let d_up = c - 65;
+        let m_up: u8 = 0 - (((d_up - 26) & (~d_up)) >> 7);
+        let d_lo = c - 97;
+        let m_lo: u8 = 0 - (((d_lo - 26) & (~d_lo)) >> 7);
+        let d_num = c - 48;
+        let m_num: u8 = 0 - (((d_num - 10) & (~d_num)) >> 7);
+        let m_62:  u8 = 0 - (~((c - ch62) | (ch62 - c)) >> 7);
+        let m_63:  u8 = 0 - (~((c - ch63) | (ch63 - c)) >> 7);
+        bad_v[k] = ~(m_up | m_lo | m_num | m_62 | m_63);
+        sv[k] = (m_up & d_up) | (m_lo & (c - 71)) | (m_num & (c + 4)) | (m_62 & 62) | (m_63 & 63);
+    }
+    var bad_or: u8 = 0;
+    for k in 128 { bad_or |= bad_v[k]; }
+    var i: i64 = 0;
+    var o: i64 = 0;
+    for _ in 32 {
+        guard i >= 0 && i <= sv.len - 4 && o >= 0 && o <= dst.len - 3 else { break; }
+        let v0 = sv[i];
+        let v1 = sv[i + 1];
+        let v2 = sv[i + 2];
+        let v3 = sv[i + 3];
+        dst[o] = (v0 << 2) | (v1 >> 4);
+        dst[o + 1] = ((v1 & 0x0F) << 4) | (v2 >> 2);
+        dst[o + 2] = ((v2 & 0x03) << 6) | v3;
+        i += 4;
+        o += 3;
+    }
+    return bad_or;
+}
+
+fn base64_decode_simd_chunks<B>(
+    encoded:  const u8[:],
+    data_len: i64,
+    groups:   i64,
+    c62:      u8,
+    c63:      u8,
+    out:      B&,
+) -> i64, bool {
+    // Defense(b64-decode-zeroize): Wipe SIMD decode scratch on every exit path.
+    var sv:    u8[128] = [0; 128];
+    var bad_v: u8[128] = [0; 128];
+    var dst:   u8[96]  = [0; 96];
+    defer secure_zeroize_slice(sv[..]);
+    defer secure_zeroize_slice(bad_v[..]);
+    defer secure_zeroize_slice(dst[..]);
+    var g:       i64 = 0;
+    var bad_acc: u8  = 0;
+    while g + 32 <= groups {
+        let off = g * 4;
+        guard off >= 0 && off <= data_len - 128 else { break; }
+        bad_acc |= base64_decode_128_simd(encoded[off..off + 128], sv, bad_v, dst, c62, c63);
+        guard bad_acc == 0 else { return g, false; }
+        out.append(dst[..]);
+        g += 32;
+    }
+    return g, true;
+}
+
+fn base64_decode_tail_groups<B>(
+    encoded:    const u8[:],
+    data_len:   i64,
+    start_g:    i64,
+    rem_groups: i64,
+    ch62:       u32,
+    ch63:       u32,
+    out:        B&,
+) -> bool {
+    var small:    u8[24] = [0; 24];
+    var max_used: i64    = 0;
+    defer if max_used > 0 && max_used <= small.len {
+        secure_zeroize_slice(small[..max_used]);
+    };
+    var done: i64 = 0;
+    while done < rem_groups {
+        let take = min(8, rem_groups - done);
+        let batch_bytes = take * 3;
+        guard batch_bytes >= 0 && batch_bytes <= small.len else { return false; }
+        if batch_bytes > max_used { max_used = batch_bytes; }
+        for r in take {
+            let off = (start_g + done + r) * 4;
+            let end = off + 4;
+            guard off >= 0 && end >= off && end <= data_len else { break; }
+            let blk = encoded[off..end];
+            guard blk.len == 4 else { break; }
+            let v0 = base64_decode_sextet(blk[0], ch62, ch63);
+            let v1 = base64_decode_sextet(blk[1], ch62, ch63);
+            let v2 = base64_decode_sextet(blk[2], ch62, ch63);
+            let v3 = base64_decode_sextet(blk[3], ch62, ch63);
+            guard (v0 | v1 | v2 | v3) >= 0 else { return false; }
+            let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
+            let o = r * 3;
+            guard o >= 0 && o + 3 <= small.len else { return false; }
+            small[o] = ((n >> 16) & 0xFF) as u8;
+            small[o + 1] = ((n >> 8) & 0xFF) as u8;
+            small[o + 2] = (n & 0xFF) as u8;
+        }
+        out.append(small[..batch_bytes]);
+        done += take;
+    }
+    return true;
+}
+
 fn base64_decode_common<B>(
     encoded:     const u8[:],
     ch62:        u32,
@@ -172,24 +381,24 @@ fn base64_decode_common<B>(
     let groups = data_len / 4;
     let dec_len = groups * 3 + (if rem == 2 { 1 } else if rem == 3 { 2 } else { 0 });
     guard crypto_buf_has_room(out, dec_len) else { return b64_fail(out, saved_len); }
-    // Defense(b64-decode-zeroize): Wipe hoisted 3-byte decode scratch on every exit path.
-    var tri: u8[3] = [0; 3];
-    defer secure_zeroize_slice(tri[..]);
-    for g in groups {
-        let off = g * 4;
-        let end = off + 4;
-        guard off >= 0 && end >= off && end <= data_len else { break; }
-        let blk = encoded[off..end];
-        let v0 = base64_decode_sextet(blk[0], ch62, ch63);
-        let v1 = base64_decode_sextet(blk[1], ch62, ch63);
-        let v2 = base64_decode_sextet(blk[2], ch62, ch63);
-        let v3 = base64_decode_sextet(blk[3], ch62, ch63);
-        guard (v0 | v1 | v2 | v3) >= 0 else { return b64_fail(out, saved_len); }
-        let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
-        tri[0] = ((n >> 16) & 0xFF) as u8;
-        tri[1] = ((n >> 8) & 0xFF) as u8;
-        tri[2] = (n & 0xFF) as u8;
-        out.append(tri[..]);
+    var g: i64 = 0;
+    if groups >= 32 {
+        let next_g, ok_simd = base64_decode_simd_chunks(
+            encoded,
+            data_len,
+            groups,
+            ch62 as u8,
+            ch63 as u8,
+            out,
+        );
+        guard ok_simd else { return b64_fail(out, saved_len); }
+        g = next_g;
+    }
+    let rem_groups = groups - g;
+    if rem_groups > 0 {
+        guard base64_decode_tail_groups(encoded, data_len, g, rem_groups, ch62, ch63, out) else {
+            return b64_fail(out, saved_len);
+        }
     }
     let tail_off = groups * 4;
     guard tail_off >= 0 && tail_off <= data_len else { return b64_fail(out, saved_len); }

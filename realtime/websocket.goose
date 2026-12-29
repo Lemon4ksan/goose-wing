@@ -38,22 +38,40 @@ namespace realtime_internal = wing_realtime_internal;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
+// Overlap-safe 64-byte SIMD shifted unmask kernel for WebSocket payloads (RFC 6455 Section 5.3).
+checkfree simd fn ws_unmask_shift_blocks_simd(
+    frame:       u8[:],
+    header_len:  i64,
+    payload_len: i64,
+    mask_key:    const u8[4]&,
+) -> i64 {
+    guard payload_len >= 64 && header_len > 0 && header_len <= frame.len else { return 0; }
+    guard payload_len <= frame.len - header_len else { return 0; }
+    var mk: u8[64] = [0; 64];
+    for j in 64 { mk[j] = mask_key[j & 3]; }
+    var tmp: u8[64] = [0; 64];
+    var i:   i64    = 0;
+    while i >= 0 && i <= payload_len - 64 {
+        let src_off = header_len + i;
+        guard src_off >= 0 && src_off <= frame.len - 64 && i <= frame.len - 64 else { break; }
+        let src_blk = frame[src_off..src_off + 64];
+        for j in 64 { tmp[j] = src_blk[j] ^ mk[j]; }
+        let dst_blk = frame[i..i + 64];
+        for j in 64 { dst_blk[j] = tmp[j]; }
+        i += 64;
+    }
+    return i;
+}
+
 // In-place zero-copy unmasking that shifts the unmasked payload back over the frame header
 // (uWebSockets unmaskImprecise8). Overwrites header directly in slice and returns payload slice.
 fn unmask_websocket_shifted(frame: u8[:], header_len: i64, payload_len: i64, mask_key: const u8[4]&) -> u8[:] {
     guard payload_len > 0 && header_len > 0 && header_len <= frame.len && payload_len <= frame.len - header_len else {
         return frame[..0];
     }
-    let m32_be = ((mask_key[0] as u64) << 24) |
-                 ((mask_key[1] as u64) << 16) |
-                 ((mask_key[2] as u64) << 8) |
-                 mask_key[3];
-    let m64_be = (m32_be << 32) | m32_be;
     var i: i64 = 0;
-    while i + 8 <= payload_len {
-        let w = goose_core::read_be_u64(frame, header_len + i);
-        goose_core::write_be_u64_at(frame, i, w ^ m64_be);
-        i += 8;
+    if payload_len >= 64 {
+        i = ws_unmask_shift_blocks_simd(frame, header_len, payload_len, mask_key);
     }
     while i < payload_len {
         let src_i = header_len + i;
@@ -80,12 +98,43 @@ struct WsFrameHeader {
     header_len:  u16   = 0,
 }
 
-// In-place SWAR 64-bit/32-bit XOR masking loop (RFC 6455 Section 5.3).
-// Vectorizes payload masking in pure Goose using 4x-unrolled 64-bit word iterations without heap allocations
-// or out-of-bounds reads.
+// Contiguous 64-byte SIMD XOR masking kernel (RFC 6455 Section 5.3).
+checkfree simd fn ws_mask_blocks_simd(data: u8[:], mask_key: const u8[4]&) -> i64 {
+    let n = data.len;
+    guard n >= 256 else { return 0; }
+    var mk: u8[64] = [0; 64];
+    let k0 = mask_key[0];
+    let k1 = mask_key[1];
+    let k2 = mask_key[2];
+    let k3 = mask_key[3];
+    var o: i64 = 0;
+    for _ in 16 {
+        guard o >= 0 && o <= mk.len - 4 else { break; }
+        mk[o] = k0;
+        mk[o + 1] = k1;
+        mk[o + 2] = k2;
+        mk[o + 3] = k3;
+        o += 4;
+    }
+    var i: i64 = 0;
+    while i >= 0 && i <= n - 64 {
+        let blk = data[i..i + 64];
+        for j in 64 { blk[j] ^= mk[j]; }
+        i += 64;
+    }
+    return i;
+}
+
+// In-place SIMD + SWAR 64-bit/32-bit XOR masking loop (RFC 6455 Section 5.3).
 fn apply_mask_in_place(data: u8[:], mask_key: const u8[4]&) {
     let n = data.len;
     guard n > 0 else { return; }
+
+    var i: i64 = 0;
+    // Dispatch AVX2/AVX-512 kernel above 512 B to amortize CPUID dispatch and mk[64] setup.
+    if n >= 512 {
+        i = ws_mask_blocks_simd(data, mask_key);
+    }
 
     let m32_be = ((mask_key[0] as u64) << 24) |
                  ((mask_key[1] as u64) << 16) |
@@ -93,9 +142,6 @@ fn apply_mask_in_place(data: u8[:], mask_key: const u8[4]&) {
                  mask_key[3];
     let m64_be = (m32_be << 32) | m32_be;
 
-    var i: i64 = 0;
-
-    // 4x-unrolled 64-bit SWAR loop: process 32 bytes per iteration
     while i + 32 <= n {
         goose_core::write_be_u64_at(data, i, goose_core::read_be_u64(data, i) ^ m64_be);
         goose_core::write_be_u64_at(data, i + 8, goose_core::read_be_u64(data, i + 8) ^ m64_be);
@@ -104,19 +150,16 @@ fn apply_mask_in_place(data: u8[:], mask_key: const u8[4]&) {
         i += 32;
     }
 
-    // 64-bit SWAR loop: process 8 bytes per iteration
     while i + 8 <= n {
         goose_core::write_be_u64_at(data, i, goose_core::read_be_u64(data, i) ^ m64_be);
         i += 8;
     }
 
-    // 32-bit SWAR tail: process remaining 4 bytes if present
     if i + 4 <= n {
         goose_core::write_be_u32_at(data, i, goose_core::read_be_u32(data, i) ^ (m32_be as u32));
         i += 4;
     }
 
-    // Scalar byte-by-byte tail (0..3 bytes)
     while i < n {
         let mk_i = i & 3;
         guard i >= 0 && i < data.len && mk_i >= 0 && mk_i < mask_key.len else { break; }
