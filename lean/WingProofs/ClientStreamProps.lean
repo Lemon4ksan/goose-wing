@@ -13,8 +13,8 @@ namespace WingProofs.ClientStreamProps
 open Hiss
 open WingProofs.Gen.ClientStream
 
-#guard is_complete { state := ChunkedStreamState.Complete } == true
-#guard has_error { state := ChunkedStreamState.Complete } == false
+#guard is_complete { state := ChunkedStreamState.Complete, trailers := ({ } : HeaderMap) } == true
+#guard has_error { state := ChunkedStreamState.Complete, trailers := ({ } : HeaderMap) } == false
 #guard (client_window_on_ingress ({ } : ClientStreamWindow) 1000).1 == true
 #guard (client_window_on_ingress ({ } : ClientStreamWindow) 65537).1 == false
 #guard client_window_can_receive ({ } : ClientStreamWindow) == 65536
