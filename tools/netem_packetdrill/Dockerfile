@@ -4,7 +4,7 @@
 
 # Linux kernel tc netem (iproute2) + Google packetdrill testbed for goose-wing.
 # Requires --cap-add=NET_ADMIN when executing kernel tc qdisc or TUN packetdrill.
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1

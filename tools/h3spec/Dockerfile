@@ -4,7 +4,7 @@
 
 # Multi-stage image building kazu-yamamoto/h3spec alongside goose-wing's
 # HTTP/3 server (`tools/http3/server.goose`) and conformance probe runner.
-FROM haskell:9.6-slim AS h3spec-builder
+FROM haskell:9.6-slim@sha256:3abe1175a5466fe760ed90937b32b42be340281b6707dace6d5addea2148d05e AS h3spec-builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -22,7 +22,7 @@ RUN git clone --depth 1 https://github.com/kazu-yamamoto/h3spec.git /src/h3spec 
     cabal update && \
     cabal install exe:h3spec --install-method=copy --installdir=/usr/local/bin
 
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1

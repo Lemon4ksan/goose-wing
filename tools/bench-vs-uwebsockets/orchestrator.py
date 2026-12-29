@@ -11,6 +11,7 @@ Zero external pip dependencies (Standard Library only).
 
 import http.server
 import json
+import math
 import os
 import socket
 import socketserver
@@ -49,6 +50,15 @@ UWS_PORT = int(os.environ.get("UWS_PORT", "3002"))
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
+ALLOWED_SCENARIOS = {
+    "all": "all",
+    "multi_core_1m": "multi_core_1m",
+    "unbounded_burst": "unbounded_burst",
+    "pipelined": "pipelined",
+    "plaintext": "plaintext",
+    "json": "json",
+}
+
 
 def is_port_open(port):
     try:
@@ -78,8 +88,22 @@ class BenchmarkRequestHandler(http.server.SimpleHTTPRequestHandler):
     def handle_api_stream_cli(self):
         parsed = urllib.parse.urlparse(self.path)
         params = urllib.parse.parse_qs(parsed.query)
-        scenario = params.get("scenario", ["all"])[0]
-        duration = params.get("duration", ["4"])[0]
+        raw_scenario = params.get("scenario", ["all"])[0]
+        if raw_scenario not in ALLOWED_SCENARIOS:
+            self.send_error(400, "Invalid scenario")
+            return
+        scenario = ALLOWED_SCENARIOS[raw_scenario]
+
+        raw_duration = params.get("duration", ["4"])[0]
+        try:
+            duration_val = float(raw_duration)
+        except ValueError:
+            self.send_error(400, "Invalid duration")
+            return
+        if not math.isfinite(duration_val) or duration_val <= 0 or duration_val > 300:
+            self.send_error(400, "Duration out of range (0 < duration <= 300)")
+            return
+        duration = str(duration_val)
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
