@@ -742,6 +742,64 @@ fn random_bytes_32_checked(out: u8[32]&) -> bool {
     return true;
 }
 
+// Fills two 32-byte outputs in one entropy-pool lock, OS CSPRNG call, and clock read.
+fn random_bytes_64_checked(out_a: u8[32]&, out_b: u8[32]&) -> bool {
+    var committed = false;
+    defer if !committed {
+        core::secure_zeroize_32(out_a);
+        core::secure_zeroize_32(out_b);
+    };
+    if core::sim_rng_is_active() {
+        guard core::sim_rng_fill(out_a[..]) && core::sim_rng_fill(out_b[..]) else {
+            return false;
+        }
+        committed = true;
+        return true;
+    }
+    native_tls_state_lock(TLS_LOCK_ENTROPY_POOL);
+    defer native_tls_state_unlock(TLS_LOCK_ENTROPY_POOL);
+
+    var os_seed: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(os_seed);
+    guard native_tls_csprng_bytes(os_seed[..]) == 0 else {
+        core::secure_zeroize_32(tls::g_tls_entropy_pool);
+        tls::g_tls_entropy_counter = 0;
+        return false;
+    }
+    for i in 32 {
+        tls::g_tls_entropy_pool[i] ^= os_seed[i];
+    }
+
+    tls::g_tls_entropy_counter = goose_core::add_sat_u64(tls::g_tls_entropy_counter, 1);
+    let mono_ns = core::monotonic_now().nanos;
+    let wall_now = core::now();
+    let wall_sec = (max(0, wall_now.wall_sec) & 0x7FFFFFFFFFFFFFFF) as u64;
+    let wall_nsec = (max(0, wall_now.nsec) & 0x7FFFFFFF) as u32;
+
+    var mix: u8[64] = [0; 64];
+    defer core::secure_zeroize_64(mix);
+    core::ct_copy_bytes(mix[0..32], tls::g_tls_entropy_pool[..]);
+    goose_core::write_le_u64_at(mix[..], 32, tls::g_tls_entropy_counter);
+    goose_core::write_le_u64_at(mix[..], 40, mono_ns);
+    goose_core::write_le_u64_at(mix[..], 48, wall_sec);
+    goose_core::write_le_u32_at(mix[..], 56, wall_nsec);
+    mix[60] = 0x01;
+    let a = core::sha256(mix[..]);
+    mix[60] = 0x02;
+    let b = core::sha256(mix[..]);
+
+    core::ct_copy_bytes(mix[0..32], tls::g_tls_entropy_pool[..]);
+    mix[60] = 0x03;
+    for i in 32 {
+        mix[32 + i] ^= a[i] ^ b[i];
+    }
+    tls::g_tls_entropy_pool = core::sha256(mix[..]);
+    out_a = a;
+    out_b = b;
+    committed = true;
+    return true;
+}
+
 fn resolve_leaf_issuer_key_hash(
     chain_parsed: const tls::ParsedCert[..8]&,
     chain_slices: const (const u8[:])[..8]&,

@@ -1076,6 +1076,111 @@ fn test_reject_unknown_sni_alert() {
     // CHECK: PURE_REJECT_UNKNOWN_SNI: OK
 }
 
+fn test_coalesced_flight_and_fast_sni(fx: const SniTestFixtures&) {
+    var srv_cfg = tls::TlsBackendConfig {
+        kind:                  tls::TlsBackendKind.PureGoose,
+        is_server:             true,
+        defer_sni_credentials: true,
+        ..
+    };
+    var srv, sst = tls::tls_endpoint_open(srv_cfg);
+    assert(sst == tls::TlsBackendStatus.Ok);
+    defer tls::tls_endpoint_close(srv);
+
+    var cli_cfg = tls::TlsBackendConfig {
+        kind:                   tls::TlsBackendKind.PureGoose,
+        is_server:              false,
+        insecure_skip_verify:   true,
+        use_system_roots:       false,
+        enable_session_tickets: false,
+        ..
+    };
+    assert(cli_cfg.server_name.try_set("a.example.test"));
+    var cli, cst = tls::tls_endpoint_open(cli_cfg);
+    assert(cst == tls::TlsBackendStatus.Ok);
+    defer tls::tls_endpoint_close(cli);
+
+    assert(tls::tls_endpoint_step_handshake(cli) == tls::TlsBackendStatus.WantRead);
+    assert(drain_and_feed_wire(cli, srv));
+    assert(tls::tls_endpoint_step_handshake(srv) == tls::TlsBackendStatus.NeedSniCredentials);
+    assert(tls::tls_endpoint_set_server_credentials_pem(
+        srv, fx.ed_cert_pem[..], fx.ed_key_pem[..],
+    ) == tls::TlsBackendStatus.Ok);
+    assert(tls::tls_endpoint_step_handshake(srv) == tls::TlsBackendStatus.WantRead);
+
+    var wire: u8[16384] = [0; 16384];
+    let n_w, st_w = tls::tls_endpoint_drain_wire(srv, wire[..]);
+    assert(st_w == tls::TlsBackendStatus.Ok && n_w > 0);
+    // ServerHello (0x16) + CCS (0x14) + 1 coalesced encrypted flight record (0x17)
+    var off:       i64     = 0;
+    var rec_count: i64     = 0;
+    var rec_types: u8[..8] = [];
+    while off + 5 <= n_w {
+        let rt = wire[off];
+        let rlen = ((wire[off + 3] as i64) << 8) | wire[off + 4];
+        assert(rec_types.try_push(rt));
+        off += 5 + rlen;
+        rec_count += 1;
+    }
+    assert(off == n_w && rec_count == 3);
+    assert(rec_types[0] == 0x16 && rec_types[1] == 0x14 && rec_types[2] == 0x17);
+
+    let fed, st_f = tls::tls_endpoint_feed_wire(cli, wire[..n_w]);
+    assert(st_f == tls::TlsBackendStatus.Ok && fed == n_w);
+    assert(pump_until_established(cli, srv));
+
+    // Negative check: duplicate server_name extension rejected end-to-end on deferred-SNI server
+    var dup_srv, dup_sst = tls::tls_endpoint_open(srv_cfg);
+    assert(dup_sst == tls::TlsBackendStatus.Ok);
+    defer tls::tls_endpoint_close(dup_srv);
+    var dup_ch: u8[..512] = [];
+    let sni_a = "a.example.test";
+    let sni_ext_len = 2 + 1 + 2 + sni_a.len;
+    let exts_len = 2 * (4 + sni_ext_len);
+    let body_len = 2 + 32 + 1 + 2 + 2 + 1 + 1 + 2 + exts_len;
+    assert(dup_ch.try_push(0x01));
+    dup_ch.append_u24_be(body_len as u32);
+    dup_ch.append_u16_be(0x0303);
+    let r0: u8[32] = [0x11; 32];
+    assert(dup_ch.try_append(r0[..]));
+    assert(dup_ch.try_push(0));
+    dup_ch.append_u16_be(2);
+    dup_ch.append_u16_be(0x1301);
+    assert(dup_ch.try_push(1) && dup_ch.try_push(0));
+    dup_ch.append_u16_be(exts_len as u16);
+    for _ in 2 {
+        dup_ch.append_u16_be(rfc::TLS_EXT_SERVER_NAME);
+        dup_ch.append_u16_be(sni_ext_len as u16);
+        dup_ch.append_u16_be((1 + 2 + sni_a.len) as u16);
+        assert(dup_ch.try_push(0));
+        dup_ch.append_u16_be(sni_a.len as u16);
+        assert(dup_ch.try_append(sni_a));
+    }
+    var dup_rec: u8[..4096] = [];
+    wrap_hs_record(dup_ch[..], dup_rec);
+    let fed_dup, st_fdup = tls::tls_endpoint_feed_wire(dup_srv, dup_rec[..]);
+    assert(st_fdup == tls::TlsBackendStatus.Ok && fed_dup == dup_rec.len);
+    assert(tls::tls_endpoint_step_handshake(dup_srv) == tls::TlsBackendStatus.HandshakeError);
+    assert(tls::tls_endpoint_last_alert(dup_srv) == tls::Alert.IllegalParameter);
+
+    // Negative check: truncated ClientHello extension block rejected with DecodeError
+    var tr_srv, tr_sst = tls::tls_endpoint_open(srv_cfg);
+    assert(tr_sst == tls::TlsBackendStatus.Ok);
+    defer tls::tls_endpoint_close(tr_srv);
+    var tr_ch: u8[..512] = [];
+    assert(tr_ch.try_append(dup_ch[..dup_ch.len - 1]));
+    tr_ch[3] = (tr_ch.len - 4) as u8;
+    var tr_rec: u8[..4096] = [];
+    wrap_hs_record(tr_ch[..], tr_rec);
+    let fed_tr, st_ftr = tls::tls_endpoint_feed_wire(tr_srv, tr_rec[..]);
+    assert(st_ftr == tls::TlsBackendStatus.Ok && fed_tr == tr_rec.len);
+    assert(tls::tls_endpoint_step_handshake(tr_srv) == tls::TlsBackendStatus.HandshakeError);
+    assert(tls::tls_endpoint_last_alert(tr_srv) == tls::Alert.DecodeError);
+
+    print("COALESCED_FLIGHT_AND_FAST_SNI: OK");
+    // CHECK: COALESCED_FLIGHT_AND_FAST_SNI: OK
+}
+
 fn main() {
     var fx = SniTestFixtures { .. };
     init_fixtures(fx);
@@ -1084,4 +1189,5 @@ fn main() {
     test_client_sni_gating();
     test_blocking_prehandshake_sni(fx);
     test_reject_unknown_sni_alert();
+    test_coalesced_flight_and_fast_sni(fx);
 }
