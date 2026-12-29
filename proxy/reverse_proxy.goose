@@ -73,6 +73,7 @@ struct Config {
     trust_incoming_xff:          bool              = false,
     trusted_proxy_cidrs:         u8[..64][..8]     = [],
     forward_cache_groups:        bool              = false,
+    underscores_in_headers:      bool              = false,
     max_active_conns_per_target: i32               = 1024,
     enable_rate_limiting:        bool              = false,
     rate_limit_rps:              u64               = 100,

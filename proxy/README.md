@@ -33,7 +33,8 @@ struct UpstreamResponse {
 }
 struct Config {
     strip_hop_by_hop: bool, append_forwarded: bool, emit_rfc7239_forwarded: bool,
-    preserve_host: bool, trust_incoming_xff: bool, max_active_conns_per_target: i32,
+    preserve_host: bool, trust_incoming_xff: bool, forward_cache_groups: bool,
+    underscores_in_headers: bool, max_active_conns_per_target: i32,
     enable_rate_limiting: bool, rate_limit_rps: u64, rate_limit_burst: u64,
     forward_client_cert: bool, client_cert_der_len: i32, client_cert_der: u8[..4096],
     via_pseudonym: u8[..32], http_version: u8[..8]

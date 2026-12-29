@@ -716,6 +716,12 @@ inline fn should_forward_custom_entry(
 ) -> bool {
     if proxy::is_forwarded_metadata_header(name) { return false; }
     guard name.len > 0 else { return false; }
+    // Defense(underscore-header-smuggling): Drop request headers containing '_' by default
+    // (nginx `underscores_in_headers off`) so origins mapping '_' -> '-' cannot treat
+    // `Transfer_Encoding` or `Content_Length` as framing headers.
+    if !config.underscores_in_headers && goose_core::index_of_byte(name, '_') >= 0 {
+        return false;
+    }
     let b0 = name[0] | 32;
     if !config.forward_cache_groups && b0 == 'c' && is_cache_group_header(name) {
         return false;

@@ -441,7 +441,7 @@ manually.
 
 ## client-cert-der-bounds
 
-- [proxy/reverse_proxy.goose:156](../../proxy/reverse_proxy.goose#L156) (`append_proxy_client_cert_spill`):
+- [proxy/reverse_proxy.goose:157](../../proxy/reverse_proxy.goose#L157) (`append_proxy_client_cert_spill`):
   Clamps client_cert_der_len to client_cert_der.len before slicing; mismatched
   length metadata otherwise triggers a slice bounds abort.
 
@@ -1264,7 +1264,7 @@ manually.
 - [http2/connection.goose:635](../../http2/connection.goose#L635) (`validate_data_stream_state`):
   Rejects non-empty DATA frames on 205 and any DATA on 204/304/1xx responses
   (RFC 9113 §8.1.1, RFC 9110 §15.3.6); empty 205 completion DATA stays valid.
-- [proxy/h2_upstream.goose:1916](../../proxy/h2_upstream.goose#L1916) (`validate_up_data_stream_state`):
+- [proxy/h2_upstream.goose:1919](../../proxy/h2_upstream.goose#L1919) (`validate_up_data_stream_state`):
   Rejects upstream DATA frames on 204/205/304/1xx responses before queuing body
   events so the proxy cannot forward content for bodyless statuses.
 
@@ -2243,14 +2243,14 @@ manually.
 
 ## proxy-conn-host-authority
 
-- [proxy/headers_internal.goose:954](../../proxy/headers_internal.goose#L954) (`has_consistent_framing_headers_slices`):
+- [proxy/headers_internal.goose:960](../../proxy/headers_internal.goose#L960) (`has_consistent_framing_headers_slices`):
   Rejects Connection options naming
   content-length/transfer-encoding/host/max-forwards, brackets bare IPv6
   literals, and avoids duplicate :port.
 
 ## proxy-drop-metric
 
-- [proxy/reverse_proxy.goose:1309](../../proxy/reverse_proxy.goose#L1309) (`prepare_proxy_wire_impl`):
+- [proxy/reverse_proxy.goose:1310](../../proxy/reverse_proxy.goose#L1310) (`prepare_proxy_wire_impl`):
   Rolls back active_conns, clears out_wire, and increments total_dropped via
   defer on failure after target selection; otherwise aborted prepares leak
   active_conns and drift telemetry.
@@ -2263,20 +2263,20 @@ manually.
 
 ## proxy-location-control
 
-- [proxy/reverse_proxy.goose:1788](../../proxy/reverse_proxy.goose#L1788) (`try_rewrite_upstream_url`):
+- [proxy/reverse_proxy.goose:1789](../../proxy/reverse_proxy.goose#L1789) (`try_rewrite_upstream_url`):
   Rejects raw control/space bytes in rewritten redirects so a backend cannot
   turn stripped tabs into a scheme-relative cross-origin Location (RFC 9110
   §10.2.2).
 
 ## proxy-serialize-cl-check
 
-- [proxy/reverse_proxy.goose:611](../../proxy/reverse_proxy.goose#L611) (`serialize_upstream_request_spill`):
+- [proxy/reverse_proxy.goose:612](../../proxy/reverse_proxy.goose#L612) (`serialize_upstream_request_spill`):
   Propagates wire serialization bool failure to trigger active_conns rollback
   and rejects Content-Length != body.len before upstream send.
 
 ## proxy-via-xff-combined
 
-- [proxy/headers_internal.goose:1710](../../proxy/headers_internal.goose#L1710) (`inject_via_header_spill`):
+- [proxy/headers_internal.goose:1716](../../proxy/headers_internal.goose#L1716) (`inject_via_header_spill`):
   Combines multi-line Via (max 950 B) and X-Forwarded-For (max 1024 B) via
   get_combined_slices and fails closed on overflow.
 
@@ -3085,6 +3085,13 @@ manually.
   recycle_af_xdp_completions. Missing any return path permanently leaks UMEM
   frames.
 
+## underscore-header-smuggling
+
+- [proxy/headers_internal.goose:719](../../proxy/headers_internal.goose#L719):
+  Drop request headers containing '_' by default (nginx `underscores_in_headers
+  off`) so origins mapping '_' -> '-' cannot treat `Transfer_Encoding` or
+  `Content_Length` as framing headers.
+
 ## upgrade-smuggling
 
 - [server/reactor_async_internal.goose:913](../../server/reactor_async_internal.goose#L913) (`try_upgrade_async_h1_conn`):
@@ -3140,7 +3147,7 @@ manually.
 
 ## via-dedup-and-spoof
 
-- [proxy/reverse_proxy.goose:124](../../proxy/reverse_proxy.goose#L124) (`is_forwarded_metadata_header`):
+- [proxy/reverse_proxy.goose:125](../../proxy/reverse_proxy.goose#L125) (`is_forwarded_metadata_header`):
   Strips incoming Via and forwarding metadata before inject_via_header_spill
   appends the chained entry; otherwise raw and chained Via duplicate (RFC 9110
   Section 7.6.3).

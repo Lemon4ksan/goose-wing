@@ -2538,6 +2538,30 @@ fn pure_endpoint_set_server_credentials_pem(
     return tls::TlsBackendStatus.Ok;
 }
 
+// Rejects a PureGoose server endpoint paused at `ServerNeedSniCredentials`, queuing a fatal
+// TLS `unrecognized_name` (112) alert and releasing handshake state without re-locking.
+fn pure_endpoint_reject_sni(ep: tls::TlsEndpoint&) -> tls::TlsBackendStatus {
+    native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
+    defer native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
+    let idx = ep.pure_slot as i64;
+    guard idx >= 0 && idx < g_pure_tls_slots.len &&
+        is_live_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {
+        return tls::TlsBackendStatus.Closed;
+    }
+    let slot .= g_pure_tls_slots[idx].value;
+    guard slot.is_server && slot.stage == PureHsStage.ServerNeedSniCredentials else {
+        return tls::TlsBackendStatus.HandshakeError;
+    }
+    slot.defer_sni_credentials = false;
+    slot.last_alert = tls::Alert.UnrecognizedName;
+    pure_queue_fatal_alert_with_io(slot, ensure_pure_io_bufs(slot), tls::Alert.UnrecognizedName);
+    slot.stage = PureHsStage.Failed;
+    wipe_pure_hs_secrets(slot);
+    release_pure_hs_scratch(slot);
+    release_pure_server_signing_creds(slot);
+    return tls::TlsBackendStatus.HandshakeError;
+}
+
 fn pure_endpoint_peer_cert_der(ep: const tls::TlsEndpoint&) -> u8[..8192], bool {
     var out: u8[..8192] = [];
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);

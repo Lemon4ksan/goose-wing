@@ -228,6 +228,14 @@ fn tls_endpoint_set_server_credentials_pem(
     return tls_internal::pure_endpoint_set_server_credentials_pem(ep, cert_pem, key_pem);
 }
 
+// Rejects a deferred-SNI server endpoint paused at `TlsBackendStatus.NeedSniCredentials`
+// by queuing a fatal TLS `unrecognized_name` (112) alert (RFC 6066 Section 3).
+fn tls_endpoint_reject_sni(ep: TlsEndpoint&) -> TlsBackendStatus {
+    guard !ep.closed else { return TlsBackendStatus.Closed; }
+    guard ep.active_kind == TlsBackendKind.PureGoose else { return TlsBackendStatus.Unavailable; }
+    return tls_internal::pure_endpoint_reject_sni(ep);
+}
+
 // Returns the negotiated ALPN protocol name (empty if none was negotiated).
 fn tls_endpoint_selected_alpn(ep: const TlsEndpoint&) -> u8[..255] {
     var out: u8[..255] = [];

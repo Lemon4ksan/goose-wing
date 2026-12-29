@@ -1037,6 +1037,45 @@ fn test_client_sni_gating() {
     assert(tls::tls_endpoint_client_sni(srv).len == 0);
 }
 
+fn test_reject_unknown_sni_alert() {
+    var srv_cfg = tls::TlsBackendConfig {
+        kind:                  tls::TlsBackendKind.PureGoose,
+        is_server:             true,
+        defer_sni_credentials: true,
+        ..
+    };
+    var srv, srv_st = tls::tls_endpoint_open(srv_cfg);
+    assert(srv_st == tls::TlsBackendStatus.Ok);
+
+    let r_n: u8[32] = [0x41; 32];
+    let k_n: u8[32] = [0x42; 32];
+    let p_n = core::x25519_base_scalarmult(k_n);
+    var ch_msg: u8[..4096] = [];
+    build_custom_ch_msg(r_n, "unknown.example", true, p_n, ch_msg);
+    var rec: u8[..4096] = [];
+    wrap_hs_record(ch_msg[..], rec);
+
+    let fed, st_fed = tls::tls_endpoint_feed_wire(srv, rec[..]);
+    assert(st_fed == tls::TlsBackendStatus.Ok && fed == rec.len);
+    assert(tls::tls_endpoint_step_handshake(srv) == tls::TlsBackendStatus.NeedSniCredentials);
+    assert(tls::tls_endpoint_client_sni(srv)[..] == "unknown.example");
+
+    assert(tls::tls_endpoint_reject_sni(srv) == tls::TlsBackendStatus.HandshakeError);
+    assert(tls::tls_endpoint_last_alert(srv) == tls::Alert.UnrecognizedName);
+
+    var alert_wire: u8[64] = [0; 64];
+    let n_wire, st_wire = tls::tls_endpoint_drain_wire(srv, alert_wire[..]);
+    assert(st_wire == tls::TlsBackendStatus.Ok && n_wire == 7);
+    assert(alert_wire[0] == 0x15 && alert_wire[5] == 0x02 && alert_wire[6] == 112);
+
+    assert(tls::tls_endpoint_reject_sni(srv) == tls::TlsBackendStatus.HandshakeError);
+    tls::tls_endpoint_close(srv);
+    assert(tls::tls_endpoint_reject_sni(srv) == tls::TlsBackendStatus.Closed);
+
+    print("PURE_REJECT_UNKNOWN_SNI: OK");
+    // CHECK: PURE_REJECT_UNKNOWN_SNI: OK
+}
+
 fn main() {
     var fx = SniTestFixtures { .. };
     init_fixtures(fx);
@@ -1044,4 +1083,5 @@ fn main() {
     test_sans_io_prehandshake_sni(fx);
     test_client_sni_gating();
     test_blocking_prehandshake_sni(fx);
+    test_reject_unknown_sni_alert();
 }

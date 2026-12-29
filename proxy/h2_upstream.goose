@@ -863,6 +863,9 @@ fn should_skip_h2_req_header(
     if !proxy_cfg.forward_cache_groups && proxy_internal::is_cache_group_header(low_name) {
         return true;
     }
+    if !proxy_cfg.underscores_in_headers && goose_core::index_of_byte(low_name, '_') >= 0 {
+        return true;
+    }
     if rfc::is_connection_specific_header(low_name) || http::is_hop_by_hop_header_name(low_name) {
         return true;
     }
