@@ -7,7 +7,7 @@ runs:
     - name: Cache clutch v0.2.1 binary
       id: clutch_cache
       if: (runner.os == 'Linux' && runner.arch == 'X64') || (runner.os == 'macOS' && runner.arch == 'ARM64') || (runner.os == 'Windows' && runner.arch == 'X64')
-      uses: actions/cache@v4
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ${{ runner.temp }}/clutch-bin
         key: clutch-v0.2.1-release-v2-${{ runner.os }}-${{ runner.arch }}
@@ -67,21 +67,32 @@ runs:
       run: |
         set -euo pipefail
         BIN_DIR="${RUNNER_TEMP}/clutch-bin"
-        echo "${BIN_DIR}" >> "$GITHUB_PATH"
+        case "${BIN_DIR}" in
+          *$'\n'*|*$'\r'*) echo "ERROR: RUNNER_TEMP contains newline" >&2; exit 1 ;;
+        esac
+        cat <<EOF >> "$GITHUB_PATH"
+        ${BIN_DIR}
+        EOF
         if [ "${{ runner.os }}" = "Windows" ]; then
           CLUTCH_EXE="${BIN_DIR}/clutch.exe"
-          echo "CLUTCH_BIN=${CLUTCH_EXE}" >> "$GITHUB_ENV"
-          echo "CLUTCH_REAL_CC=gcc" >> "$GITHUB_ENV"
-          echo "GOOSE_CC=${CLUTCH_EXE}" >> "$GITHUB_ENV"
+          cat <<EOF >> "$GITHUB_ENV"
+        CLUTCH_BIN=${CLUTCH_EXE}
+        CLUTCH_REAL_CC=gcc
+        GOOSE_CC=${CLUTCH_EXE}
+        EOF
         elif [ "${{ runner.os }}" = "macOS" ]; then
           CLUTCH_EXE="${BIN_DIR}/clutch"
           chmod +x "${CLUTCH_EXE}"
-          echo "CLUTCH_BIN=${CLUTCH_EXE}" >> "$GITHUB_ENV"
-          echo "CLUTCH_REAL_CC=clang" >> "$GITHUB_ENV"
+          cat <<EOF >> "$GITHUB_ENV"
+        CLUTCH_BIN=${CLUTCH_EXE}
+        CLUTCH_REAL_CC=clang
+        EOF
         else
           CLUTCH_EXE="${BIN_DIR}/clutch"
           chmod +x "${CLUTCH_EXE}"
-          echo "CLUTCH_BIN=${CLUTCH_EXE}" >> "$GITHUB_ENV"
-          echo "CLUTCH_REAL_CC=gcc" >> "$GITHUB_ENV"
+          cat <<EOF >> "$GITHUB_ENV"
+        CLUTCH_BIN=${CLUTCH_EXE}
+        CLUTCH_REAL_CC=gcc
+        EOF
         fi
         "${CLUTCH_EXE}" version
