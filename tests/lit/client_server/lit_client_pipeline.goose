@@ -1229,20 +1229,21 @@ fn test_ssrf_ipv6() {
 }
 
 fn test_rfc8470_425() {
+    let pol = client::RetryPolicy { .. };
     var req_post = http::new_post("https://example.com/api");
     req_post.body.append("payload");
-    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_post, 0, false, 0, false));
+    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_post, 0, false, pol));
 
     var req_get = http::new_get("https://example.com/api");
-    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "GET", req_get, 0, false, 0, false));
+    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "GET", req_get, 0, false, pol));
 
     var req_idem = http::new_post("https://example.com/api");
     req_idem.body.append("payload");
     http::set_header(req_idem, "Idempotency-Key", "uuid-abc");
-    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, 0, false));
+    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, pol));
 
     req_idem.rewindable = false;
-    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, 0, false));
+    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, pol));
     print("CHECK_RFC8470_425: OK");
 }
 

@@ -46,6 +46,8 @@ int32_t wing_tcp_send(int64_t sock_fd, wing_bytes_ro data);
 #include <winsock2.h>
 #include <mswsock.h>
 #include <io.h>
+#include <direct.h>
+#include <errno.h>
 
 #elif defined(__APPLE__)
 #include <mach/mach.h>
@@ -907,6 +909,64 @@ void wing_file_writer_close(uint64_t handle) {
     if (!fw) return;
     fwriter_free_resources(fw);
     wing_ht_finish_close(slot);
+}
+
+int32_t wing_mkdir_parents(wing_bytes_ro path) {
+#if defined(__wasm__)
+    (void)path;
+    return 0;
+#else
+    if (!path.data || path.len <= 0 || path.len >= 4096 || memchr(path.data, 0, (size_t)path.len) != NULL) {
+        return 0;
+    }
+    char buf[4096];
+    memcpy(buf, path.data, (size_t)path.len);
+    buf[path.len] = '\0';
+
+    int64_t last_sep = -1;
+    for (int64_t i = 0; i < path.len; i++) {
+        char c = buf[i];
+#ifdef _WIN32
+        if (c == '/' || c == '\\') last_sep = i;
+#else
+        if (c == '/') last_sep = i;
+#endif
+    }
+    if (last_sep <= 0) return 1;
+
+    int64_t start = 1;
+#ifdef _WIN32
+    if (path.len >= 3 && buf[1] == ':' && (buf[2] == '/' || buf[2] == '\\')) {
+        start = 3;
+    }
+#endif
+    for (int64_t i = start; i <= last_sep; i++) {
+        char c = buf[i];
+#ifdef _WIN32
+        if (c != '/' && c != '\\') continue;
+#else
+        if (c != '/') continue;
+#endif
+        if (i == start && (buf[i - 1] == '/' ||
+#ifdef _WIN32
+                           buf[i - 1] == '\\' ||
+#endif
+                           0)) {
+            continue;
+        }
+        buf[i] = '\0';
+#ifdef _WIN32
+        int rc = _mkdir(buf);
+#else
+        int rc = mkdir(buf, 0755);
+#endif
+        buf[i] = c;
+        if (rc != 0 && errno != EEXIST) {
+            return 0;
+        }
+    }
+    return 1;
+#endif
 }
 
 int32_t wing_is_tty(int32_t fd) {

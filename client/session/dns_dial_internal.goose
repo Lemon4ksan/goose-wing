@@ -1244,7 +1244,8 @@ fn perform_socks5_proxy_handshake(
 ) -> net::Socks5Error {
     if ps.scheme == net::ProxyScheme.Socks5 {
         for &c in candidates {
-            return net::socks5_client_handshake(sock, ps.scheme, c.ip[..], port_num, p_user, p_pass, eff_timeout);
+            let eff_port = if c.port > 0 { c.port } else { port_num };
+            return net::socks5_client_handshake(sock, ps.scheme, c.ip[..], eff_port, p_user, p_pass, eff_timeout);
         }
     }
     return net::socks5_client_handshake(sock, ps.scheme, host_str, port_num, p_user, p_pass, eff_timeout);

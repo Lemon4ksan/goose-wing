@@ -518,8 +518,7 @@ fn should_retry_request(
     req:         const http::Request&,
     attempts:    i32,
     has_retry:   bool,
-    max_retries: i32,
-    retry_5xx:   bool,
+    retry_pol:   const client::RetryPolicy&,
 ) -> bool {
     if !http::ok(err) && attempts == 0 {
         let tier1 = net::evaluate_tier1_retry(err.code, false, req, status_code > 0);
@@ -528,16 +527,17 @@ fn should_retry_request(
         }
     }
 
-    let is_idem = rfc::is_idempotent_method(method) || net::has_idempotency_key(req);
+    let is_idem = retry_pol.retry_all_errors || rfc::is_idempotent_method(method) ||
+        net::has_idempotency_key(req);
     let can_retry = is_idem && (req.body.len == 0 || req.rewindable);
     guard can_retry else { return false; }
 
     if status_code == rfc::STATUS_TOO_EARLY {
         return attempts < 3;
     }
-    guard has_retry && attempts < max_retries else { return false; }
+    guard has_retry && attempts < retry_pol.max_retries else { return false; }
     return !http::ok(err) || status_code == rfc::STATUS_TOO_MANY_REQUESTS ||
-        (retry_5xx && status_code >= rfc::STATUS_INTERNAL_SERVER_ERROR && status_code <= 599);
+        (retry_pol.retry_on_5xx && status_code >= rfc::STATUS_INTERNAL_SERVER_ERROR && status_code <= 599);
 }
 
 fn format_har_iso8601_us<B>(start_us: i64, out: B&) {

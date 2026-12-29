@@ -107,13 +107,13 @@ fn load_32b_key_file(path: const u8[:], out_key: u8[32]&) -> bool {
     var raw: u8[>..] = [];
     defer core::secure_zeroize_slice(raw[..]);
     guard read_file(path, raw) else { return false; }
-    let trimmed = raw[..].trim_end_bytes("\r\n");
-    if trimmed.len == 32 {
+    if raw.len == 32 {
         for i in 32 {
-            out_key[i] = trimmed[i];
+            out_key[i] = raw[i];
         }
         return true;
     }
+    let trimmed = raw[..].trim_end_bytes("\r\n");
     if trimmed.len == 64 {
         for i in 32 {
             let hi = goose_core::hex_digit_to_val(trimmed[i * 2]);
@@ -162,12 +162,9 @@ fn build_effective_proxy_url(
     return true;
 }
 
-fn map_impersonate_profile(kind: ImpersonateKind) -> fingerprint::Profile {
+fn map_cli_profile(kind: CliProfile) -> fingerprint::Profile {
     return match kind {
         Wing => fingerprint::Profile.Wing,
-        Chrome => fingerprint::Profile.Chrome,
-        Firefox => fingerprint::Profile.Firefox,
-        Safari => fingerprint::Profile.Safari,
         None => fingerprint::Profile.None,
     };
 }
@@ -407,12 +404,12 @@ fn configure_transfer_session(
     let tls_rc = configure_tls_and_crypto(plan, tr, sess);
     if tls_rc != 0 { return tls_rc; }
 
-    if tr.no_alpn {
-        let _ = sess.set_tls_alpn("");
-    } else if tr.http1_1_only || tr.http1_0 {
-        let _ = sess.set_tls_alpn("http/1.1");
-    } else if tr.http2 && !tr.http2_prior {
-        let _ = sess.set_tls_alpn("h2,http/1.1");
+    if !tr.no_alpn {
+        if tr.http1_1_only || tr.http1_0 {
+            let _ = sess.set_tls_alpn("http/1.1");
+        } else if tr.http2 && !tr.http2_prior {
+            let _ = sess.set_tls_alpn("h2,http/1.1");
+        }
     }
     if !tr.compressed { sess.set_auto_decompress(false); }
     if tr.enable_doh {
@@ -433,6 +430,8 @@ fn configure_transfer_session(
     guard apply_plan_resolve_and_connect_to(plan, tr, sess) else { return 2; }
     let _ = load_plan_cookie_jar(plan, tr, first_url, sess, false);
     load_and_save_hsts_file(plan, tr, sess, false);
+    sess.retry_all_errors = tr.retry_all_errors;
+    sess.retry_max_time_ms = tr.retry_max_time_ms;
     if tr.max_retries > 0 {
         let _ = sess.add_app_retry(tr.max_retries, true);
         if tr.retry_delay_ms > 0 {
@@ -502,7 +501,7 @@ fn apply_plan_range_and_resume(
     out_path:       const u8[:],
     req:            http::Request&,
     out_resume_off: i64&,
-) {
+) -> bool {
     out_resume_off = tr.resume_from;
     if tr.auto_resume && out_path.len > 0 && file_exists(out_path) {
         let mf, ok_mf = core::mmap_file_open(out_path);
@@ -514,21 +513,28 @@ fn apply_plan_range_and_resume(
     if out_resume_off > 0 {
         var r_hdr: u8[..64] = "bytes=";
         out_resume_off.format_i64_dec(r_hdr);
-        let _ = r_hdr.try_push('-');
+        guard r_hdr.try_push('-') else {
+            report_cli_msg(tr, "resume offset exceeds Range header capacity");
+            return false;
+        }
         req.set_header("Range", r_hdr[..]);
-        return;
+        return true;
     }
     let rs = span_view(plan.arena[..], tr.range_spec);
     if rs.len > 0 {
         var r_hdr: u8[..160] = [];
-        if rs.starts_with_fold("bytes=") {
-            let _ = r_hdr.try_set(rs);
+        let ok_r = if rs.starts_with_fold("bytes=") {
+            r_hdr.try_set(rs)
         } else {
-            let _ = r_hdr.try_set("bytes=");
-            let _ = r_hdr.try_append(rs);
+            r_hdr.try_set("bytes=") && r_hdr.try_append(rs)
+        };
+        guard ok_r else {
+            report_cli_msg(tr, "range specification exceeds header capacity", rs);
+            return false;
         }
         req.set_header("Range", r_hdr[..]);
     }
+    return true;
 }
 
 fn plan_has_header(
@@ -555,6 +561,9 @@ fn apply_netrc_for_url(
     req:     http::Request&,
 ) -> bool {
     guard tr.netrc_mode != NetrcMode.Off && tr.basic_user.len == 0 else { return true; }
+    // Defense(netrc-cross-host-isolation): Wipe prior URL's .netrc credentials from the shared
+    // Client before resolving the next host so unmatched hosts never inherit stale creds on 401.
+    sess.clear_credentials();
     let u, _ = url::parse(url_str);
     guard u.valid && u.hostname().len > 0 else { return true; }
     var path_buf: u8[>..] = [];
@@ -613,7 +622,9 @@ fn build_transfer_request(
     if tr.user_agent.len > 0 { req.set_header("User-Agent", span_view(a, tr.user_agent)); }
     if tr.referer.len > 0 { req.set_header("Referer", span_view(a, tr.referer)); }
     if tr.cookie_header.len > 0 { req.set_header("Cookie", span_view(a, tr.cookie_header)); }
-    apply_plan_range_and_resume(plan, tr, out_path, req, out_resume_off);
+    guard apply_plan_range_and_resume(plan, tr, out_path, req, out_resume_off) else {
+        return false;
+    }
     for i in tr.hdr_count {
         let hi = tr.hdr_start + i;
         guard hi >= 0 && hi < plan.headers.len else { break; }
@@ -701,6 +712,12 @@ fn write_buffered_output_file(
     } else {
         core::FileWriteMode.Truncate
     };
+    if tr.create_dirs {
+        guard core::ensure_parent_dirs(out_path) else {
+            report_cli_msg(tr, "failed to create parent directories", out_path);
+            return false;
+        }
+    }
     var fw, ok_fw = core::safe_file_writer_open(out_path, wmode);
     guard ok_fw else {
         report_cli_msg(tr, "failed to open output file", out_path);
@@ -719,38 +736,86 @@ fn resolve_response_output_path(
     explicit_op: const u8[:],
     url_str:     const u8[:],
     res_headers: const http::HeaderMap&,
-    out_path:    u8[..512]&,
+    out_path:    u8[>..]&,
 ) {
     out_path.clear();
     if explicit_op.len > 0 {
-        let _ = out_path.try_set(explicit_op);
+        out_path.append(explicit_op);
         return;
     }
     if tr.remote_header_name {
         let cd = http::get_header(res_headers, "Content-Disposition");
         let fname, ok_cd = extract_content_disposition_filename(cd);
         if ok_cd && fname.len > 0 {
-            let _ = out_path.try_set(fname[..]);
+            out_path.append(fname[..]);
             return;
         }
     }
     if tr.remote_name {
         let fname = extract_remote_filename(url_str);
-        let _ = out_path.try_set(fname[..]);
+        out_path.append(fname[..]);
     }
 }
 
 // ---- Streaming Download Path -----------------------------------------------
 
-fn throttle_download_rate(start_ns: u64, total_bytes: i64, limit_rate: i64) {
+fn throttle_download_rate(
+    start_ns:    u64,
+    total_bytes: i64,
+    limit_rate:  i64,
+    max_time_ms: i64,
+) {
     guard limit_rate > 0 && total_bytes > 0 else { return; }
     let target_ms = (total_bytes * 1000) / limit_rate;
-    let now_ns = core::monotonic_now().as_nanos();
-    let elapsed_ms = (goose_core::sub_sat_u64(now_ns, start_ns) / 1000000) as i64;
-    if target_ms > elapsed_ms {
-        let wait_ms = min(target_ms - elapsed_ms, 10000);
-        core::sleep(core::Duration { nanos: goose_core::mul_sat_i64(wait_ms, 1000000) });
+    let cap_ms = if max_time_ms > 0 && max_time_ms < target_ms { max_time_ms } else { target_ms };
+    loop {
+        let now_ns = core::monotonic_now().as_nanos();
+        let elapsed_ms = if now_ns > start_ns { ((now_ns - start_ns) / 1000000) as i64 } else { 0 };
+        guard elapsed_ms < cap_ms else { break; }
+        let wait_ms = min(cap_ms - elapsed_ms, 1000);
+        core::sleep(core::Duration { nanos: wait_ms * 1000000 });
     }
+}
+
+fn drain_compressed_stream(
+    tr:        const TransferSpec&,
+    sess:      client::Client&,
+    stream:    client::ResponseStream&,
+    out_path:  const u8[:],
+    res:       http::Response&,
+    out_bytes: i64&,
+) -> i64 {
+    defer client::close_response_stream(sess, stream);
+    out_bytes = 0;
+    let sig = client::AbortSignal { .. };
+    var chunk: u8[65536] = [0; 65536];
+    let t0_ns = core::monotonic_now().as_nanos();
+    res.body.clear();
+    loop {
+        let n, st = client::read_response_stream_chunk(sess, stream, chunk[..], sig);
+        if st == client::ResponseStreamReadStatus.Eof { break; }
+        guard st == client::ResponseStreamReadStatus.Data && n > 0 && n <= chunk.len else {
+            return 56;
+        }
+        let rem = 0x7FFFFFFFFFFFFFFF - out_bytes;
+        out_bytes = if n > rem { 0x7FFFFFFFFFFFFFFF } else { out_bytes + n };
+        if tr.max_filesize > 0 && out_bytes > tr.max_filesize {
+            report_cli_msg(tr, "maximum file size exceeded");
+            return 63;
+        }
+        res.body.append(chunk[..n]);
+        throttle_download_rate(t0_ns, out_bytes, tr.limit_rate, tr.timeout_ms);
+    }
+    let _ = http::decode_body(res);
+    out_bytes = res.body.len;
+    if tr.max_filesize > 0 && res.body.len > tr.max_filesize {
+        report_cli_msg(tr, "maximum file size exceeded");
+        return 63;
+    }
+    if out_path.len > 0 {
+        guard write_buffered_output_file(tr, out_path, res, 0) else { return 23; }
+    }
+    return 0;
 }
 
 fn stream_pump_chunks(
@@ -768,6 +833,12 @@ fn stream_pump_chunks(
     var fw = core::SafeFileWriter {};
     var has_fw = false;
     if out_path.len > 0 {
+        if tr.create_dirs {
+            guard core::ensure_parent_dirs(out_path) else {
+                report_cli_msg(tr, "failed to create parent directories", out_path);
+                return 23;
+            }
+        }
         let wm = if append_ini { core::FileWriteMode.Append } else { core::FileWriteMode.Truncate };
         let w, ok_w = core::safe_file_writer_open(out_path, wm);
         guard ok_w else {
@@ -811,7 +882,7 @@ fn stream_pump_chunks(
             write_stdout(out_b);
         }
         progress_update(prog, out_bytes);
-        throttle_download_rate(t0_ns, out_bytes, tr.limit_rate);
+        throttle_download_rate(t0_ns, out_bytes, tr.limit_rate, tr.timeout_ms);
     }
     return 0;
 }
@@ -833,23 +904,26 @@ fn check_stream_content_length(
 }
 
 fn try_streaming_transfer(
-    plan:        const CliPlan&,
-    tr:          const TransferSpec&,
-    sess:        client::Client&,
-    req:         const http::Request&,
-    url_str:     const u8[:],
-    explicit_op: const u8[:],
-    resume_off:  i64,
-    out_path:    u8[..512]&,
-    out_res:     http::Response&,
-    out_bytes:   i64&,
-    out_err:     http::Error&,
+    plan:             const CliPlan&,
+    tr:               const TransferSpec&,
+    sess:             client::Client&,
+    req:              const http::Request&,
+    url_str:          const u8[:],
+    explicit_op:      const u8[:],
+    resume_off:       i64,
+    out_path:         u8[>..]&,
+    out_res:          http::Response&,
+    out_bytes:        i64&,
+    out_err:          http::Error&,
+    out_emit_decoded: bool&,
 ) -> bool, i64 {
     out_bytes = -1;
     out_err = http::Error { .. };
+    out_emit_decoded = false;
     let want_stream = explicit_op.len > 0 || tr.remote_name || tr.remote_header_name || tr.no_buffer;
     let can_stream = want_stream && !tr.head_only && tr.basic_user.len == 0 &&
-        tr.max_retries == 0 && tr.upload_file.len == 0 && !tr.show_headers;
+        !sess.creds.has_credentials && tr.max_retries == 0 &&
+        tr.upload_file.len == 0 && !tr.show_headers;
     guard can_stream else { return false, 0; }
 
     var stream = client::ResponseStream { .. };
@@ -857,11 +931,6 @@ fn try_streaming_transfer(
     out_err = client::open_response_stream(sess, req, sig, stream);
     guard out_err.ok() else { return true, map_http_error_to_curl_exit(out_err); }
 
-    let has_ce = http::get_header(stream.headers, "Content-Encoding").len > 0;
-    if tr.compressed && has_ce {
-        client::close_response_stream(sess, stream);
-        return false, 0;
-    }
     out_res = http::Response {
         status_code:    stream.status_code,
         redirect_count: stream.redirect_count,
@@ -869,6 +938,7 @@ fn try_streaming_transfer(
     };
     let _ = out_res.protocol.try_set(stream.protocol[..]);
     let _ = out_res.effective_url.try_set(stream.effective_url[..]);
+    let _ = out_res.final_method.try_set(req.method[..]);
     http::copy_headers(stream.headers, out_res.headers);
 
     let cl_bytes, ok_cl = check_stream_content_length(tr, stream.headers);
@@ -884,6 +954,13 @@ fn try_streaming_transfer(
         out_bytes = 0;
         let code = if skip_fail_body && tr.fail_on_error { 22 } else { 0 };
         return true, code;
+    }
+
+    let has_ce = http::get_header(stream.headers, "Content-Encoding").len > 0;
+    if tr.compressed && has_ce {
+        let d_rc = drain_compressed_stream(tr, sess, stream, out_path[..], out_res, out_bytes);
+        if d_rc == 0 && out_path.len == 0 { out_emit_decoded = true; }
+        return true, d_rc;
     }
     let rc = stream_pump_chunks(
         plan, tr, sess, stream, out_path[..], resume_off > 0 && stream.status_code == 206, cl_bytes, out_bytes,
@@ -937,10 +1014,60 @@ fn emit_transfer_output(
     if tr.write_out.len > 0 {
         format_write_out_ext(
             span_view(plan.arena[..], tr.write_out),
-            sess, req, res, arena, metrics, plan.raw_output, out,
+            sess, req, res, arena, metrics, plan.raw_output, out, tr.write_out_preloaded,
         );
     }
     if out.len > 0 { write_stdout(out); }
+}
+
+fn build_transfer_metrics(
+    url_str:    const u8[:],
+    out_path:   const u8[:],
+    res:        const http::Response&,
+    err:        const http::Error&,
+    elapsed_ms: u64,
+    dl_bytes:   i64,
+    ul_bytes:   i64,
+    exit_code:  i64,
+    url_num:    i64,
+) -> TransferMetrics {
+    let pu, _ = url::parse(res.effective_url[..]);
+    let eff_port = if pu.valid && pu.effective_port() > 0 { pu.effective_port() as u16 } else { 0 };
+    return TransferMetrics {
+        elapsed_ms:         elapsed_ms,
+        dl_bytes:           dl_bytes,
+        ul_bytes:           ul_bytes,
+        exit_code:          exit_code,
+        url_num:            url_num,
+        remote_port:        eff_port,
+        ssl_verify_result:  0,
+        effective_filename: out_path,
+        req_url:            url_str,
+        err_msg:            err.message[..],
+    };
+}
+
+fn finalize_single_error(
+    plan:       const CliPlan&,
+    tr:         const TransferSpec&,
+    sess:       const client::Client&,
+    req:        const http::Request&,
+    res:        const http::Response&,
+    arena:      const http::OverflowArena&,
+    url_str:    const u8[:],
+    out_path:   const u8[:],
+    err:        const http::Error&,
+    elapsed_ms: u64,
+    dl_bytes:   i64,
+    ul_bytes:   i64,
+    exit_code:  i64,
+    url_num:    i64,
+) -> i64 {
+    let m = build_transfer_metrics(
+        url_str, out_path, res, err, elapsed_ms, dl_bytes, ul_bytes, exit_code, url_num,
+    );
+    emit_transfer_output(plan, tr, sess, req, res, arena, m, out_path, BodyOutputMode.SkipFailBody);
+    return exit_code;
 }
 
 fn execute_single_http_url(
@@ -953,12 +1080,12 @@ fn execute_single_http_url(
     har_entries: u8[>..]&,
 ) -> i64 {
     var req = http::Request { .. };
-    var resume_off: i64       = 0;
-    var out_path:   u8[..512] = [];
-    let _ = out_path.try_set(explicit_op);
+    var resume_off: i64     = 0;
+    var out_path:   u8[>..] = [];
+    out_path.append(explicit_op);
     if out_path.len == 0 && tr.remote_name {
         let fn_tmp = extract_remote_filename(url_str);
-        let _ = out_path.try_set(fn_tmp[..]);
+        out_path.append(fn_tmp[..]);
     }
     guard build_transfer_request(plan, tr, url_str, out_path[..], sess, req, resume_off) else {
         return 2;
@@ -981,20 +1108,54 @@ fn execute_single_http_url(
     defer http::reset_overflow_arena(arena);
 
     let t0_ns = core::monotonic_now().as_nanos();
+    var emit_decoded = false;
     let streamed, st_rc = try_streaming_transfer(
-        plan, tr, sess, req, url_str, explicit_op, resume_off, out_path, res, dl_bytes, err,
+        plan, tr, sess, req, url_str, explicit_op, resume_off, out_path, res, dl_bytes, err, emit_decoded,
     );
     var exit_code: i64 = 0;
     if streamed {
-        if !err.ok() { report_cli_error(tr, err); return map_http_error_to_curl_exit(err); }
-        if st_rc != 0 && st_rc != 22 { return st_rc; }
+        if !err.ok() {
+            report_cli_error(tr, err);
+            let dt_e = (goose_core::sub_sat_u64(core::monotonic_now().as_nanos(), t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
+            let ec = map_http_error_to_curl_exit(err);
+            return finalize_single_error(
+                plan, tr, sess, req, res, arena, url_str, out_path[..], err,
+                max(0, core::nanos(dt_e).as_millis()) as u64, dl_bytes, ul_bytes, ec, url_num,
+            );
+        }
+        if st_rc != 0 && st_rc != 22 {
+            let dt_e = (goose_core::sub_sat_u64(core::monotonic_now().as_nanos(), t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
+            return finalize_single_error(
+                plan, tr, sess, req, res, arena, url_str, out_path[..], err,
+                max(0, core::nanos(dt_e).as_millis()) as u64, dl_bytes, ul_bytes, st_rc, url_num,
+            );
+        }
         exit_code = st_rc;
     } else if is_file_up {
         res, err = client::execute_file_upload(sess, req, up_path);
-        if !err.ok() { report_cli_error(tr, err); return map_http_error_to_curl_exit(err); }
+        if !err.ok() {
+            report_cli_error(tr, err);
+            let dt_e = (goose_core::sub_sat_u64(core::monotonic_now().as_nanos(), t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
+            let ec = map_http_error_to_curl_exit(err);
+            return finalize_single_error(
+                plan, tr, sess, req, res, arena, url_str, out_path[..], err,
+                max(0, core::nanos(dt_e).as_millis()) as u64, dl_bytes, ul_bytes, ec, url_num,
+            );
+        }
     } else {
         res, err = client::execute_request_with_arena(sess, req, arena);
-        if !err.ok() { report_cli_error(tr, err); return map_http_error_to_curl_exit(err); }
+        if !err.ok() {
+            report_cli_error(tr, err);
+            let dt_e = (goose_core::sub_sat_u64(core::monotonic_now().as_nanos(), t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
+            let ec = map_http_error_to_curl_exit(err);
+            return finalize_single_error(
+                plan, tr, sess, req, res, arena, url_str, out_path[..], err,
+                max(0, core::nanos(dt_e).as_millis()) as u64, dl_bytes, ul_bytes, ec, url_num,
+            );
+        }
+    }
+    if !streamed && tr.limit_rate > 0 && res.body.len > 0 {
+        throttle_download_rate(t0_ns, res.body.len, tr.limit_rate, tr.timeout_ms);
     }
     let t1_ns = core::monotonic_now().as_nanos();
     let dt_ns = (goose_core::sub_sat_u64(t1_ns, t0_ns) & 0x7FFFFFFFFFFFFFFF) as i64;
@@ -1002,32 +1163,29 @@ fn execute_single_http_url(
 
     if !streamed && tr.max_filesize > 0 && res.body.len > tr.max_filesize {
         report_cli_msg(tr, "maximum file size exceeded");
-        return 63;
+        return finalize_single_error(
+            plan, tr, sess, req, res, arena, url_str, out_path[..], err,
+            elapsed_ms, dl_bytes, ul_bytes, 63, url_num,
+        );
     }
     if !streamed {
         resolve_response_output_path(tr, explicit_op, url_str, res.headers, out_path);
-        guard write_buffered_output_file(tr, out_path[..], res, resume_off) else { return 23; }
+        guard write_buffered_output_file(tr, out_path[..], res, resume_off) else {
+            return finalize_single_error(
+                plan, tr, sess, req, res, arena, url_str, out_path[..], err,
+                elapsed_ms, dl_bytes, ul_bytes, 23, url_num,
+            );
+        }
     }
     if !write_dump_headers_spill(plan, tr, res, arena) {
         report_cli_msg(tr, "failed to write dump header file");
     }
     if tr.fail_on_error && res.status_code >= 400 { exit_code = 22; }
-    let pu, _ = url::parse(res.effective_url[..]);
-    let eff_port = if pu.valid && pu.effective_port() > 0 { pu.effective_port() as u16 } else { 0 };
-    let metrics = TransferMetrics {
-        elapsed_ms:         elapsed_ms,
-        dl_bytes:           dl_bytes,
-        ul_bytes:           ul_bytes,
-        exit_code:          exit_code,
-        url_num:            url_num,
-        remote_port:        eff_port,
-        ssl_verify_result:  0,
-        effective_filename: out_path[..],
-        req_url:            url_str,
-        err_msg:            err.message[..],
-    };
+    let metrics = build_transfer_metrics(
+        url_str, out_path[..], res, err, elapsed_ms, dl_bytes, ul_bytes, exit_code, url_num,
+    );
     let skip_body = tr.fail_on_error && !tr.fail_with_body && res.status_code >= 400;
-    let bmode = if streamed {
+    let bmode = if streamed && !emit_decoded {
         BodyOutputMode.Streamed
     } else if skip_body {
         BodyOutputMode.SkipFailBody
@@ -1035,17 +1193,62 @@ fn execute_single_http_url(
         BodyOutputMode.EmitBody
     };
     emit_transfer_output(plan, tr, sess, req, res, arena, metrics, out_path[..], bmode);
-    append_har_entry_from_session(sess, har_entries);
+    append_har_entry_from_transfer(req, res, arena, url_str, elapsed_ms, dl_bytes, har_entries);
     return exit_code;
 }
 
 // ---- Parallel Batch Execution (-Z) -----------------------------------------
 
+fn follow_parallel_redirect(
+    tr:         const TransferSpec&,
+    sess:       client::Client&,
+    u_str:      const u8[:],
+    req_method: const u8[:],
+    req_body:   const u8[:],
+    res:        http::Response&,
+    out_arena:  http::OverflowArena&,
+    out_err:    http::Error&,
+) -> bool {
+    guard tr.follow_redirects && res.status_code >= 300 && res.status_code < 400 &&
+        sess.max_redirects > 0 else {
+        return true;
+    }
+    let loc = res.header("Location");
+    guard loc.len > 0 else { return true; }
+    let rinfo = client::compute_redirect_info(
+        req_method,
+        res.status_code,
+        u_str,
+        loc,
+        client::ReferrerPolicy.StrictOriginWhenCrossOrigin,
+        "",
+        client::RedirectOptions { post_redirect_keep_mask: tr.post_redirect_keep_mask, .. },
+    );
+    guard rinfo.error == client::RedirectError.None && rinfo.new_url.valid else {
+        return false;
+    }
+    var red_req = http::new_request(rinfo.new_method[..], rinfo.new_url.href[..]);
+    if !rinfo.clear_body && req_body.len > 0 {
+        http::set_request_body(red_req, req_body);
+    }
+    let saved_max = sess.max_redirects;
+    sess.max_redirects = max(0, saved_max - 1);
+    defer { sess.max_redirects = saved_max; };
+    http::reset_overflow_arena(out_arena);
+    let next_res, next_err = client::execute_request_with_arena(sess, red_req, out_arena);
+    out_err = next_err;
+    res = copy(next_res);
+    res.redirect_count += 1;
+    return out_err.ok();
+}
+
 fn consume_parallel_item(
     plan:        const CliPlan&,
     tr:          const TransferSpec&,
-    sess:        const client::Client&,
+    sess:        client::Client&,
     result:      const client::BatchResult&,
+    sent_req:    const client::BatchRequest&,
+    resume_off:  i64,
     k:           i64,
     u_idx:       i64,
     har_entries: u8[>..]&,
@@ -1062,37 +1265,123 @@ fn consume_parallel_item(
     };
     guard k < result.items.len else { return 0; }
     let item = result.items[k];
+    var empty_req = http::new_request(sent_req.method[..], u_str);
+    var res = http::Response { status_code: item.status_code, .. };
+    var arena = http::OverflowArena { .. };
+    defer http::reset_overflow_arena(arena);
+    var out_path: u8[>..] = [];
     if !item.err.ok() {
         report_cli_error(tr, item.err);
-        return map_http_error_to_curl_exit(item.err);
+        let ec = map_http_error_to_curl_exit(item.err);
+        return finalize_single_error(
+            plan, tr, sess, empty_req, res, arena, u_str, out_path[..], item.err, 0, -1, -1, ec, u_idx,
+        );
     }
-    var res = http::Response { status_code: item.status_code, .. };
     let _ = res.protocol.try_set(item.protocol[..]);
     let _ = res.effective_url.try_set(item.effective_url[..]);
+    let _ = res.final_method.try_set(sent_req.method[..]);
     http::copy_headers(item.headers, res.headers);
     res.body.append(client::batch_body(result, k));
-    var out_path: u8[..512] = [];
+
+    var red_err = http::Error { .. };
+    if !follow_parallel_redirect(
+        tr, sess, u_str, sent_req.method[..], sent_req.body, res, arena, red_err,
+    ) {
+        report_cli_error(tr, red_err);
+        let ec = map_http_error_to_curl_exit(red_err);
+        return finalize_single_error(
+            plan, tr, sess, empty_req, res, arena, u_str, out_path[..], red_err, 0, -1, -1, ec, u_idx,
+        );
+    }
+    if tr.limit_rate > 0 && res.body.len > 0 {
+        throttle_download_rate(core::monotonic_now().as_nanos(), res.body.len, tr.limit_rate, tr.timeout_ms);
+    }
+    if tr.max_filesize > 0 && res.body.len > tr.max_filesize {
+        report_cli_msg(tr, "maximum file size exceeded");
+        return finalize_single_error(
+            plan, tr, sess, empty_req, res, arena, u_str, out_path[..], red_err,
+            0, res.body.len, -1, 63, u_idx,
+        );
+    }
     resolve_response_output_path(tr, exp_op, u_str, res.headers, out_path);
-    guard write_buffered_output_file(tr, out_path[..], res, 0) else { return 23; }
+    guard write_buffered_output_file(tr, out_path[..], res, resume_off) else {
+        return finalize_single_error(
+            plan, tr, sess, empty_req, res, arena, u_str, out_path[..], red_err,
+            0, res.body.len, -1, 23, u_idx,
+        );
+    }
     let rc: i64 = if tr.fail_on_error && res.status_code >= 400 { 22 } else { 0 };
     let bmode = if rc == 22 && !tr.fail_with_body {
         BodyOutputMode.SkipFailBody
     } else {
         BodyOutputMode.EmitBody
     };
-    var empty_req = http::new_request(tr.method[..], u_str);
-    var empty_arena = http::OverflowArena { .. };
-    let m = TransferMetrics {
-        dl_bytes:           res.body.len,
-        url_num:            u_idx,
-        exit_code:          rc,
-        effective_filename: out_path[..],
-        req_url:            u_str,
-        ..
-    };
-    emit_transfer_output(plan, tr, sess, empty_req, res, empty_arena, m, out_path[..], bmode);
-    append_har_entry_from_session(sess, har_entries);
+    let m = build_transfer_metrics(
+        u_str, out_path[..], res, red_err, 0, res.body.len, -1, rc, u_idx,
+    );
+    emit_transfer_output(plan, tr, sess, empty_req, res, arena, m, out_path[..], bmode);
+    append_har_entry_from_transfer(empty_req, res, arena, u_str, 0, res.body.len, har_entries);
     return rc;
+}
+
+fn execute_parallel_batch_window(
+    plan:        const CliPlan&,
+    tr:          const TransferSpec&,
+    sess:        client::Client&,
+    offset:      i64,
+    count:       i64,
+    result:      client::BatchResult&,
+    har_entries: u8[>..]&,
+) -> i64 {
+    let a = plan.arena[..];
+    var first_err:   i64                       = 0;
+    var reqs:        client::BatchRequest[>..] = [];
+    var body_arena:  u8[>..]                   = [];
+    var body_spans:  TextSpan[>..]             = [];
+    var resume_offs: i64[>..]                  = [];
+    var out_p:       u8[>..]                   = [];
+    for k in count {
+        let ui = tr.url_start + offset + k;
+        guard ui >= 0 && ui < plan.urls.len else { break; }
+        let u_str = span_view(a, plan.urls[ui]);
+        let oi = tr.output_start + offset + k;
+        out_p.clear();
+        if offset + k < tr.output_count && oi >= 0 && oi < plan.outputs.len {
+            out_p.append(span_view(a, plan.outputs[oi]));
+        } else if tr.remote_name {
+            let ft = extract_remote_filename(u_str);
+            out_p.append(ft[..]);
+        }
+        var built_req = http::Request { .. };
+        var resume_off: i64 = 0;
+        guard build_transfer_request(plan, tr, u_str, out_p[..], sess, built_req, resume_off) else {
+            return 2;
+        }
+        var br = client::new_batch_request(built_req.method[..], u_str, "");
+        br.timeout_ms = tr.timeout_ms;
+        http::copy_headers(built_req.headers, br.headers);
+        let bsp = arena_put(body_arena, built_req.body[..]);
+        body_spans.push(bsp);
+        resume_offs.push(resume_off);
+        reqs.push(br);
+    }
+    for k in reqs.len {
+        if k >= 0 && k < body_spans.len {
+            reqs[k].body = span_view(body_arena[..], body_spans[k]);
+        }
+    }
+    result.items.clear();
+    result.body_arena.clear();
+    let _ = client::send_batch(sess, reqs[..], result);
+    for k in reqs.len {
+        let r_off = if k >= 0 && k < resume_offs.len { resume_offs[k] } else { 0 };
+        guard k >= 0 && k < reqs.len else { break; }
+        let rc = consume_parallel_item(
+            plan, tr, sess, result, reqs[k], r_off, k, offset + k, har_entries,
+        );
+        if rc != 0 && first_err == 0 { first_err = rc; }
+    }
+    return first_err;
 }
 
 fn execute_parallel_transfer(
@@ -1101,40 +1390,14 @@ fn execute_parallel_transfer(
     sess:        client::Client&,
     har_entries: u8[>..]&,
 ) -> i64 {
-    let a = plan.arena[..];
     var first_err: i64 = 0;
     let batch_cap = max(1, plan.parallel_max as i64);
-    var offset: i64                       = 0;
-    var reqs:   client::BatchRequest[>..] = [];
+    var offset: i64 = 0;
     var result = client::BatchResult { .. };
-
     while offset < tr.url_count {
         let count = min(batch_cap, tr.url_count - offset);
-        reqs.clear();
-        let body = span_view(a, tr.body_span);
-        for k in count {
-            let ui = tr.url_start + offset + k;
-            guard ui >= 0 && ui < plan.urls.len else { break; }
-            let u_str = span_view(a, plan.urls[ui]);
-            var br = client::new_batch_request(tr.method[..], u_str, if tr.has_body { body } else { "" });
-            br.timeout_ms = tr.timeout_ms;
-            for h_i in tr.hdr_count {
-                let hi = tr.hdr_start + h_i;
-                guard hi >= 0 && hi < plan.headers.len else { break; }
-                let h = plan.headers[hi];
-                guard !h.is_proxy && h.kind != HeaderOpKind.Remove else { continue; }
-                let val = if h.kind == HeaderOpKind.Empty { "" } else { span_view(a, h.value) };
-                http::set_header(br.headers, span_view(a, h.name), val);
-            }
-            reqs.push(br);
-        }
-        result.items.clear();
-        result.body_arena.clear();
-        let _ = client::send_batch(sess, reqs[..], result);
-        for k in count {
-            let rc = consume_parallel_item(plan, tr, sess, result, k, offset + k, har_entries);
-            if rc != 0 && first_err == 0 { first_err = rc; }
-        }
+        let rc = execute_parallel_batch_window(plan, tr, sess, offset, count, result, har_entries);
+        if rc != 0 && first_err == 0 { first_err = rc; }
         offset += count;
     }
     return first_err;
@@ -1150,7 +1413,7 @@ fn make_transfer_client_config(
     has_out:    bool,
 ) -> client::Config {
     return client::Config {
-        profile:                    map_impersonate_profile(tr.impersonate),
+        profile:                    map_cli_profile(tr.profile),
         proxy_url:                  proxy_str,
         timeout_ms:                 tr.timeout_ms,
         connect_timeout_ms:         tr.connect_timeout_ms,
@@ -1179,6 +1442,7 @@ fn make_transfer_client_config(
         tls_backend:                tr.tls_backend,
         tls_min_version:            tr.tls_min_version,
         tls_enable_pq_hybrid:       tr.pq_hybrid,
+        tls_disable_alpn:           tr.no_alpn,
         tls_enable_session_tickets: !tr.no_sessionid,
         tls_require_ocsp_stapling:  tr.cert_status,
         tls_keylog_file:            keylog_str,
@@ -1259,6 +1523,7 @@ fn execute_one_transfer(
     if cfg_rc != 0 { return cfg_rc; }
 
     let can_parallel = plan.parallel && tr.url_count > 1 && !tr.sse_mode &&
+        tr.netrc_mode == NetrcMode.Off &&
         tr.upload_file.len == 0 && !first_url.starts_with_fold("ws://") &&
         !first_url.starts_with_fold("wss://");
     var first_err: i64 = if can_parallel {

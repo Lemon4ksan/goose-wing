@@ -1183,6 +1183,7 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
     };
 
     t.run("RFC 8470 Section 5.2: 425 Too Early retry idempotency and rewind guards") { sub =>
+        let pol = client::RetryPolicy { .. };
         var req_post = http::new_post("https://example.com/api");
         req_post.body.append("non-idempotent-body");
         let retry_post = client_internal::should_retry_request(
@@ -1192,8 +1193,7 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
             req_post,
             0,
             false,
-            0,
-            false,
+            pol,
         );
         sub.assert_false(retry_post, "POST without idempotency key must not retry on 425");
 
@@ -1205,8 +1205,7 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
             req_get,
             0,
             false,
-            0,
-            false,
+            pol,
         );
         sub.assert_true(retry_get, "GET is idempotent and retries on 425");
 
@@ -1220,8 +1219,7 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
             req_post_key,
             0,
             false,
-            0,
-            false,
+            pol,
         );
         sub.assert_true(retry_key, "POST with Idempotency-Key retries on 425");
 
@@ -1234,8 +1232,7 @@ fn test_client_round3_repro_vectors(t: lit::T&) {
             req_post_key,
             0,
             false,
-            0,
-            false,
+            pol,
         );
         sub.assert_false(retry_non_rewind, "non-rewindable body must never retry on 425");
     };

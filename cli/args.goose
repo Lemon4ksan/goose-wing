@@ -115,10 +115,13 @@ root struct CliConfig {
     body:                  u8[>..]            = [],
 }
 
-struct ParseCtx {
-    cur:              TransferSpec = TransferSpec { .. },
-    pending_cfg_path: TextSpan     = TextSpan {},
-    has_data_mode:    bool         = false,
+root struct ParseCtx {
+    cur:              TransferSpec  = TransferSpec { .. },
+    pending_cfg_path: TextSpan      = TextSpan {},
+    has_data_mode:    bool          = false,
+    raw_urls:         TextSpan[>..] = [],
+    raw_outputs:      TextSpan[>..] = [],
+    body_buf:         u8[>..]       = [],
 }
 
 // ---- Shared Filename & Percent-Decoding Helpers ----------------------------
@@ -628,7 +631,7 @@ fn apply_plan_data_opt(
     val:  const u8[:],
     mode: DataMode,
     plan: CliPlan&,
-    cur:  TransferSpec&,
+    ctx:  ParseCtx&,
 ) -> bool {
     var chunk: u8[>..] = [];
     if mode == DataMode.UrlEncode {
@@ -671,57 +674,56 @@ fn apply_plan_data_opt(
     }
 
     if mode == DataMode.Json {
-        cur.body_span = arena_concat(plan.arena, cur.body_span, "", chunk[..]);
-        cur.json_mode = true;
-        cur.body_default_ct = arena_put(plan.arena, "application/json");
+        ctx.body_buf.append(chunk[..]);
+        ctx.cur.json_mode = true;
+        ctx.cur.body_default_ct = arena_put(plan.arena, "application/json");
     } else {
-        let sep: const u8[:] = if cur.has_body && cur.body_span.len > 0 { "&" } else { "" };
-        cur.body_span = arena_concat(plan.arena, cur.body_span, sep, chunk[..]);
-        if cur.body_default_ct.len == 0 {
-            cur.body_default_ct = arena_put(plan.arena, "application/x-www-form-urlencoded");
+        if ctx.cur.has_body && ctx.body_buf.len > 0 {
+            ctx.body_buf.push('&');
+        }
+        ctx.body_buf.append(chunk[..]);
+        if ctx.cur.body_default_ct.len == 0 {
+            ctx.cur.body_default_ct = arena_put(plan.arena, "application/x-www-form-urlencoded");
         }
     }
-    cur.has_body = true;
-    if !cur.has_explicit_m && (mode == DataMode.Json || !cur.get_query_mode) {
-        let _ = cur.method.try_set("POST");
+    ctx.cur.has_body = true;
+    if !ctx.cur.has_explicit_m && (mode == DataMode.Json || !ctx.cur.get_query_mode) {
+        let _ = ctx.cur.method.try_set("POST");
     }
     return true;
 }
 
 // ---- Finalize Transfer & Assign URLs ---------------------------------------
 
-fn finalize_transfer_query_mode(plan: CliPlan&, cur: TransferSpec&) -> bool {
-    guard cur.get_query_mode else { return true; }
-    if !cur.has_explicit_m {
-        let _ = cur.method.try_set("GET");
+fn finalize_transfer_query_mode(plan: CliPlan&, ctx: ParseCtx&) -> bool {
+    guard ctx.cur.get_query_mode else { return true; }
+    if !ctx.cur.has_explicit_m {
+        let _ = ctx.cur.method.try_set("GET");
     }
-    if cur.upload_file.len > 0 {
+    if ctx.cur.upload_file.len > 0 {
         var up_path: u8[>..] = [];
-        up_path.append(span_view(plan.arena[..], cur.upload_file));
+        up_path.append(span_view(plan.arena[..], ctx.cur.upload_file));
         if up_path[..] != "-" {
             var up_bytes: u8[>..] = [];
             guard read_file(up_path[..], up_bytes) else {
                 return set_plan_error(plan, "cannot read upload file", up_path[..]);
             }
-            let sep: const u8[:] = if cur.has_body && cur.body_span.len > 0 && up_bytes.len > 0 {
-                "&"
-            } else {
-                ""
-            };
-            cur.body_span = arena_concat(plan.arena, cur.body_span, sep, up_bytes[..]);
-            cur.has_body = true;
+            if ctx.cur.has_body && ctx.body_buf.len > 0 && up_bytes.len > 0 {
+                ctx.body_buf.push('&');
+            }
+            ctx.body_buf.append(up_bytes[..]);
+            ctx.cur.has_body = true;
         }
-        cur.upload_file = TextSpan {};
+        ctx.cur.upload_file = TextSpan {};
     }
-    guard cur.has_body && cur.body_span.len > 0 else {
-        cur.has_body = false;
+    guard ctx.cur.has_body && ctx.body_buf.len > 0 else {
+        ctx.cur.has_body = false;
+        ctx.body_buf.clear();
         return true;
     }
-    var q_copy: u8[>..] = [];
-    q_copy.append(span_view(plan.arena[..], cur.body_span));
     var rebuilt: u8[>..] = [];
-    for idx in cur.url_count {
-        let u_idx = cur.url_start + idx;
+    for idx in ctx.cur.url_count {
+        let u_idx = ctx.cur.url_start + idx;
         guard u_idx >= 0 && u_idx < plan.urls.len else { break; }
         let u_str = span_view(plan.arena[..], plan.urls[u_idx]);
         let h_idx = u_str.index_of_byte('#');
@@ -731,41 +733,77 @@ fn finalize_transfer_query_mode(plan: CliPlan&, cur: TransferSpec&) -> bool {
         rebuilt.clear();
         rebuilt.append(u_str[0..base_end]);
         rebuilt.push(sep);
-        rebuilt.append(q_copy[..]);
+        rebuilt.append(ctx.body_buf[..]);
         rebuilt.append(frag);
         plan.urls[u_idx] = arena_put(plan.arena, rebuilt[..]);
     }
-    cur.body_span = TextSpan {};
-    cur.has_body = false;
+    ctx.body_buf.clear();
+    ctx.cur.body_span = TextSpan {};
+    ctx.cur.has_body = false;
     return true;
 }
 
-fn finalize_current_transfer(plan: CliPlan&, cur: TransferSpec&) -> bool {
-    cur.url_count = plan.urls.len - cur.url_start;
-    cur.output_count = plan.outputs.len - cur.output_start;
-    cur.hdr_count = plan.headers.len - cur.hdr_start;
-    cur.form_count = plan.forms.len - cur.form_start;
-    cur.resolve_count = plan.resolves.len - cur.resolve_start;
-    cur.connect_to_count = plan.connect_tos.len - cur.connect_to_start;
-    if plan.mode == CliMode.Client && cur.url_count == 0 {
+fn expand_deferred_transfer_urls(plan: CliPlan&, ctx: ParseCtx&) -> bool {
+    ctx.cur.url_start = plan.urls.len;
+    ctx.cur.output_start = plan.outputs.len;
+    var full:     u8[>..] = [];
+    var out_tmpl: u8[>..] = [];
+    let proto = ctx.cur.proto_default[..];
+    for &u_sp, i in ctx.raw_urls {
+        let raw_arg = span_view(plan.arena[..], u_sp);
+        full.clear();
+        if !goose_core::contains(raw_arg, "://") {
+            full.append(if proto.len > 0 { proto } else { "http" });
+            full.append("://");
+        }
+        full.append(raw_arg);
+        out_tmpl.clear();
+        if i >= 0 && i < ctx.raw_outputs.len {
+            out_tmpl.append(span_view(plan.arena[..], ctx.raw_outputs[i]));
+        }
+        guard expand_url_glob_with_outputs(
+            full[..], out_tmpl[..], plan.urls, plan.outputs, plan.arena, ctx.cur.globoff,
+        ) else {
+            return set_plan_error(plan, "URL glob expansion exceeded limit", raw_arg);
+        }
+    }
+    ctx.cur.url_count = plan.urls.len - ctx.cur.url_start;
+    ctx.cur.output_count = plan.outputs.len - ctx.cur.output_start;
+    return true;
+}
+
+fn finalize_current_transfer(plan: CliPlan&, ctx: ParseCtx&) -> bool {
+    guard expand_deferred_transfer_urls(plan, ctx) else { return false; }
+    ctx.cur.hdr_count = plan.headers.len - ctx.cur.hdr_start;
+    ctx.cur.form_count = plan.forms.len - ctx.cur.form_start;
+    ctx.cur.resolve_count = plan.resolves.len - ctx.cur.resolve_start;
+    ctx.cur.connect_to_count = plan.connect_tos.len - ctx.cur.connect_to_start;
+    if plan.mode == CliMode.Client && ctx.cur.url_count == 0 {
         return set_plan_error(plan, "missing target URL (try 'wing --help')");
     }
-    guard finalize_transfer_query_mode(plan, cur) else { return false; }
-    if cur.http2 && !cur.http2_prior && cur.url_count > 0 {
-        let u0 = cur.url_start;
+    guard finalize_transfer_query_mode(plan, ctx) else { return false; }
+    if ctx.cur.has_body && ctx.body_buf.len > 0 {
+        ctx.cur.body_span = arena_put(plan.arena, ctx.body_buf[..]);
+    }
+    ctx.body_buf.clear();
+    if ctx.cur.http2 && !ctx.cur.http2_prior && ctx.cur.url_count > 0 {
+        let u0 = ctx.cur.url_start;
         if u0 >= 0 && u0 < plan.urls.len {
             let first_url = span_view(plan.arena[..], plan.urls[u0]);
             if first_url.starts_with_fold("http://") {
-                cur.http2_prior = true;
+                ctx.cur.http2_prior = true;
             }
         }
     }
-    plan.transfers.push(cur);
+    plan.transfers.push(ctx.cur);
     return true;
 }
 
-fn reset_next_transfer(plan: CliPlan&, cur: TransferSpec&) {
-    cur = TransferSpec {
+fn reset_next_transfer(plan: CliPlan&, ctx: ParseCtx&) {
+    ctx.raw_urls.clear();
+    ctx.raw_outputs.clear();
+    ctx.body_buf.clear();
+    ctx.cur = TransferSpec {
         url_start:        plan.urls.len,
         output_start:     plan.outputs.len,
         hdr_start:        plan.headers.len,
@@ -776,21 +814,8 @@ fn reset_next_transfer(plan: CliPlan&, cur: TransferSpec&) {
     };
 }
 
-fn assign_plan_url(arg: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
-    let has_scheme = goose_core::contains(arg, "://");
-    var full: u8[>..] = [];
-    if !has_scheme {
-        if cur.proto_default.len > 0 {
-            full.append(cur.proto_default[..]);
-            full.append("://");
-        } else {
-            full.append("http://");
-        }
-    }
-    full.append(arg);
-    guard expand_url_glob(full[..], plan.urls, plan.arena, cur.globoff) else {
-        return set_plan_error(plan, "URL glob expansion exceeded limit", arg);
-    }
+fn assign_plan_url(arg: const u8[:], plan: CliPlan&, ctx: ParseCtx&) -> bool {
+    ctx.raw_urls.push(arena_put(plan.arena, arg));
     return true;
 }
 
@@ -844,7 +869,7 @@ fn apply_plan_bool_output_or_behavior(
     if cli::match_flag(tok, "no-color") { plan.no_color = true; return true; }
     if cli::match_flag(tok, "raw") { plan.raw_output = true; return true; }
     if cli::match_flag(tok, "disable", 'q') { plan.no_rc_file = true; return true; }
-    if cli::match_flag(tok, "raw-profile") { cur.impersonate = ImpersonateKind.None; return true; }
+    if cli::match_flag(tok, "raw-profile") { cur.profile = CliProfile.None; return true; }
     if cli::match_flag(tok, "ssrf-guard") { cur.ssrf_guard = true; return true; }
     if cli::match_flag(tok, "allow-loopback") { cur.allow_loopback = true; return true; }
     if cli::match_flag(tok, "allow-remote-shutdown") { plan.allow_remote_shutdown = true; return true; }
@@ -1003,19 +1028,13 @@ fn apply_plan_secret_file(
     return parse_plan_user_flag(trimmed, plan, false, cur);
 }
 
-fn apply_plan_impersonate(val: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
+fn apply_plan_profile(val: const u8[:], plan: CliPlan&, cur: TransferSpec&) -> bool {
     if val.eq_ascii_fold("wing") {
-        cur.impersonate = ImpersonateKind.Wing;
-    } else if val.eq_ascii_fold("chrome") {
-        cur.impersonate = ImpersonateKind.Chrome;
-    } else if val.eq_ascii_fold("firefox") {
-        cur.impersonate = ImpersonateKind.Firefox;
-    } else if val.eq_ascii_fold("safari") {
-        cur.impersonate = ImpersonateKind.Safari;
+        cur.profile = CliProfile.Wing;
     } else if val.eq_ascii_fold("none") || val.eq_ascii_fold("raw") {
-        cur.impersonate = ImpersonateKind.None;
+        cur.profile = CliProfile.None;
     } else {
-        return set_plan_error(plan, "unknown --impersonate profile (wing|chrome|firefox|safari|none)", val);
+        return set_plan_error(plan, "unknown --profile (wing|none)", val);
     }
     return true;
 }
@@ -1051,63 +1070,78 @@ fn apply_plan_str_io_opt<S>(
     argv: const S[:],
     tok:  const cli::Token&,
     plan: CliPlan&,
-    cur:  TransferSpec&,
+    ctx:  ParseCtx&,
 ) -> bool, bool {
     if cli::match_flag(tok, "output", 'o') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        plan.outputs.push(arena_put(plan.arena, val));
+        ctx.raw_outputs.push(arena_put(plan.arena, val));
         return true, true;
     }
     if cli::match_flag(tok, "url") {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
-        return true, ok && assign_plan_url(val, plan, cur);
+        return true, ok && assign_plan_url(val, plan, ctx);
     }
     if cli::match_flag(tok, "dump-header", 'D') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        cur.dump_header_file = arena_put(plan.arena, val);
+        ctx.cur.dump_header_file = arena_put(plan.arena, val);
         return true, true;
     }
     if cli::match_flag(tok, "cookie", 'b') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
-        return true, ok && apply_plan_cookie_val(val, plan, cur);
+        return true, ok && apply_plan_cookie_val(val, plan, ctx.cur);
     }
     if cli::match_flag(tok, "cookie-jar", 'c') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        cur.cookie_jar_out = arena_put(plan.arena, val);
+        ctx.cur.cookie_jar_out = arena_put(plan.arena, val);
         return true, true;
     }
     if cli::match_flag(tok, "write-out", 'w') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        cur.write_out = arena_put(plan.arena, val);
+        guard val.len > 1 && val[0] == '@' else {
+            ctx.cur.write_out = arena_put(plan.arena, val);
+            ctx.cur.write_out_preloaded = false;
+            return true, true;
+        }
+        let p = val[1..];
+        var tmpl: u8[>..] = [];
+        if p == "-" {
+            read_stdin(tmpl);
+        } else {
+            guard read_file(p, tmpl) else {
+                return true, set_plan_error(plan, "cannot read write-out template", p);
+            }
+        }
+        ctx.cur.write_out = arena_put(plan.arena, tmpl[..]);
+        ctx.cur.write_out_preloaded = true;
         return true, true;
     }
     if cli::match_flag(tok, "user-agent", 'A') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        cur.user_agent = arena_put(plan.arena, val);
+        ctx.cur.user_agent = arena_put(plan.arena, val);
         return true, true;
     }
     if cli::match_flag(tok, "referer", 'e') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        cur.referer = arena_put(plan.arena, val);
+        ctx.cur.referer = arena_put(plan.arena, val);
         return true, true;
     }
     if (plan.mode == CliMode.Client && cli::match_flag(tok, "", 'r')) || cli::match_flag(tok, "range") {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        cur.range_spec = arena_put(plan.arena, val);
+        ctx.cur.range_spec = arena_put(plan.arena, val);
         return true, true;
     }
     if cli::match_flag(tok, "request", 'X') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
-        guard cur.method.try_set(val) else { return true, set_plan_error(plan, "method too long"); }
-        cur.has_explicit_m = true;
+        guard ctx.cur.method.try_set(val) else { return true, set_plan_error(plan, "method too long"); }
+        ctx.cur.has_explicit_m = true;
         return true, true;
     }
     return false, false;
@@ -1241,9 +1275,9 @@ fn apply_plan_str_tls_engine_opt<S>(
         cur.dot_host = arena_put(plan.arena, val);
         return true, true;
     }
-    if cli::match_flag(tok, "impersonate") {
+    if cli::match_flag(tok, "profile") {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
-        return true, ok && apply_plan_impersonate(val, plan, cur);
+        return true, ok && apply_plan_profile(val, plan, cur);
     }
     if cli::match_flag(tok, "tls-backend") {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
@@ -1318,7 +1352,7 @@ fn apply_plan_payload_opt<S>(
     argv: const S[:],
     tok:  const cli::Token&,
     plan: CliPlan&,
-    cur:  TransferSpec&,
+    ctx:  ParseCtx&,
 ) -> bool, bool {
     var mode = DataMode.Ascii;
     var matched_data = false;
@@ -1340,23 +1374,23 @@ fn apply_plan_payload_opt<S>(
     }
     if matched_data {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
-        return true, ok && apply_plan_data_opt(val, mode, plan, cur);
+        return true, ok && apply_plan_data_opt(val, mode, plan, ctx);
     }
     let is_form = cli::match_flag(tok, "form", 'F') || cli::match_flag(tok, "form-string");
     if is_form {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
-        return true, ok && parse_plan_form_flag(val, plan, cur, cli::match_flag(tok, "form-string"));
+        return true, ok && parse_plan_form_flag(val, plan, ctx.cur, cli::match_flag(tok, "form-string"));
     }
     if cli::match_flag(tok, "upload-file", 'T') {
         let val, ok = take_plan_opt_value(sc, argv, tok, plan);
         guard ok else { return true, false; }
         let clean_val = val.trim_start_byte('@');
         guard clean_val.len > 0 else { return true, set_plan_error(plan, "upload-file path invalid"); }
-        cur.upload_file = arena_put(plan.arena, clean_val);
+        ctx.cur.upload_file = arena_put(plan.arena, clean_val);
         if clean_val == "-" {
-            guard apply_plan_data_opt("@-", DataMode.Binary, plan, cur) else { return true, false; }
+            guard apply_plan_data_opt("@-", DataMode.Binary, plan, ctx) else { return true, false; }
         }
-        if !cur.has_explicit_m { let _ = cur.method.try_set("PUT"); }
+        if !ctx.cur.has_explicit_m { let _ = ctx.cur.method.try_set("PUT"); }
         return true, true;
     }
     if (plan.mode == CliMode.Serve && cli::match_flag(tok, "", 'r')) || cli::match_flag(tok, "route") {
@@ -1509,6 +1543,34 @@ fn match_config_include_token(
     return false, 0;
 }
 
+fn config_opt_takes_separate_value(tv: const u8[:]) -> bool {
+    if tv.len < 2 || tv[0] != '-' || tv.contains_byte('=') { return false; }
+    if tv == "-o" || tv == "-D" || tv == "-b" || tv == "-c" || tv == "-w" || tv == "-A" ||
+        tv == "-e" || tv == "-r" || tv == "-X" || tv == "-H" || tv == "-u" || tv == "-U" ||
+        tv == "-x" || tv == "-d" || tv == "-F" || tv == "-T" || tv == "-C" || tv == "-m" ||
+        tv == "-p" || tv == "-f" || tv == "-E" || tv == "-K" {
+        return true;
+    }
+    return tv == "--output" || tv == "--url" || tv == "--dump-header" || tv == "--cookie" ||
+        tv == "--cookie-jar" || tv == "--write-out" || tv == "--user-agent" || tv == "--referer" ||
+        tv == "--range" || tv == "--request" || tv == "--header" || tv == "--proxy-header" ||
+        tv == "--user" || tv == "--proxy-user" || tv == "--proxy" || tv == "--noproxy" ||
+        tv == "--resolve" || tv == "--connect-to" || tv == "--interface" || tv == "--oauth2-bearer" ||
+        tv == "--netrc-file" || tv == "--proto-default" || tv == "--cacert" || tv == "--cert" ||
+        tv == "--key" || tv == "--crlfile" || tv == "--keylog" || tv == "--doh-url" ||
+        tv == "--dot" || tv == "--profile" || tv == "--tls-backend" || tv == "--har" ||
+        tv == "--hsts" || tv == "--dpop-key" || tv == "--http-sig-key" || tv == "--traceparent" ||
+        tv == "--request-id" || tv == "--last-event-id" || tv == "--host" || tv == "--file" ||
+        tv == "--data" || tv == "--data-ascii" || tv == "--data-binary" || tv == "--data-raw" ||
+        tv == "--data-urlencode" || tv == "--json" || tv == "--form" || tv == "--form-string" ||
+        tv == "--upload-file" || tv == "--route" || tv == "--max-time" || tv == "--connect-timeout" ||
+        tv == "--tls-timeout" || tv == "--read-timeout" || tv == "--write-timeout" ||
+        tv == "--max-redirs" || tv == "--retry" || tv == "--retry-delay" || tv == "--retry-max-time" ||
+        tv == "--continue-at" || tv == "--max-filesize" || tv == "--limit-rate" ||
+        tv == "--parallel-max" || tv == "--keepalive-time" || tv == "--quic-race-delay" ||
+        tv == "--port" || tv == "--max-reqs";
+}
+
 fn expand_config_pass_once(
     in_toks:   const TextSpan[:],
     in_arena:  const u8[:],
@@ -1522,12 +1584,28 @@ fn expand_config_pass_once(
     expanded = false;
     var inc_path: u8[>..] = [];
     var inc_raw:  u8[>..] = [];
-    var i:        i64     = 0;
+    var after_dd = false;
+    var skip_next = false;
+    var i: i64 = 0;
     let tok_n = in_toks.len;
     while i >= 0 && i < tok_n {
+        let tv = span_view(in_arena, in_toks[i]);
+        if after_dd || skip_next {
+            skip_next = false;
+            out_toks.push(arena_put(out_arena, tv));
+            i += 1;
+            continue;
+        }
+        if tv == "--" {
+            after_dd = true;
+            out_toks.push(arena_put(out_arena, tv));
+            i += 1;
+            continue;
+        }
         let is_inc, step = match_config_include_token(in_toks, in_arena, i, inc_path);
         if !is_inc {
-            out_toks.push(arena_put(out_arena, span_view(in_arena, in_toks[i])));
+            skip_next = config_opt_takes_separate_value(tv);
+            out_toks.push(arena_put(out_arena, tv));
             i += 1;
             continue;
         }
@@ -1622,7 +1700,7 @@ fn step_plan_arg<S>(
         return true, set_plan_error(plan, "invalid argument", tok.raw);
     }
     if tok.kind == cli::TokenKind.Positional {
-        return false, assign_plan_url(tok.raw, plan, ctx.cur);
+        return false, assign_plan_url(tok.raw, plan, ctx);
     }
     if cli::match_flag(tok, "help", 'h') {
         if cli::expect_no_value(tok) != cli::Error.Ok {
@@ -1635,8 +1713,11 @@ fn step_plan_arg<S>(
         if cli::expect_no_value(tok) != cli::Error.Ok {
             return true, set_plan_error(plan, "unexpected value for flag", tok.raw);
         }
-        guard finalize_current_transfer(plan, ctx.cur) else { return true, false; }
-        reset_next_transfer(plan, ctx.cur);
+        guard plan.mode != CliMode.Serve else {
+            return true, set_plan_error(plan, "--next is not supported in serve mode");
+        }
+        guard finalize_current_transfer(plan, ctx) else { return true, false; }
+        reset_next_transfer(plan, ctx);
         return false, true;
     }
     if cli::match_flag(tok, "config", 'K') {
@@ -1647,7 +1728,7 @@ fn step_plan_arg<S>(
     }
     let mb, okb = apply_plan_bool_flag(tok, plan, ctx.cur);
     if mb { return false, okb; }
-    let m1, ok1 = apply_plan_str_io_opt(sc, argv, tok, plan, ctx.cur);
+    let m1, ok1 = apply_plan_str_io_opt(sc, argv, tok, plan, ctx);
     if m1 { return false, ok1; }
     let m2, ok2 = apply_plan_str_net_opt(sc, argv, tok, plan, ctx.cur);
     if m2 { return false, ok2; }
@@ -1655,7 +1736,7 @@ fn step_plan_arg<S>(
     if m3 { return false, ok3; }
     let m4, ok4 = apply_plan_str_misc_opt(sc, argv, tok, plan, ctx.cur);
     if m4 { return false, ok4; }
-    let mp, okp = apply_plan_payload_opt(sc, argv, tok, plan, ctx.cur);
+    let mp, okp = apply_plan_payload_opt(sc, argv, tok, plan, ctx);
     if mp { return false, okp; }
     let mn, okn = apply_plan_numeric_opt(sc, argv, tok, plan, ctx.cur);
     if mn { return false, okn; }
@@ -1726,7 +1807,7 @@ fn parse_cli_plan<S>(argv: const S[:], plan: CliPlan&) -> bool {
     if plan.mode == CliMode.Help {
         return true;
     }
-    return finalize_current_transfer(plan, ctx.cur);
+    return finalize_current_transfer(plan, ctx);
 }
 
 // ---- Compatibility Projection to `CliConfig` -------------------------------
@@ -1735,21 +1816,41 @@ fn project_plan_collections_to_config(
     plan: const CliPlan&,
     tr:   const TransferSpec&,
     cfg:  CliConfig&,
-) {
+) -> bool {
     let a = plan.arena[..];
     for &sp in plan.inline_routes {
         var rb: u8[..512] = [];
-        let _ = rb.try_set(span_view(a, sp));
+        guard rb.try_set(span_view(a, sp)) else { return false; }
         cfg.inline_routes.push(rb);
     }
+    var has_ct = false;
+    var has_acc = false;
     for i in tr.hdr_count {
         let hi = tr.hdr_start + i;
         guard hi >= 0 && hi < plan.headers.len else { break; }
         let h = plan.headers[hi];
+        let hname = span_view(a, h.name);
+        if !h.is_proxy && hname.eq_ascii_fold("Content-Type") { has_ct = true; }
+        if !h.is_proxy && hname.eq_ascii_fold("Accept") { has_acc = true; }
         var hp = HeaderPair { .. };
-        let _ = hp.name.try_set(span_view(a, h.name));
-        let _ = hp.value.try_set(span_view(a, h.value));
+        guard hp.name.try_set(hname) && hp.value.try_set(span_view(a, h.value)) else {
+            return false;
+        }
         cfg.headers.push(hp);
+    }
+    if tr.json_mode {
+        if !has_ct {
+            var hp_ct = HeaderPair { .. };
+            let _ = hp_ct.name.try_set("Content-Type");
+            let _ = hp_ct.value.try_set("application/json");
+            cfg.headers.push(hp_ct);
+        }
+        if !has_acc {
+            var hp_acc = HeaderPair { .. };
+            let _ = hp_acc.name.try_set("Accept");
+            let _ = hp_acc.value.try_set("application/json");
+            cfg.headers.push(hp_acc);
+        }
     }
     for i in tr.resolve_count {
         let ri = tr.resolve_start + i;
@@ -1761,31 +1862,33 @@ fn project_plan_collections_to_config(
         guard fi >= 0 && fi < plan.forms.len else { break; }
         let f = plan.forms[fi];
         var fs = FormFieldSpec { is_file: f.is_file, .. };
-        let _ = fs.name.try_set(span_view(a, f.name));
-        let _ = fs.value.try_set(span_view(a, f.value));
-        let _ = fs.filename.try_set(span_view(a, f.filename));
-        let _ = fs.content_type.try_set(span_view(a, f.content_type));
+        guard fs.name.try_set(span_view(a, f.name)) &&
+            fs.value.try_set(span_view(a, f.value)) &&
+            fs.filename.try_set(span_view(a, f.filename)) &&
+            fs.content_type.try_set(span_view(a, f.content_type)) else {
+            return false;
+        }
         cfg.form_fields.push(fs);
     }
+    return true;
 }
 
-fn project_plan_to_config(plan: const CliPlan&, cfg: CliConfig&) {
+fn project_plan_to_config(plan: const CliPlan&, cfg: CliConfig&) -> bool {
     let a = plan.arena[..];
     cfg.mode = plan.mode;
     cfg.no_color = plan.no_color;
     cfg.raw_output = plan.raw_output;
     cfg.allow_remote_shutdown = plan.allow_remote_shutdown;
-    let _ = cfg.bind_host.try_set(plan.bind_host[..]);
+    guard cfg.bind_host.try_set(plan.bind_host[..]) else { return false; }
     cfg.port = plan.port;
     cfg.max_reqs = plan.max_reqs;
-    let _ = cfg.scenario_file.try_set(span_view(a, plan.scenario_file));
+    guard cfg.scenario_file.try_set(span_view(a, plan.scenario_file)) else { return false; }
     guard plan.transfers.len > 0 else {
         var empty_tr = TransferSpec { .. };
-        project_plan_collections_to_config(plan, empty_tr, cfg);
-        return;
+        return project_plan_collections_to_config(plan, empty_tr, cfg);
     }
     let tr = plan.transfers[0];
-    let _ = cfg.method.try_set(tr.method[..]);
+    guard cfg.method.try_set(tr.method[..]) else { return false; }
     cfg.has_explicit_m = tr.has_explicit_m;
     cfg.get_query_mode = tr.get_query_mode;
     cfg.head_only = tr.head_only;
@@ -1799,38 +1902,40 @@ fn project_plan_to_config(plan: const CliPlan&, cfg: CliConfig&) {
     let us = tr.url_start;
     let ulen = plan.urls.len;
     if tr.url_count > 0 && us >= 0 && us < ulen {
-        let _ = cfg.url.try_set(span_view(a, plan.urls[us]));
+        guard cfg.url.try_set(span_view(a, plan.urls[us])) else { return false; }
     }
     let oi = tr.output_start;
     let olen = plan.outputs.len;
     if tr.output_count > 0 && oi >= 0 && oi < olen {
-        let _ = cfg.output_file.try_set(span_view(a, plan.outputs[oi]));
+        guard cfg.output_file.try_set(span_view(a, plan.outputs[oi])) else { return false; }
     } else if tr.remote_name && cfg.url.len > 0 {
         let fname = extract_remote_filename(cfg.url[..]);
-        let _ = cfg.output_file.try_set(fname[..]);
+        guard cfg.output_file.try_set(fname[..]) else { return false; }
     }
-    let _ = cfg.upload_file.try_set(span_view(a, tr.upload_file));
-    let _ = cfg.dump_header_file.try_set(span_view(a, tr.dump_header_file));
+    guard cfg.upload_file.try_set(span_view(a, tr.upload_file)) &&
+        cfg.dump_header_file.try_set(span_view(a, tr.dump_header_file)) &&
+        cfg.user_agent.try_set(span_view(a, tr.user_agent)) &&
+        cfg.referer.try_set(span_view(a, tr.referer)) &&
+        cfg.range_spec.try_set(span_view(a, tr.range_spec)) &&
+        cfg.cookie_header.try_set(span_view(a, tr.cookie_header)) &&
+        cfg.cookie_jar_in.try_set(span_view(a, tr.cookie_jar_in)) &&
+        cfg.cookie_jar_out.try_set(span_view(a, tr.cookie_jar_out)) &&
+        cfg.cacert_file.try_set(span_view(a, tr.cacert_file)) &&
+        cfg.cert_file.try_set(span_view(a, tr.cert_file)) &&
+        cfg.key_file.try_set(span_view(a, tr.key_file)) &&
+        cfg.doh_url.try_set(span_view(a, tr.doh_url)) &&
+        cfg.dot_host.try_set(span_view(a, tr.dot_host)) &&
+        cfg.write_out.try_set(span_view(a, tr.write_out)) &&
+        cfg.bearer_token.try_set(span_view(a, tr.bearer_token)) &&
+        cfg.basic_user.try_set(span_view(a, tr.basic_user)) &&
+        cfg.basic_pass.try_set(span_view(a, tr.basic_pass)) &&
+        cfg.proxy_url.try_set(span_view(a, tr.proxy_url)) &&
+        cfg.no_proxy.try_set(span_view(a, tr.no_proxy)) else {
+        return false;
+    }
     cfg.remote_name = tr.remote_name;
-    let _ = cfg.user_agent.try_set(span_view(a, tr.user_agent));
-    let _ = cfg.referer.try_set(span_view(a, tr.referer));
-    let _ = cfg.range_spec.try_set(span_view(a, tr.range_spec));
     cfg.resume_from = tr.resume_from;
     cfg.auto_resume = tr.auto_resume;
-    let _ = cfg.cookie_header.try_set(span_view(a, tr.cookie_header));
-    let _ = cfg.cookie_jar_in.try_set(span_view(a, tr.cookie_jar_in));
-    let _ = cfg.cookie_jar_out.try_set(span_view(a, tr.cookie_jar_out));
-    let _ = cfg.cacert_file.try_set(span_view(a, tr.cacert_file));
-    let _ = cfg.cert_file.try_set(span_view(a, tr.cert_file));
-    let _ = cfg.key_file.try_set(span_view(a, tr.key_file));
-    let _ = cfg.doh_url.try_set(span_view(a, tr.doh_url));
-    let _ = cfg.dot_host.try_set(span_view(a, tr.dot_host));
-    let _ = cfg.write_out.try_set(span_view(a, tr.write_out));
-    let _ = cfg.bearer_token.try_set(span_view(a, tr.bearer_token));
-    let _ = cfg.basic_user.try_set(span_view(a, tr.basic_user));
-    let _ = cfg.basic_pass.try_set(span_view(a, tr.basic_pass));
-    let _ = cfg.proxy_url.try_set(span_view(a, tr.proxy_url));
-    let _ = cfg.no_proxy.try_set(span_view(a, tr.no_proxy));
     cfg.timeout_ms = tr.timeout_ms;
     cfg.connect_timeout_ms = tr.connect_timeout_ms;
     cfg.max_redirects = tr.max_redirects;
@@ -1849,10 +1954,10 @@ fn project_plan_to_config(plan: const CliPlan&, cfg: CliConfig&) {
     cfg.compressed = tr.compressed;
     cfg.show_headers = tr.show_headers;
     cfg.verbose = tr.verbose;
-    cfg.raw_profile = tr.impersonate == ImpersonateKind.None;
+    cfg.raw_profile = tr.profile == CliProfile.None;
     cfg.ssrf_guard = tr.ssrf_guard;
     cfg.allow_loopback = tr.allow_loopback;
-    project_plan_collections_to_config(plan, tr, cfg);
+    return project_plan_collections_to_config(plan, tr, cfg);
 }
 
 // Parses command-line `argv` into compatibility `CliConfig` (with `~/.wingrc` disabled for determinism).
@@ -1867,6 +1972,10 @@ fn parse_cli_args<S>(argv: const S[:], cfg: CliConfig&) -> bool {
         let _ = cfg.err_msg.try_set(p.err_msg[..]);
         return false;
     }
-    project_plan_to_config(p, cfg);
+    guard project_plan_to_config(p, cfg) else {
+        cfg.url.clear();
+        let _ = cfg.err_msg.try_set("option exceeds CliConfig compatibility capacity");
+        return false;
+    }
     return true;
 }

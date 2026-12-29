@@ -171,7 +171,7 @@ fn append_help_auth_tls_engine(out: u8[>..]&, no_color: bool) {
     out.append("  -0, --http1.0 / --http1.1 / --http2 / --h2c / --http3\n");
     out.append("  -4, --ipv4 / -6, --ipv6    Restrict DNS address family\n");
     out.append("      --doh <URL> / --dot <HOST> / --ech\n");
-    out.append("      --impersonate <NAME>   Browser profile: wing|chrome|firefox|safari|none\n");
+    out.append("      --profile <NAME>       Client profile: wing|none\n");
     out.append("      --tlsv1.2 / --tlsv1.3 / --tls-backend <auto|pure|system>\n");
     out.append("      --pq-hybrid            Enable post-quantum hybrid key exchange\n");
     out.append("      --keylog <FILE>        Write TLS keylog (or SSLKEYLOGFILE env)\n");

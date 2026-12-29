@@ -56,6 +56,7 @@ extern fn native_file_writer_write(
 ) -> i32 = "wing_file_writer_write";
 
 extern fn native_file_writer_close(handle: u64) = "wing_file_writer_close";
+extern fn native_mkdir_parents(path: const u8[:]) -> i32 = "wing_mkdir_parents";
 extern fn native_is_tty(fd: i32) -> i32 = "wing_is_tty";
 
 // Memory-mapped read-only file view for zero-copy file serving.
@@ -196,6 +197,14 @@ fn safe_file_writer_close(writer: SafeFileWriter&) {
         native_file_writer_close(writer.handle);
         writer.handle = 0;
     }
+}
+
+// Creates missing parent directories for `path` (idempotent; no-op when no directory component).
+fn ensure_parent_dirs(path: const u8[:]) -> bool {
+    guard path.len > 0 && path.len < 4096 && !goose_core::contains_byte(path, 0) else {
+        return false;
+    }
+    return native_mkdir_parents(path) != 0;
 }
 
 // Returns true when standard descriptor `fd` (0=stdin, 1=stdout, 2=stderr) refers to a TTY.

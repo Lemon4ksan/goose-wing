@@ -1,11 +1,11 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 471 249263 175445 2017064 23081 -1 1
+TOTAL 471 249959 175873 2022654 23085 -1 1
 DIR . 31 1067 1072 5355 153 0
 DIR auth 24 8339 6575 68737 1118 0
-DIR cli 9 5830 4515 47387 325 0
-DIR client 30 20489 13299 160254 1105 0
+DIR cli 9 6488 4926 52719 327 0
+DIR client 30 20520 13311 160444 1106 0
 DIR cookie 8 4543 3194 36259 754 0
-DIR core 58 21533 14697 200454 1930 1
+DIR core 58 21540 14702 200522 1931 1
 DIR dns 6 2580 1981 19807 378 0
 DIR fingerprint 8 2442 1565 18085 353 0
 DIR grpc 11 8872 6400 69668 718 0
@@ -77,21 +77,21 @@ FILE auth/layers.goose 35 24 277 17 69 -1 0
 FILE auth/oauth_internal.goose 360 274 2605 81 76 -1 0
 FILE auth/pkce.goose 101 102 893 25 101 -1 0
 FILE auth/types.goose 258 41 1707 27 16 -1 0
-FILE cli/args.goose 1714 1391 15094 88 81 -1 0
-FILE cli/client.goose 1201 880 9784 31 73 -1 0
+FILE cli/args.goose 1821 1446 16111 88 79 -1 0
+FILE cli/client.goose 1458 1008 11838 33 69 -1 0
 FILE cli/main.goose 52 40 276 3 77 -1 0
-FILE cli/output.goose 499 423 4136 38 85 -1 0
-FILE cli/plan.goose 819 544 6082 91 66 -1 0
-FILE cli/realtime.goose 217 172 1538 15 79 -1 0
+FILE cli/output.goose 550 455 4536 38 83 -1 0
+FILE cli/plan.goose 912 617 6863 91 68 -1 0
+FILE cli/realtime.goose 363 292 2599 15 80 -1 0
 FILE cli/rules.goose 747 594 6020 41 80 -1 0
-FILE cli/server.goose 156 115 1132 4 74 -1 0
+FILE cli/server.goose 160 118 1151 4 74 -1 0
 FILE cli/term.goose 425 356 3325 14 84 -1 0
 FILE client/acme.goose 571 409 4481 56 72 -1 0
-FILE client/client.goose 1212 682 9783 135 56 -1 0
+FILE client/client.goose 1213 677 9737 136 56 -1 0
 FILE client/contract.goose 237 134 1971 34 57 -1 0
-FILE client/interceptor.goose 330 177 2159 28 54 -1 0
+FILE client/interceptor.goose 331 177 2165 28 53 -1 0
 FILE client/internal.goose 464 275 3393 37 59 -1 0
-FILE client/live_realtime.goose 882 685 7182 50 78 -1 0
+FILE client/live_realtime.goose 894 693 7299 50 78 -1 0
 FILE client/policy.goose 67 42 451 25 63 -1 0
 FILE client/redirect.goose 297 136 1713 47 46 -1 0
 FILE client/replay_guard.goose 25 16 136 19 64 -1 0
@@ -405,12 +405,12 @@ FILE wire/hpack.goose 610 399 4851 109 65 -1 0
 FILE wire/pipeline.goose 351 222 2396 51 63 -1 0
 FILE wire/service.goose 238 131 1726 44 55 -1 0
 FILE wire/types.goose 18 6 79 16 33 -1 0
-FILE client/session/dns_dial_internal.goose 1534 957 11937 29 62 -1 0
-FILE client/session/exec.goose 213 135 1602 19 63 -1 0
+FILE client/session/dns_dial_internal.goose 1535 959 11956 29 62 -1 0
+FILE client/session/exec.goose 225 140 1673 19 62 -1 0
 FILE client/session/h1_h2_internal.goose 3066 2141 23600 97 70 -1 0
 FILE client/session/h3_internal.goose 153 125 1274 18 82 -1 0
 FILE client/session/h3_quic_internal.goose 1423 972 11854 30 68 -1 0
-FILE client/session/hop_auth_internal.goose 696 488 5630 34 70 -1 0
+FILE client/session/hop_auth_internal.goose 696 488 5638 34 70 -1 0
 FILE client/session/hop_context_internal.goose 714 390 5235 43 55 -1 0
 FILE client/session/hop_dispatch_internal.goose 696 423 5391 15 61 -1 0
 FILE client/session/mock.goose 31 19 271 14 61 -1 0
@@ -420,7 +420,7 @@ FILE client/session/response_stream_internal.goose 2345 1655 19691 46 71 -1 0
 FILE client/session/ssrf.goose 36 30 244 11 83 -1 0
 FILE client/session/stage_bricks_internal.goose 619 318 4342 33 51 -1 0
 FILE client/session/stages.goose 157 81 1077 30 52 -1 0
-FILE client/session/tls_hop_internal.goose 663 390 5231 31 59 -1 0
+FILE client/session/tls_hop_internal.goose 667 392 5246 31 59 -1 0
 FILE client/session/verbs.goose 459 290 3925 27 63 -1 0
 FILE core/compress/brotli.goose 3054 2191 26543 179 72 -1 0
 FILE core/compress/brotli_dict.goose 246 100 2891 12 41 -1 0
@@ -449,7 +449,7 @@ FILE core/io/cork.goose 134 111 1157 17 83 -1 0
 FILE core/io/cursor.goose 256 221 2306 142 86 -1 0
 FILE core/io/molt.goose 125 92 948 52 74 -1 0
 FILE core/io/nest.goose 456 316 3723 79 69 -1 0
-FILE core/io/page_mem.goose 155 91 1114 19 59 -1 1
+FILE core/io/page_mem.goose 162 96 1182 20 59 -1 1
 FILE core/io/page_ring.goose 152 115 1220 20 76 -1 0
 FILE core/io/pipe.goose 168 128 1218 30 76 -1 0
 FILE core/io/pool.goose 88 75 637 15 85 -1 0

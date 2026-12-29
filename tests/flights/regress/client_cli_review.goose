@@ -615,7 +615,7 @@ fn test_cli_ultimate_plan_and_curl_semantics(t: lit::T&) {
             "wing", "-H", "User-Agent:", "-H", "X-Empty;", "-u", "onlyuser", "--basic",
             "-U", "pu:pp", "--connect-to", "api.test:443:127.0.0.1:8443",
             "--post301", "--post302", "--post303", "--location-trusted",
-            "--impersonate", "chrome", "--tlsv1.2", "--tls-backend", "pure",
+            "--profile", "wing", "--tlsv1.2", "--tls-backend", "pure",
             "--pq-hybrid", "--keylog", "kl.log", "--crlfile", "crl.pem",
             "--cert-status", "--early-data", "--ktls", "--har", "out.har",
             "--hsts", "hsts.txt", "--cache", "--verify-digest",
@@ -633,7 +633,7 @@ fn test_cli_ultimate_plan_and_curl_semantics(t: lit::T&) {
         sub.assert_eq(pc.connect_tos[0].dst_port, 8443, "--connect-to dst_port=8443");
         sub.assert_eq(tr.post_redirect_keep_mask, 7, "--post301/302/303 mask=7");
         sub.assert_true(tr.location_trusted, "--location-trusted set");
-        sub.assert_eq(tr.impersonate, ImpersonateKind.Chrome, "--impersonate chrome");
+        sub.assert_eq(tr.profile, CliProfile.Wing, "--profile wing");
         sub.assert_eq(tr.tls_min_version, tls::TlsMinVersion.Tls12, "--tlsv1.2");
         sub.assert_eq(tr.tls_backend, tls::TlsBackendKind.PureGoose, "--tls-backend pure");
         sub.assert_true(tr.pq_hybrid && tr.cert_status && tr.early_data && tr.ktls, "TLS engine knobs set");
@@ -875,6 +875,155 @@ fn test_security_findings_888_to_891(t: lit::T&) {
         sub.assert_false(http::ok(err), "blocked port rejected");
         sub.assert_eq(err.code, rfc::STATUS_FORBIDDEN, "returns 403 Forbidden");
         sub.assert_eq(cands.len, 0, "no candidate emitted");
+    };
+
+    t.run("Cross-host .netrc isolation clears stale creds for unmatched host") { sub =>
+        let tmp_netrc = "tmp_cli_netrc_iso.txt";
+        defer { let _ = delete_file(tmp_netrc); };
+        sub.require_true(
+            write_file(tmp_netrc, "machine host-a.test login alice password s3cr3t\n"),
+            "temp netrc written",
+        );
+        var plan = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(plan);
+        let argv = ["wing", "--netrc-file", tmp_netrc, "http://host-a.test/1", "http://host-b.test/2"];
+        sub.assert_true(parse_cli_plan(argv[..], plan), "netrc plan parsed");
+        sub.require_true(plan.transfers.len == 1, "one transfer");
+        var sess = client::new_client(client::Config { .. });
+        var req1 = http::new_request("GET", "http://host-a.test/1");
+        sub.assert_true(
+            apply_netrc_for_url(plan, plan.transfers[0], "http://host-a.test/1", sess, req1),
+            "host-a netrc lookup ok",
+        );
+        sub.assert_true(sess.creds.has_credentials, "host-a creds loaded");
+        sub.assert_true(sess.creds.username[..] == "alice", "host-a username loaded");
+
+        var req2 = http::new_request("GET", "http://host-b.test/2");
+        sub.assert_true(
+            apply_netrc_for_url(plan, plan.transfers[0], "http://host-b.test/2", sess, req2),
+            "host-b netrc lookup ok",
+        );
+        sub.assert_false(sess.creds.has_credentials, "stale creds cleared for host-b");
+        sub.assert_eq(sess.creds.username.len, 0, "username wiped for host-b");
+        sub.assert_eq(sess.creds.password.len, 0, "password wiped for host-b");
+        sub.assert_true(http::header(req2, "Authorization") == "", "no Authorization header for host-b");
+    };
+
+    t.run("CodeRabbit fixes: --profile, deferred glob, #1, serve --next, config, key, CD, netrc macdef, SSE/WS") { sub =>
+        // #15: --profile chrome rejected
+        var p_bad = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_bad);
+        let argv_bp = ["wing", "--profile", "chrome", "http://ex.test"];
+        sub.assert_false(parse_cli_plan(argv_bp[..], p_bad), "--profile chrome rejected");
+
+        // #1: deferred globoff + proto-default + #1 output template
+        var p_def = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_def);
+        let argv_def = ["wing", "ex.test/{a,b}", "-g", "--proto-default", "https"];
+        sub.assert_true(parse_cli_plan(argv_def[..], p_def), "deferred globoff/proto parsed");
+        sub.assert_eq(p_def.urls.len, 1, "globoff applied retroactively");
+        sub.assert_bytes_eq(span_view(p_def.arena[..], p_def.urls[0]), "https://ex.test/{a,b}", "proto-default applied");
+
+        var p_cap = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_cap);
+        let argv_cap = ["wing", "http://ex.test/{alpha,beta}", "-o", "out_#1.txt"];
+        sub.assert_true(parse_cli_plan(argv_cap[..], p_cap), "glob #1 template parsed");
+        sub.assert_eq(p_cap.outputs.len, 2, "two expanded output names");
+        sub.assert_bytes_eq(span_view(p_cap.arena[..], p_cap.outputs[0]), "out_alpha.txt", "#1 alpha");
+        sub.assert_bytes_eq(span_view(p_cap.arena[..], p_cap.outputs[1]), "out_beta.txt", "#1 beta");
+
+        // #2: --next rejected in serve mode
+        var p_srv = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_srv);
+        let argv_srv = ["wing", "serve", "--next", "--cert", "c.pem", "--key", "k.pem"];
+        sub.assert_false(parse_cli_plan(argv_srv[..], p_srv), "--next rejected in serve mode");
+
+        // #3 & #17: parse_cli_args rejects >2048B URL; projects JSON defaults
+        var huge_u: u8[>..] = [];
+        huge_u.append("http://ex.test/");
+        for _ in 2050 { huge_u.push('x'); }
+        var p_huge = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_huge);
+        let argv_hu = ["wing", huge_u[..]];
+        sub.assert_true(parse_cli_plan(argv_hu[..], p_huge), "parse_cli_plan accepts >2048B URL");
+        var cfg_hu = CliConfig { .. };
+        sub.assert_false(parse_cli_args(argv_hu[..], cfg_hu), "parse_cli_args rejects >2048B URL");
+
+        var cfg_js = CliConfig { .. };
+        let argv_js = ["wing", "--json", "{\"a\":1}", "http://ex.test"];
+        sub.assert_true(parse_cli_args(argv_js[..], cfg_js), "--json projected to CliConfig");
+        var saw_ct = false;
+        var saw_acc = false;
+        for &hp in cfg_js.headers {
+            if hp.name[..].eq_ascii_fold("Content-Type") && hp.value[..] == "application/json" { saw_ct = true; }
+            if hp.name[..].eq_ascii_fold("Accept") && hp.value[..] == "application/json" { saw_acc = true; }
+        }
+        sub.assert_true(saw_ct && saw_acc, "JSON default headers projected");
+
+        // #16: -d --config inside config file is literal payload, not include
+        let tmp_cfg = "tmp_cli_cfg_lit.txt";
+        defer { let _ = delete_file(tmp_cfg); };
+        sub.require_true(write_file(tmp_cfg, "-d --config\nurl http://ex.test\n"), "temp cfg written");
+        var p_cfg = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_cfg);
+        let argv_cfg = ["wing", "-K", tmp_cfg];
+        sub.assert_true(parse_cli_plan(argv_cfg[..], p_cfg), "literal --config value parsed");
+        sub.assert_bytes_eq(span_view(p_cfg.arena[..], p_cfg.transfers[0].body_span), "--config", "payload kept verbatim");
+
+        // #18: raw 32-byte key ending with '\n' preserved
+        let tmp_key = "tmp_cli_raw32.key";
+        defer { let _ = delete_file(tmp_key); };
+        var raw32: u8[32] = [0x41; 32];
+        raw32[31] = '\n';
+        sub.require_true(write_file(tmp_key, raw32[..]), "raw32 key written");
+        var got32: u8[32] = [0; 32];
+        sub.assert_true(load_32b_key_file(tmp_key, got32) && got32[31] == '\n', "raw32 keeps trailing LF");
+
+        // #29, #30, #31: glob escaped comma, over-limit range fails, unescaped literal
+        var g_urls:  TextSpan[>..] = [];
+        var g_arena: u8[>..]       = [];
+        sub.assert_true(expand_url_glob("http://ex.test/{a\\,b,c}", g_urls, g_arena, false), "escaped comma glob");
+        sub.assert_eq(g_urls.len, 2, "two choices with escaped comma");
+        sub.assert_bytes_eq(span_view(g_arena[..], g_urls[0]), "http://ex.test/a,b", "comma unescaped");
+        g_urls.clear();
+        sub.assert_false(expand_url_glob("http://ex.test/[1-10005]", g_urls, g_arena, false), "over-limit range fails");
+        g_urls.clear();
+        sub.assert_true(expand_url_glob("http://ex.test/\\{a\\}", g_urls, g_arena, false), "escaped non-glob");
+        sub.assert_bytes_eq(span_view(g_arena[..], g_urls[0]), "http://ex.test/{a}", "non-glob unescaped");
+
+        // #32: macdef skips declaration line + body through blank line
+        var nu: u8[>..] = [];
+        var np: u8[>..] = [];
+        let netrc_txt = "machine other.test\nmacdef init\n  login leaked\n  password bad\n\nmachine ok.test login bob password pw\n";
+        sub.assert_false(parse_netrc_for_host(netrc_txt, "other.test", nu, np), "macdef body not parsed as creds");
+        sub.assert_true(parse_netrc_for_host(netrc_txt, "ok.test", nu, np) && nu[..] == "bob", "entry after macdef ok");
+
+        // #35: Content-Disposition preserves semicolon inside quotes
+        let cd_q, ok_cd_q = extract_content_disposition_filename("attachment; filename=\"report;final.pdf\"");
+        sub.assert_true(ok_cd_q && cd_q[..] == "report;final.pdf", "quoted semicolon preserved");
+
+        // #40: multiline SSE data prefixed per line
+        var ev = realtime::SseEvent { .. };
+        let _ = ev.data.try_set("line1\nline2");
+        var sse_out: u8[>..] = [];
+        format_sse_event_out(ev, true, sse_out);
+        sub.assert_bytes_eq(sse_out[..], "data: line1\ndata: line2\n\n", "multiline SSE data prefixed");
+
+        // #14 & #39: header Remove clears earlier value; WS rejects --digest
+        var p_ws = CliPlan { no_rc_file: true, .. };
+        defer zeroize_cli_plan(p_ws);
+        let argv_ws = ["wing", "-H", "Authorization: Bearer x", "-H", "Authorization:", "--digest", "-u", "a:b", "ws://ex.test/ws"];
+        sub.assert_true(parse_cli_plan(argv_ws[..], p_ws), "ws plan parsed");
+        sub.assert_true(find_plan_header_value(p_ws, p_ws.transfers[0], "Authorization") == "", "later Remove clears header");
+        var ws_auth: u8[..4112] = [];
+        sub.assert_false(build_ws_auth_header(p_ws, p_ws.transfers[0], ws_auth), "WS rejects --digest");
+
+        // #19 & #22: tls_disable_alpn wired & ensure_parent_dirs works
+        var s_noalpn = client::new_client(client::Config { tls_disable_alpn: true, .. });
+        sub.assert_true(s_noalpn.tls_disable_alpn, "tls_disable_alpn propagated");
+        sub.assert_true(core::ensure_parent_dirs("tmp_cli_nested/sub/out.bin"), "ensure_parent_dirs ok");
+        let _ = delete_file("tmp_cli_nested/sub");
+        let _ = delete_file("tmp_cli_nested");
     };
 }
 

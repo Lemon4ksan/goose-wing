@@ -60,13 +60,12 @@ Implements `parse_cli_plan` on top of `Lemon4ksan/goose-cli@v0.1.0`
   `--anyauth`, `-n`/`--netrc`, `--netrc-optional`, `--netrc-file`,
   `-U`/`--proxy-user`, `--connect-to`, `--resolve`, `--interface`,
   `--location-trusted`, `--post301`/`--post302`/`--post303`, `--retry-delay`.
-- Engine flags: `--impersonate` (`wing|chrome|firefox|safari|none`),
-  `--tlsv1.2`, `--tlsv1.3`, `--tls-backend` (`auto|pure|system`), `--pq-hybrid`,
-  `--keylog`, `--crlfile`, `--cert-status`, `--early-data`, `--ktls`,
-  `--no-sessionid`, `--no-alpn`, `--https-only`, `--har`, `--hsts`, `--cache`,
-  `--no-altsvc`, `--no-quic-race`, `--no-compression-dict`, `--verify-digest`,
-  `--strict-decoding`, `--dpop-key`, `--http-sig-key`, `--traceparent`,
-  `--request-id`, `--sse`, `--last-event-id`.
+- Engine flags: `--profile` (`wing|none`), `--tlsv1.2`, `--tlsv1.3`,
+  `--tls-backend` (`auto|pure|system`), `--pq-hybrid`, `--keylog`, `--crlfile`,
+  `--cert-status`, `--early-data`, `--ktls`, `--no-sessionid`, `--no-alpn`,
+  `--https-only`, `--har`, `--hsts`, `--cache`, `--no-altsvc`, `--no-quic-race`,
+  `--no-compression-dict`, `--verify-digest`, `--strict-decoding`, `--dpop-key`,
+  `--http-sig-key`, `--traceparent`, `--request-id`, `--sse`, `--last-event-id`.
 
 `parse_cli_args` delegates to `parse_cli_plan` (with `no_rc_file = true`) and
 projects the first transfer into `root struct CliConfig` for compatibility.

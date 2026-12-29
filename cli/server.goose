@@ -137,6 +137,10 @@ fn run_serve_listener(
 
 // Executes `wing serve` directly from an unbounded `CliPlan`.
 fn execute_serve_plan(plan: const CliPlan&) -> i64 {
+    guard plan.transfers.len <= 1 else {
+        write_stderr("wing serve: --next is not supported in serve mode\n");
+        return 2;
+    }
     let a = plan.arena[..];
     let first_tr = if plan.transfers.len > 0 { plan.transfers[0] } else { TransferSpec { .. } };
     let quiet = first_tr.silent;

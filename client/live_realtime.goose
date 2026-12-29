@@ -637,12 +637,13 @@ fn complete_ws_upgrade_on_transport(
 //   var conn = client::WsConn { .. };
 //   let ok = client::dial_ws(sess, "wss://example.com/ws", conn, "Bearer tok", "binary");
 fn dial_ws(
-    sess:         Session&,
-    url:          const u8[:],
-    out_conn:     realtime::WsConn&,
-    auth_header:  const u8[:] = "",
-    subprotocol:  const u8[:] = "",
-    sni_override: const u8[:] = "",
+    sess:          Session&,
+    url:           const u8[:],
+    out_conn:      realtime::WsConn&,
+    auth_header:   const u8[:] = "",
+    subprotocol:   const u8[:] = "",
+    sni_override:  const u8[:] = "",
+    extra_headers: const u8[:] = "",
 ) -> bool {
     realtime::ws_close(out_conn);
     var parsed_u = url::Url { .. };
@@ -657,6 +658,7 @@ fn dial_ws(
         out_conn,
         auth_header,
         subprotocol,
+        extra_headers,
     );
 }
 
@@ -785,7 +787,8 @@ fn build_sse_request_wire(
     target:        const u8[:],
     bearer_token:  const u8[:],
     last_event_id: const u8[:],
-    out:           u8[..2048]&,
+    out:           u8[..8192]&,
+    extra_headers: const u8[:] = "",
 ) -> bool {
     out.clear();
     var committed = false;
@@ -805,7 +808,9 @@ fn build_sse_request_wire(
     if last_event_id.len > 0 {
         guard out.try_append("\r\nLast-Event-ID: ") && out.try_append(last_event_id) else { return false; }
     }
-    guard out.try_append("\r\n\r\n") else { return false; }
+    guard append_valid_ws_extra_headers(extra_headers, out) && out.try_append("\r\n\r\n") else {
+        return false;
+    }
     committed = true;
     return true;
 }
@@ -894,6 +899,7 @@ fn dial_sse(
     out_conn:      SseConn&,
     bearer_token:  const u8[:] = "",
     last_event_id: const u8[:] = "",
+    extra_headers: const u8[:] = "",
 ) -> bool {
     sse_close(out_conn);
     let u, _ = url::parse(url);
@@ -908,10 +914,10 @@ fn dial_sse(
     }
 
     var target: u8[..1024] = [];
-    var req:    u8[..2048] = [];
+    var req:    u8[..8192] = [];
     defer core::secure_zeroize_slice(req[..]);
     guard build_live_request_target(u, target) &&
-        build_sse_request_wire(u.host(), target[..], bearer_token, last_event_id, req) else {
+        build_sse_request_wire(u.host(), target[..], bearer_token, last_event_id, req, extra_headers) else {
         return false;
     }
 
@@ -981,11 +987,17 @@ fn read_sse_wire_chunk(conn: SseConn&, chunk: u8[2048]&, timeout_ms: u32) -> i32
 // Returns: `1` = event ready, `0` = EOF, `-2` = timeout, `-1` = protocol or transport error.
 fn sse_recv_event(conn: SseConn&, out_ev: realtime::SseEvent&, timeout_ms: u32 = 10000) -> i32 {
     var chunk: u8[2048] = [0; 2048];
+    let start_ns = core::monotonic_now().as_nanos();
+    let budget_ms = timeout_ms as u64;
     loop {
         if pop_pending_sse_event(conn, out_ev) { return 1; }
         if conn.failed { return -1; }
         guard conn.open else { return 0; }
-        let rd = read_sse_wire_chunk(conn, chunk, timeout_ms);
+        let now_ns = core::monotonic_now().as_nanos();
+        let elapsed_ms = if now_ns > start_ns { (now_ns - start_ns) / 1000000 } else { 0 };
+        guard elapsed_ms < budget_ms else { return -2; }
+        let rem_ms = (budget_ms - elapsed_ms) as u32;
+        let rd = read_sse_wire_chunk(conn, chunk, rem_ms);
         if rd != 1 { return rd; }
     }
 }

@@ -15,7 +15,7 @@ fn main() {}
 // CHECK: -K, --config <FILE|->
 // CHECK: -Z, --parallel
 // CHECK: --connect-to <H:P:H:P>
-// CHECK: --impersonate <NAME>
+// CHECK: --profile <NAME>
 // CHECK: --pq-hybrid
 // CHECK: --har <FILE|->
 // CHECK: --sse

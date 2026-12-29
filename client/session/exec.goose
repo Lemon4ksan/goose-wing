@@ -116,12 +116,13 @@ fn apply_attempt_deadline_budget(
 }
 
 struct RetryLoopCtx {
-    eff_url:      const u8[:] = "",
-    target_host:  const u8[:] = "",
-    deadline_ns:  i64         = 0,
-    max_attempts: i64         = 0,
-    retry_pol:    RetryPolicy = RetryPolicy { .. },
-    has_retry:    bool        = false,
+    eff_url:           const u8[:] = "",
+    target_host:       const u8[:] = "",
+    deadline_ns:       i64         = 0,
+    retry_deadline_ns: i64         = 0,
+    max_attempts:      i64         = 0,
+    retry_pol:         RetryPolicy = RetryPolicy { .. },
+    has_retry:         bool        = false,
 }
 
 fn run_retry_attempt_loop(
@@ -160,7 +161,7 @@ fn run_retry_attempt_loop(
         }
         let retry = client_internal::should_retry_request(
             final_resp.status_code, final_err, final_req.method[..], final_req,
-            attempts, loop_ctx.has_retry, loop_ctx.retry_pol.max_retries, loop_ctx.retry_pol.retry_on_5xx,
+            attempts, loop_ctx.has_retry, loop_ctx.retry_pol,
         );
         guard retry && net::allow_retry_budget(session.retry_budget, now_ns) else { break; }
         let sleep_ms = compute_effective_retry_delay_ms(
@@ -174,6 +175,10 @@ fn run_retry_attempt_loop(
             sleep_ms * 1000000
         };
         if loop_ctx.deadline_ns > 0 && (now_ns >= loop_ctx.deadline_ns || sleep_ns >= loop_ctx.deadline_ns - now_ns) {
+            break;
+        }
+        if loop_ctx.retry_deadline_ns > 0 &&
+            (now_ns >= loop_ctx.retry_deadline_ns || sleep_ns >= loop_ctx.retry_deadline_ns - now_ns) {
             break;
         }
         prev_sleep_ms = sleep_ms;
@@ -212,7 +217,13 @@ fn execute_request_with_arena(
     }
     net::record_primary_request(session.retry_budget, now_ns);
 
-    let retry_pol, has_retry = find_retry_policy(session.pipeline);
+    var retry_pol, has_retry = find_retry_policy(session.pipeline);
+    retry_pol.retry_all_errors = session.retry_all_errors;
+    let retry_deadline_ns: i64 = if session.retry_max_time_ms > 0 {
+        goose_core::add_sat_i64(now_ns, goose_core::mul_sat_i64(session.retry_max_time_ms, 1000000))
+    } else {
+        0
+    };
     let max_retries_clamped = clamp(if has_retry { retry_pol.max_retries as i64 } else { 0 }, 0, 1000000);
     let max_attempts = max(max_retries_clamped, 3) + 1;
     var rng = goose_core::WyRand { state: (start_us as u64) ^ 0x9E3779B97F4A7C15 };
@@ -221,12 +232,13 @@ fn execute_request_with_arena(
     var final_resp = http::Response { .. };
     var final_err = http::Error { .. };
     let loop_ctx = RetryLoopCtx {
-        eff_url:      eff_url_buf[..],
-        target_host:  target_host,
-        deadline_ns:  deadline_ns,
-        max_attempts: max_attempts,
-        retry_pol:    retry_pol,
-        has_retry:    has_retry,
+        eff_url:           eff_url_buf[..],
+        target_host:       target_host,
+        deadline_ns:       deadline_ns,
+        retry_deadline_ns: retry_deadline_ns,
+        max_attempts:      max_attempts,
+        retry_pol:         retry_pol,
+        has_retry:         has_retry,
     };
     run_retry_attempt_loop(
         session, req, loop_ctx, rng, out_arena, final_req, final_resp, final_err,

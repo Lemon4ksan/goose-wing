@@ -88,7 +88,7 @@ fn extract_content_disposition_filename(hdr: const u8[:]) -> u8[..256], bool {
     var plain_raw = hdr[..0];
     var rem = hdr;
     while rem.len > 0 {
-        let part, tail, _ = rem.split_once_byte(';');
+        let part, tail, _ = rem.split_once_unquoted_byte(';');
         rem = tail;
         let t = part.trim_lws();
         if t.starts_with_fold("filename*=") && t.len > 10 {
@@ -194,6 +194,7 @@ fn append_write_out_json<B>(
     sess:    const client::Client&,
     req:     const http::Request&,
     res:     const http::Response&,
+    arena:   const http::OverflowArena&,
     metrics: const TransferMetrics&,
     out:     B&,
 ) {
@@ -204,6 +205,11 @@ fn append_write_out_json<B>(
     let spd_ul = compute_bytes_per_sec(ul_sz, tot_us);
     let pu, _ = url::parse(res.effective_url[..]);
     let ja4_fp = sess.ja4();
+    let eff_method = if res.status_code > 0 && res.final_method.len > 0 {
+        res.final_method[..]
+    } else {
+        req.method[..]
+    };
     let t_dns, _ = resolve_write_out_timing_us("time_namelookup", sess, metrics.elapsed_ms);
     let t_conn, _ = resolve_write_out_timing_us("time_connect", sess, metrics.elapsed_ms);
     let t_app, _ = resolve_write_out_timing_us("time_appconnect", sess, metrics.elapsed_ms);
@@ -213,7 +219,7 @@ fn append_write_out_json<B>(
 
     out.push('{');
     goose_core::format_json_key(out, "content_type");
-    goose_core::format_json_string(out, res.header("content-type"));
+    goose_core::format_json_string(out, http::header_spill(res, arena, "content-type"));
     out.append(",\"errormsg\":");
     goose_core::format_json_string(out, metrics.err_msg);
     out.append(",\"exitcode\":");
@@ -227,13 +233,13 @@ fn append_write_out_json<B>(
     out.append(",\"ja4\":");
     goose_core::format_json_string(out, ja4_fp[..]);
     out.append(",\"method\":");
-    goose_core::format_json_string(out, req.method[..]);
+    goose_core::format_json_string(out, eff_method);
     out.append(",\"num_headers\":");
-    res.headers.entries.len.format_i64_dec(out);
+    http::header_count_spill(res.headers, arena).format_i64_dec(out);
     out.append(",\"num_redirects\":");
     res.redirect_count.format_i64_dec(out);
     out.append(",\"redirect_url\":");
-    goose_core::format_json_string(out, res.header("location"));
+    goose_core::format_json_string(out, http::header_spill(res, arena, "location"));
     out.append(",\"remote_ip\":");
     goose_core::format_json_string(out, sess.last_remote_ip[..]);
     out.append(",\"remote_port\":");
@@ -245,7 +251,7 @@ fn append_write_out_json<B>(
     out.append(",\"size_download\":");
     dl_sz.format_i64_dec(out);
     out.append(",\"size_header\":");
-    res.headers.raw_buf.len.format_i64_dec(out);
+    (res.headers.raw_buf.len + arena.spill_raw.len).format_i64_dec(out);
     out.append(",\"size_upload\":");
     ul_sz.format_i64_dec(out);
     out.append(",\"speed_download\":");
@@ -290,7 +296,7 @@ fn append_write_out_ext_var<B>(
     out:        B&,
 ) {
     if var_name == "json" {
-        append_write_out_json(sess, req, res, metrics, out);
+        append_write_out_json(sess, req, res, arena, metrics, out);
         return;
     }
     if var_name == "header_json" {
@@ -308,7 +314,7 @@ fn append_write_out_ext_var<B>(
     } else if var_name == "size_upload" {
         ul_sz.format_i64_dec(out);
     } else if var_name == "size_header" {
-        res.headers.raw_buf.len.format_i64_dec(out);
+        (res.headers.raw_buf.len + arena.spill_raw.len).format_i64_dec(out);
     } else if var_name == "speed_download" {
         compute_bytes_per_sec(dl_sz, tot_us).format_i64_dec(out);
     } else if var_name == "speed_upload" {
@@ -328,11 +334,11 @@ fn append_write_out_ext_var<B>(
     } else if var_name == "url_effective" {
         append_cli_text(res.effective_url[..], raw_output, out);
     } else if var_name == "redirect_url" {
-        append_cli_text(res.header("location"), raw_output, out);
+        append_cli_text(http::header_spill(res, arena, "location"), raw_output, out);
     } else if var_name == "http_version" {
         append_cli_text(res.protocol[..], raw_output, out);
     } else if var_name == "content_type" {
-        append_cli_text(res.header("content-type"), raw_output, out);
+        append_cli_text(http::header_spill(res, arena, "content-type"), raw_output, out);
     } else if var_name == "remote_ip" {
         append_cli_text(sess.last_remote_ip[..], raw_output, out);
     } else if var_name == "scheme" {
@@ -341,7 +347,12 @@ fn append_write_out_ext_var<B>(
     } else if var_name == "filename_effective" {
         append_cli_text(metrics.effective_filename, raw_output, out);
     } else if var_name == "method" {
-        append_cli_text(req.method[..], raw_output, out);
+        let eff_m = if res.status_code > 0 && res.final_method.len > 0 {
+            res.final_method[..]
+        } else {
+            req.method[..]
+        };
+        append_cli_text(eff_m, raw_output, out);
     } else if var_name == "url" {
         append_cli_text(metrics.req_url, raw_output, out);
     } else if var_name == "errormsg" {
@@ -406,9 +417,14 @@ fn format_write_out_ext<B>(
     metrics:    const TransferMetrics&,
     raw_output: bool,
     out:        B&,
+    preloaded:  bool = false,
 ) {
     var tmpl_buf: u8[>..] = [];
-    let _ = load_write_out_template(fmt, tmpl_buf);
+    if preloaded {
+        tmpl_buf.append(fmt);
+    } else {
+        guard load_write_out_template(fmt, tmpl_buf) else { return; }
+    }
     var rem: const u8[:] = tmpl_buf[..];
     while rem.len > 0 {
         let after_nl, is_nl = rem.strip_prefix("\\n");
@@ -444,12 +460,47 @@ fn format_write_out_ext<B>(
 
 // ---- HAR 1.2 Archive Writer ------------------------------------------------
 
-fn append_har_entry_from_session(sess: const client::Client&, har_entries: u8[>..]&) {
-    guard sess.last_har_json.len > 0 else { return; }
+fn append_har_entry_from_transfer(
+    req:         const http::Request&,
+    res:         const http::Response&,
+    arena:       const http::OverflowArena&,
+    req_url:     const u8[:],
+    elapsed_ms:  u64,
+    dl_bytes:    i64,
+    har_entries: u8[>..]&,
+) {
+    let eff_m = if res.status_code > 0 && res.final_method.len > 0 {
+        res.final_method[..]
+    } else {
+        req.method[..]
+    };
+    let eff_url = if res.effective_url.len > 0 { res.effective_url[..] } else { req_url };
+    let body_sz = if dl_bytes >= 0 { dl_bytes } else { res.body.len };
+    let ct = http::header_spill(res, arena, "content-type");
     if har_entries.len > 0 {
         har_entries.push(',');
     }
-    har_entries.append(sess.last_har_json[..]);
+    har_entries.append("{\"time\":");
+    elapsed_ms.format_u64_dec(har_entries);
+    har_entries.append(",\"request\":{\"method\":");
+    goose_core::format_json_string(har_entries, eff_m);
+    har_entries.append(",\"url\":");
+    goose_core::format_json_string(har_entries, eff_url);
+    har_entries.append(",\"httpVersion\":");
+    goose_core::format_json_string(har_entries, res.protocol[..]);
+    har_entries.append(",\"headers\":[],\"bodySize\":");
+    req.body.len.format_i64_dec(har_entries);
+    har_entries.append("},\"response\":{\"status\":");
+    res.status_code.format_i64_dec(har_entries);
+    har_entries.append(",\"statusText\":\"\",\"httpVersion\":");
+    goose_core::format_json_string(har_entries, res.protocol[..]);
+    har_entries.append(",\"headers\":[],\"content\":{\"size\":");
+    body_sz.format_i64_dec(har_entries);
+    har_entries.append(",\"mimeType\":");
+    goose_core::format_json_string(har_entries, ct);
+    har_entries.append("},\"bodySize\":");
+    body_sz.format_i64_dec(har_entries);
+    har_entries.append("}}");
 }
 
 fn write_har_archive(har_path: const u8[:], har_entries: const u8[:]) -> bool {

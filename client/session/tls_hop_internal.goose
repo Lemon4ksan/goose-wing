@@ -498,17 +498,19 @@ fn establish_backend_tls_connection(
     guard bcfg.server_name.try_set(host_str) else {
         return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "TLS server_name exceeds capacity");
     }
-    let alpn_csv = if alpn_override.len > 0 {
-        alpn_override
-    } else if session.tls_alpn.len > 0 {
-        session.tls_alpn[..]
-    } else if session.http1_0 {
-        "http/1.1"
-    } else {
-        "h2,http/1.1"
-    };
-    guard encode_alpn_csv_to_wire(alpn_csv, bcfg.alpn_wire) else {
-        return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS ALPN configuration");
+    if !session.tls_disable_alpn {
+        let alpn_csv = if alpn_override.len > 0 {
+            alpn_override
+        } else if session.tls_alpn.len > 0 {
+            session.tls_alpn[..]
+        } else if session.http1_0 {
+            "http/1.1"
+        } else {
+            "h2,http/1.1"
+        };
+        guard encode_alpn_csv_to_wire(alpn_csv, bcfg.alpn_wire) else {
+            return -1, [], http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS ALPN configuration");
+        }
     }
     if session.tls_ca_file.len > 0 {
         guard bcfg.ca_file.try_set(session.tls_ca_file[..]) else {
@@ -561,7 +563,9 @@ fn prepare_pure_tls_client_config(
     guard !session.has_invalid_tls_config else {
         return http::make_error(rfc::STATUS_BAD_GATEWAY, "tls", "invalid TLS client configuration");
     }
-    let alpn_csv = if alpn_override.len > 0 {
+    let alpn_csv = if session.tls_disable_alpn {
+        ""
+    } else if alpn_override.len > 0 {
         alpn_override
     } else if session.tls_alpn.len > 0 {
         session.tls_alpn[..]

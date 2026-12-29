@@ -61,12 +61,15 @@ enum NetrcMode {
     Required,
 }
 
-enum ImpersonateKind {
+enum CliProfile {
     Wing,
-    Chrome,
-    Firefox,
-    Safari,
     None,
+}
+
+enum GlobMatchKind {
+    Literal,
+    Matched,
+    LimitExceeded,
 }
 
 enum DataMode {
@@ -144,6 +147,7 @@ struct TransferSpec {
     create_dirs:         bool     = false,
     write_out:           TextSpan = TextSpan {},
     write_out_from_file: bool     = false,
+    write_out_preloaded: bool     = false,
     fail_on_error:       bool     = false,
     fail_with_body:      bool     = false,
     silent:              bool     = false,
@@ -215,8 +219,8 @@ struct TransferSpec {
     dot_host:      TextSpan = TextSpan {},
     enable_ech:    bool     = false,
 
-    // TLS & fingerprint
-    impersonate:     ImpersonateKind     = ImpersonateKind.Wing,
+    // TLS & profile
+    profile:         CliProfile          = CliProfile.Wing,
     insecure_tls:    bool                = false,
     cacert_file:     TextSpan            = TextSpan {},
     cert_file:       TextSpan            = TextSpan {},
@@ -390,22 +394,23 @@ fn format_zero_padded_u64(val: i64, width: i64, out: u8[>..]&) {
 //
 // Example:
 //   inner = "01-05:2"
-//   returns: true, appends ["01", "03", "05"] into choices
+//   returns: GlobMatchKind.Matched, appends ["01", "03", "05"] into choices
 fn parse_glob_range(
     inner:   const u8[:],
     choices: TextSpan[>..]&,
     arena:   u8[>..]&,
     out_cnt: i64&,
-) -> bool {
+) -> GlobMatchKind, bool {
     out_cnt = 0;
     let range_part, step_part, has_step = inner.split_once_byte(':');
     let lo_s, hi_s, has_dash = range_part.split_once_byte('-');
-    guard has_dash && lo_s.len > 0 && hi_s.len > 0 else { return false; }
+    guard has_dash && lo_s.len > 0 && hi_s.len > 0 else { return GlobMatchKind.Literal, true; }
 
     var step: i64 = 1;
     if has_step {
         let st_u, ok_st = step_part.parse_u64_dec();
-        guard ok_st && st_u > 0 && st_u <= MAX_GLOB_URLS else { return false; }
+        guard ok_st && st_u > 0 else { return GlobMatchKind.Literal, true; }
+        guard st_u <= MAX_GLOB_URLS else { return GlobMatchKind.LimitExceeded, false; }
         step = st_u as i64;
     }
 
@@ -415,30 +420,33 @@ fn parse_glob_range(
         let hi_c = hi_s[0];
         let same_case = (lo_c >= 'a' && lo_c <= 'z' && hi_c >= 'a' && hi_c <= 'z') ||
             (lo_c >= 'A' && lo_c <= 'Z' && hi_c >= 'A' && hi_c <= 'Z');
-        guard same_case && lo_c <= hi_c else { return false; }
+        guard same_case && lo_c <= hi_c else { return GlobMatchKind.Literal, true; }
         var cur = lo_c as i64;
         var tmp: u8[..4] = [];
         while cur <= hi_c {
-            guard out_cnt < MAX_GLOB_URLS else { return false; }
+            guard out_cnt < MAX_GLOB_URLS else { return GlobMatchKind.LimitExceeded, false; }
             tmp.clear();
             tmp.push(cur as u8);
             choices.push(arena_put(arena, tmp[..]));
             out_cnt += 1;
             cur += step;
         }
-        return out_cnt > 0;
+        let kind = if out_cnt > 0 { GlobMatchKind.Matched } else { GlobMatchKind.Literal };
+        return kind, true;
     }
 
     // Numeric range: [1-10] or [001-010:2]
     let lo_u, ok_lo = lo_s.parse_u64_dec();
     let hi_u, ok_hi = hi_s.parse_u64_dec();
-    guard ok_lo && ok_hi && lo_u <= hi_u && hi_u <= 0x7FFFFFFFFFFFFF else { return false; }
+    guard ok_lo && ok_hi && lo_u <= hi_u && hi_u <= 0x7FFFFFFFFFFFFF else {
+        return GlobMatchKind.Literal, true;
+    }
     let pad_width = if lo_s.len > 1 && lo_s[0] == '0' { lo_s.len } else { 0 };
     var cur_n = lo_u as i64;
     let hi_n = hi_u as i64;
     var num_buf: u8[>..] = [];
     while cur_n <= hi_n {
-        guard out_cnt < MAX_GLOB_URLS else { return false; }
+        guard out_cnt < MAX_GLOB_URLS else { return GlobMatchKind.LimitExceeded, false; }
         num_buf.clear();
         format_zero_padded_u64(cur_n, pad_width, num_buf);
         choices.push(arena_put(arena, num_buf[..]));
@@ -446,30 +454,48 @@ fn parse_glob_range(
         guard hi_n - cur_n >= step else { break; }
         cur_n += step;
     }
-    return out_cnt > 0;
+    let kind = if out_cnt > 0 { GlobMatchKind.Matched } else { GlobMatchKind.Literal };
+    return kind, true;
 }
 
-// Parses a brace set `{a,b,c}` into `choices` starting at current length.
+// Parses a brace set `{a,b,c}` into `choices` starting at current length, honoring `\,` and `\\`.
 //
 // Example:
 //   inner = "json,yaml,xml"
-//   returns: true, appends ["json", "yaml", "xml"]
+//   returns: GlobMatchKind.Matched, appends ["json", "yaml", "xml"]
 fn parse_glob_set(
     inner:   const u8[:],
     choices: TextSpan[>..]&,
     arena:   u8[>..]&,
     out_cnt: i64&,
-) -> bool {
+) -> GlobMatchKind, bool {
     out_cnt = 0;
-    var tok = goose_core::make_byte_tokenizer(inner, ',');
-    loop {
-        let item, has_more = goose_core::token_next(tok);
-        guard has_more else { break; }
-        guard out_cnt < MAX_GLOB_URLS else { return false; }
-        choices.push(arena_put(arena, item));
-        out_cnt += 1;
+    var cur_item: u8[>..] = [];
+    var i:        i64     = 0;
+    let inner_n = inner.len;
+    while i >= 0 && i < inner_n {
+        let b = inner[i];
+        if b == '\\' && i + 1 < inner_n {
+            cur_item.push(inner[i + 1]);
+            i += 2;
+            continue;
+        }
+        if b == ',' {
+            guard out_cnt < MAX_GLOB_URLS else { return GlobMatchKind.LimitExceeded, false; }
+            choices.push(arena_put(arena, cur_item[..]));
+            out_cnt += 1;
+            cur_item.clear();
+            i += 1;
+            continue;
+        }
+        cur_item.push(b);
+        i += 1;
     }
-    return out_cnt > 0;
+    guard out_cnt < MAX_GLOB_URLS else { return GlobMatchKind.LimitExceeded, false; }
+    choices.push(arena_put(arena, cur_item[..]));
+    out_cnt += 1;
+    let kind = if out_cnt > 0 { GlobMatchKind.Matched } else { GlobMatchKind.Literal };
+    return kind, true;
 }
 
 fn find_closing_glob_delim(s: const u8[:], close_ch: u8) -> i64 {
@@ -506,28 +532,33 @@ fn try_consume_glob_part(
     parts:   GlobPart[>..]&,
     choices: TextSpan[>..]&,
     arena:   u8[>..]&,
-) -> bool {
+) -> GlobMatchKind {
     let cur_i = i;
-    guard cur_i >= 0 && cur_i < raw.len else { return false; }
+    guard cur_i >= 0 && cur_i < raw.len else { return GlobMatchKind.Literal; }
     let b = raw[cur_i];
-    guard b == '{' || b == '[' else { return false; }
+    guard b == '{' || b == '[' else { return GlobMatchKind.Literal; }
     let close_ch: u8 = if b == '{' { '}' } else { ']' };
     let start = cur_i + 1;
-    guard start >= 0 && start <= raw.len else { return false; }
+    guard start >= 0 && start <= raw.len else { return GlobMatchKind.Literal; }
     let rel_end = find_closing_glob_delim(raw[start..], close_ch);
-    guard rel_end >= 0 else { return false; }
+    guard rel_end >= 0 else { return GlobMatchKind.Literal; }
     let close_pos = start + rel_end;
-    guard close_pos >= start && close_pos < raw.len else { return false; }
-    guard !(b == '[' && is_ipv6_bracket_prefix(raw, cur_i, close_pos)) else { return false; }
+    guard close_pos >= start && close_pos < raw.len else { return GlobMatchKind.Literal; }
+    guard !(b == '[' && is_ipv6_bracket_prefix(raw, cur_i, close_pos)) else {
+        return GlobMatchKind.Literal;
+    }
     let c_start = choices.len;
     var cnt: i64 = 0;
     let inner = raw[start..close_pos];
-    let ok_g = if b == '{' {
-        parse_glob_set(inner, choices, arena, cnt)
+    var gkind = GlobMatchKind.Literal;
+    var ok_glob = true;
+    if b == '{' {
+        gkind, ok_glob = parse_glob_set(inner, choices, arena, cnt);
     } else {
-        parse_glob_range(inner, choices, arena, cnt)
-    };
-    guard ok_g else { return false; }
+        gkind, ok_glob = parse_glob_range(inner, choices, arena, cnt);
+    }
+    if !ok_glob { return GlobMatchKind.LimitExceeded; }
+    if gkind != GlobMatchKind.Matched { return gkind; }
     if lit.len > 0 {
         let sp = arena_put(arena, lit[..]);
         parts.push(GlobPart { is_glob: false, start: sp.off, count: sp.len });
@@ -535,7 +566,7 @@ fn try_consume_glob_part(
     }
     parts.push(GlobPart { is_glob: true, start: c_start, count: cnt });
     i = close_pos + 1;
-    return true;
+    return GlobMatchKind.Matched;
 }
 
 // Tokenizes `raw` URL into literal and glob choice segments.
@@ -556,7 +587,9 @@ fn tokenize_url_glob(
             i += 2;
             continue;
         }
-        if try_consume_glob_part(raw, i, lit, parts, choices, arena) {
+        let gkind = try_consume_glob_part(raw, i, lit, parts, choices, arena);
+        if gkind == GlobMatchKind.LimitExceeded { return false, false; }
+        if gkind == GlobMatchKind.Matched {
             saw_glob = true;
             continue;
         }
@@ -568,6 +601,111 @@ fn tokenize_url_glob(
         parts.push(GlobPart { is_glob: false, start: sp.off, count: sp.len });
     }
     return true, saw_glob;
+}
+
+fn expand_glob_output_template(
+    tmpl:     const u8[:],
+    captures: const TextSpan[:],
+    g_arena:  const u8[:],
+    out:      u8[>..]&,
+) {
+    out.clear();
+    var i: i64 = 0;
+    let n = tmpl.len;
+    while i >= 0 && i < n {
+        let b = tmpl[i];
+        if b == '#' && i + 1 < n && tmpl[i + 1] >= '1' && tmpl[i + 1] <= '9' {
+            let cap_idx = (tmpl[i + 1] - '1') as i64;
+            if cap_idx >= 0 && cap_idx < captures.len {
+                out.append(span_view(g_arena, captures[cap_idx]));
+                i += 2;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+}
+
+fn step_glob_odometer(
+    glob_idxs: const i64[:],
+    parts:     const GlobPart[:],
+    cursors:   i64[>..]&,
+) {
+    var k = glob_idxs.len - 1;
+    let max_k = min(glob_idxs.len, cursors.len);
+    while k >= 0 && k < max_k {
+        let pidx = glob_idxs[k];
+        guard pidx >= 0 && pidx < parts.len else { break; }
+        cursors[k] += 1;
+        if cursors[k] < parts[pidx].count { break; }
+        cursors[k] = 0;
+        k -= 1;
+    }
+}
+
+fn expand_url_glob_with_outputs(
+    raw:         const u8[:],
+    out_tmpl:    const u8[:],
+    out_urls:    TextSpan[>..]&,
+    out_outputs: TextSpan[>..]&,
+    arena:       u8[>..]&,
+    globoff:     bool,
+) -> bool {
+    let want_out = out_tmpl.len > 0;
+    if globoff {
+        out_urls.push(arena_put(arena, raw));
+        if want_out { out_outputs.push(arena_put(arena, out_tmpl)); }
+        return true;
+    }
+    var parts:   GlobPart[>..] = [];
+    var choices: TextSpan[>..] = [];
+    var g_arena: u8[>..]       = [];
+    let ok_tok, saw_glob = tokenize_url_glob(raw, parts, choices, g_arena);
+    guard ok_tok else { return false; }
+    var built: u8[>..] = [];
+    if !saw_glob {
+        for &p in parts { built.append(span_view(g_arena[..], TextSpan { off: p.start, len: p.count })); }
+        out_urls.push(arena_put(arena, built[..]));
+        if want_out { out_outputs.push(arena_put(arena, out_tmpl)); }
+        return true;
+    }
+    var total:     i64      = 1;
+    var glob_idxs: i64[>..] = [];
+    for &p, pidx in parts {
+        guard p.is_glob else { continue; }
+        guard p.count > 0 && total <= MAX_GLOB_URLS / p.count else { return false; }
+        total = total * p.count;
+        glob_idxs.push(pidx);
+    }
+    var cursors:  i64[>..]      = [];
+    var captures: TextSpan[>..] = [];
+    var out_name: u8[>..]       = [];
+    cursors.resize(glob_idxs.len, 0);
+    for _ in total {
+        built.clear();
+        captures.clear();
+        var gpos: i64 = 0;
+        for &p in parts {
+            if !p.is_glob {
+                built.append(span_view(g_arena[..], TextSpan { off: p.start, len: p.count }));
+            } else {
+                guard gpos >= 0 && gpos < cursors.len else { return false; }
+                let cidx = p.start + cursors[gpos];
+                guard cidx >= 0 && cidx < choices.len else { return false; }
+                captures.push(choices[cidx]);
+                built.append(span_view(g_arena[..], choices[cidx]));
+                gpos += 1;
+            }
+        }
+        out_urls.push(arena_put(arena, built[..]));
+        if want_out {
+            expand_glob_output_template(out_tmpl, captures[..], g_arena[..], out_name);
+            out_outputs.push(arena_put(arena, out_name[..]));
+        }
+        step_glob_odometer(glob_idxs[..], parts[..], cursors);
+    }
+    return true;
 }
 
 // Expands curl-style URL globs (`{a,b}`, `[1-5]`, `[01-03:1]`, `[a-c]`) into `out_urls`.
@@ -582,60 +720,8 @@ fn expand_url_glob(
     arena:    u8[>..]&,
     globoff:  bool,
 ) -> bool {
-    if globoff {
-        out_urls.push(arena_put(arena, raw));
-        return true;
-    }
-    var parts:   GlobPart[>..] = [];
-    var choices: TextSpan[>..] = [];
-    var g_arena: u8[>..]       = [];
-    let _, saw_glob = tokenize_url_glob(raw, parts, choices, g_arena);
-    if !saw_glob {
-        out_urls.push(arena_put(arena, raw));
-        return true;
-    }
-
-    var total:     i64      = 1;
-    var glob_idxs: i64[>..] = [];
-    for &p, pidx in parts {
-        if p.is_glob {
-            guard p.count > 0 && total <= MAX_GLOB_URLS / p.count else { return false; }
-            total = total * p.count;
-            glob_idxs.push(pidx);
-        }
-    }
-
-    var cursors: i64[>..] = [];
-    cursors.resize(glob_idxs.len, 0);
-    var built: u8[>..] = [];
-    for _ in total {
-        built.clear();
-        var gpos: i64 = 0;
-        for &p in parts {
-            if !p.is_glob {
-                built.append(span_view(g_arena[..], TextSpan { off: p.start, len: p.count }));
-            } else {
-                guard gpos >= 0 && gpos < cursors.len else { return false; }
-                let cidx = p.start + cursors[gpos];
-                guard cidx >= 0 && cidx < choices.len else { return false; }
-                built.append(span_view(g_arena[..], choices[cidx]));
-                gpos += 1;
-            }
-        }
-        out_urls.push(arena_put(arena, built[..]));
-        // Advance mixed-radix odometer from right to left.
-        var k = glob_idxs.len - 1;
-        let max_k = min(glob_idxs.len, cursors.len);
-        while k >= 0 && k < max_k {
-            let pidx = glob_idxs[k];
-            guard pidx >= 0 && pidx < parts.len else { break; }
-            cursors[k] += 1;
-            if cursors[k] < parts[pidx].count { break; }
-            cursors[k] = 0;
-            k -= 1;
-        }
-    }
-    return true;
+    var unused_out: TextSpan[>..] = [];
+    return expand_url_glob_with_outputs(raw, "", out_urls, unused_out, arena, globoff);
 }
 
 // ---- Config File Lexer (-K / --config, ~/.wingrc) -------------------------
@@ -800,16 +886,25 @@ fn skip_netrc_macdef(src: const u8[:], pos: i64&) {
     var cur = pos;
     let src_n = src.len;
     defer { pos = cur; };
+    // First consume the remainder of the `macdef <name>` declaration line (including its '\n').
+    if cur >= 0 && cur < src_n {
+        let decl_nl = src[cur..].index_of_byte('\n');
+        if decl_nl < 0 {
+            cur = src_n;
+            return;
+        }
+        cur = cur + decl_nl + 1;
+    }
     while cur >= 0 && cur < src_n {
         let nl = src[cur..].index_of_byte('\n');
         if nl < 0 {
-            cur = src.len;
+            cur = src_n;
             return;
         }
         let line_start = cur;
         let line_end = cur + nl;
-        guard line_start >= 0 && line_start <= line_end && line_end <= src.len else {
-            cur = src.len;
+        guard line_start >= 0 && line_start <= line_end && line_end <= src_n else {
+            cur = src_n;
             return;
         }
         cur = line_end + 1;

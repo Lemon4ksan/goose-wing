@@ -600,7 +600,7 @@ manually.
 
 ## creds-wipe-on-rotate
 
-- [client/client.goose:768](../../client/client.goose#L768):
+- [client/client.goose:787](../../client/client.goose#L787):
   Zeroize prior credentials and Digest challenge state before writing new values
   so stale secrets or nonces never persist across rotation.
 
@@ -828,7 +828,7 @@ manually.
 
 ## ech-fresh-only
 
-- [client/client.goose:1266](../../client/client.goose#L1266) (`resolve_ech_config`):
+- [client/client.goose:1278](../../client/client.goose#L1278) (`resolve_ech_config`):
   Queries dns_cache with now_sec and accepts only Fresh entries into a clean
   try_set buffer; passing 0 or accepting Stale serves expired ECH configs
   indefinitely.
@@ -1970,13 +1970,13 @@ manually.
 
 ## mock-route-bounds
 
-- [client/client.goose:1153](../../client/client.goose#L1153):
+- [client/client.goose:1165](../../client/client.goose#L1165):
   Reject overflowed routes or full tables via checked try_set instead of
   panicking append or returning mock_routes[0] (Rule 13).
 
 ## mock-sse-cookie-bounds
 
-- [client/client.goose:1222](../../client/client.goose#L1222) (`add_mock_sse`):
+- [client/client.goose:1234](../../client/client.goose#L1234) (`add_mock_sse`):
   Uses checked try_set/try_append into MockExchange.body (1024B) and set_cookie
   raw_hdr (4128B); unchecked appends panic on >1024B SSE mocks or >2048B
   cookies.
@@ -2243,7 +2243,7 @@ manually.
 
 ## profile-custom-reset
 
-- [client/client.goose:538](../../client/client.goose#L538) (`set_profile`):
+- [client/client.goose:543](../../client/client.goose#L543) (`set_profile`):
   Dispatches Profile.Custom through new_client_profile and apply_profile;
   omitting Custom leaves prior profile_spec and default_headers active.
 
@@ -2997,7 +2997,7 @@ manually.
 
 ## tls-ticket-port-nik
 
-- [client/session/dns_dial_internal.goose:1562](../../client/session/dns_dial_internal.goose#L1562):
+- [client/session/dns_dial_internal.goose:1563](../../client/session/dns_dial_internal.goose#L1563):
   Key TLS 1.3 PSK tickets on port and full PoolKey partition/auth binding.
 
 ## tls-truncation
@@ -3159,7 +3159,7 @@ manually.
 
 ## wipe-interceptor-compact
 
-- [client/client.goose:1314](../../client/client.goose#L1314):
+- [client/client.goose:1326](../../client/client.goose#L1326):
   Remove sensitive entries completely and zeroize both name and value so
   subsequent requests never emit empty sensitive headers.
 
