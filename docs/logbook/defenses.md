@@ -3174,7 +3174,7 @@ manually.
 
 ## ws-ctrl-priority
 
-- [realtime/websocket.goose:571](../../realtime/websocket.goose#L571) (`set_max_backpressure`):
+- [realtime/websocket.goose:572](../../realtime/websocket.goose#L572) (`set_max_backpressure`):
   Exempts Ping and Close frames from data backpressure drops so peers retain
   liveness and clean teardown (RFC 6455 Section 5.5).
 
@@ -3202,7 +3202,7 @@ manually.
 
 ## ws-heartbeat-clamp
 
-- [realtime/websocket.goose:428](../../realtime/websocket.goose#L428) (`arm_heartbeat`):
+- [realtime/websocket.goose:429](../../realtime/websocket.goose#L429) (`arm_heartbeat`):
   Clamps idle_timeout_s to 239 before halving for the modular 240-slot tick
   wheel so multiples of 240 s cannot wrap ping_delay to 0.
 
@@ -3252,13 +3252,13 @@ manually.
 
 ## ws-rx-buf-cap
 
-- [realtime/websocket.goose:1045](../../realtime/websocket.goose#L1045) (`append_ws_session_rx_chunk`):
+- [realtime/websocket.goose:1046](../../realtime/websocket.goose#L1046) (`append_ws_session_rx_chunk`):
   Caps max_wire_cap to ws_buf_cap(in_buf) before append so ws.max_payload_length
   > in_buf.cap cannot trigger a capacity abort.
 
 ## ws-single-close
 
-- [realtime/websocket.goose:1082](../../realtime/websocket.goose#L1082) (`serve_ws_session_buf`):
+- [realtime/websocket.goose:1083](../../realtime/websocket.goose#L1083) (`serve_ws_session_buf`):
   close_on_exit = false lets callers holding defer tcp_close avoid double-close.
 - [realtime/ws_pmd_internal.goose:302](../../realtime/ws_pmd_internal.goose#L302):
   Drain unread bytes and half-close, skipping tr.close() when caller owns fd.
