@@ -6,7 +6,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 // Allocates a non-zero wrapping generation ID from `counter` (post-increment, skips 0).
 fn next_generation(counter: u64&) -> u64 {

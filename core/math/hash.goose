@@ -5,7 +5,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 const FNV1A_32_OFFSET: u32 = 0x811C9DC5;
 const FNV1A_32_PRIME:  u32 = 0x01000193;

@@ -17,7 +17,7 @@ sidecar [`wing_spar.build`](../wing_spar.build) compiles only
 To avoid pulling in `core::` globals (`g_sim`, `G_BROTLI_DICT_IDX`,
 `G_CTABLES`), `url::` (`g_opaque_nonce_counter`), or
 `SorinS/goose-crypto@v1.0.0`, `wing_spar.goose` imports only
-`Lemon4ksan/goose-core@v0.1.0`, `core_base`, and `rfc.huffman_tables_internal`.
+`Lemon4ksan/goose-core@v0.1.2`, `core_base`, and `rfc.huffman_tables_internal`.
 
 ## Files
 

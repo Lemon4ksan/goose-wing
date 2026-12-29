@@ -5,7 +5,7 @@ imports verified against the source tree. See
 [caller_reference.md](caller_reference.md) for buffer limits and edge-case
 contracts.
 
-Every root entrypoint requires `Lemon4ksan/goose-core@v0.1.0`. All roots except
+Every root entrypoint requires `Lemon4ksan/goose-core@v0.1.2`. All roots except
 [`wing_base.goose`](../wing_base.goose), [`wing_dns.goose`](../wing_dns.goose),
 [`wing_spar.goose`](../wing_spar.goose), and
 [`core_base.goose`](../core_base.goose) also require
@@ -17,7 +17,7 @@ require `SorinS/goose-crypto@v1.0.0`:
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 ```
 
@@ -35,7 +35,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -109,7 +109,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -186,7 +186,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -248,7 +248,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -342,7 +342,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -421,7 +421,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -478,7 +478,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -535,7 +535,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), `wing`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -615,7 +615,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -711,7 +711,7 @@ Root imports: `std`, `crypto` (`SorinS/goose-crypto@v1.0.0`), and `wing` (or
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "..";
 
@@ -767,12 +767,12 @@ Goal: run Sans-IO HTTP/1.1, HTTP/2, and H2-to-H1 `ProxyBridge` over zero-copy
 only the 118-line [`shim/core_base.c`](../shim/core_base.c) sidecar from
 [`wing_spar.build`](../wing_spar.build).
 
-Root imports: `std`, `goose_core` (`Lemon4ksan/goose-core@v0.1.0`), `wing_spar`
+Root imports: `std`, `goose_core` (`Lemon4ksan/goose-core@v0.1.2`), `wing_spar`
 (no `import crypto` or `import url` needed).
 
 ```goose
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import wing_spar from "..";
 
 namespace spar = wing_spar;
@@ -837,7 +837,7 @@ subsystems that use them), and `wing_base`.
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing_base from "..";
 import wing_base.dns;
@@ -884,7 +884,7 @@ wing_tls from "..."; import wing_http2 from "...";`). Anchor once on `wing_base`
 ## 13. Common pitfalls checklist
 
 - Missing external package declarations: every root file needs
-  `import goose_core from "Lemon4ksan/goose-core@v0.1.0";`. Roots other than
+  `import goose_core from "Lemon4ksan/goose-core@v0.1.2";`. Roots other than
   `wing_base`, `wing_dns`, `wing_spar`, and `core_base` also need
   `import url from "Lemon4ksan/goose-url@v0.1.0";`, and roots other than
   `wing_base`, `wing_dns`, `rfc`, `wing_spar`, `wing_h1`, and `core_base` need

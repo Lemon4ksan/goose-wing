@@ -16,7 +16,7 @@
 namespace wing_http2;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import core.ufcs_base;
 import .frames_internal;
 

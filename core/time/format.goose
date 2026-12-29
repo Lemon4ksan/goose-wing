@@ -5,7 +5,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 // ---- codecs: RFC 3339 & RFC 9110 HTTP-Date (public API) --------------------
 

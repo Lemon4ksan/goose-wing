@@ -19,7 +19,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 const GCRA_NS_PER_SEC:         u64 = 1000000000;
 const GCRA_MAX_CLOCK_DRIFT_NS: u64 = 5000000000; // 5 s backward clock-step clamp bound

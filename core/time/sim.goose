@@ -6,7 +6,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import os;
 
 const SIM_RNG_DOMAIN_MIX: u64 = 0x517cc1b727220a95;

@@ -9,7 +9,7 @@ import std;
 
 extern fn ct_barrier_u32(val: u32) -> u32 = "wing_ct_barrier_u32";
 extern fn ct_barrier_u64(val: u64) -> u64 = "wing_ct_barrier_u64";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 // Transport-level error codes shared by sync and async I/O interfaces.
 // Defaults to `None` in `LinkEvent.err`. Distinct from protocol errors (`ProtoError`, `WsError`).

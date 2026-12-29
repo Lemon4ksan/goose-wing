@@ -19,7 +19,7 @@ namespace wing_security;
 import std;
 import core;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import crypto.bignum.rsa;
 import rfc.http;
 import .crypto_internal;

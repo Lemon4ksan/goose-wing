@@ -5,7 +5,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 extern fn native_crc32_simd(initial: u32, buf: const u8[:]) -> u32 = "wing_simd_crc32_update";
 extern fn native_adler32_simd(initial: u32, buf: const u8[:]) -> u32 = "wing_simd_adler32_update";

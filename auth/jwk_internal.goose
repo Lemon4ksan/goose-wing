@@ -15,7 +15,7 @@
 namespace wing_auth_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import json;
 import core;
 import tls.types;

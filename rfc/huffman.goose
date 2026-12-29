@@ -19,7 +19,7 @@
 namespace wing_rfc;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import core.ufcs_base;
 import .h2;
 import .huffman_tables_internal;

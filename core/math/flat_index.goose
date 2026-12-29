@@ -7,7 +7,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.0";
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 
 // Largest power-of-two capacity whose bucket indices fit in signed `i32`.
 const FLAT_INDEX_MAX_CAP: u64 = 0x40000000;
