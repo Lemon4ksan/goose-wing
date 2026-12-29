@@ -28,8 +28,8 @@ namespace rfc = wing_rfc;
 
 // Result code for client-side SOCKS5/5h handshake and frame codecs (RFC 1928
 // and RFC 1929). Package-local enum: socks5_rep_to_error maps wire REP bytes
-// 0x00..0x07 to matching variants, and maps any other REP value (not only 0x08)
-// to AddressTypeNotSupported.
+// 0x00..0x08 to matching variants, and maps unassigned REP values (0x09..0xFF)
+// to InvalidReplyHeader.
 enum Socks5Error {
     // Success (RFC 1928 REP 0x00 / RFC 1929 status 0x00).
     None,
@@ -44,7 +44,8 @@ enum Socks5Error {
     // First byte of RFC 1929 auth reply was not SOCKS5_RFC1929_VER (0x01).
     InvalidAuthResponse,
     // Greeting/auth reply was not exactly 2 bytes, or connect reply had
-    // trailing bytes beyond the frame boundary.
+    // non-zero RSV, unassigned REP (0x09..0xFF), or trailing bytes beyond the
+    // frame boundary.
     InvalidReplyHeader,
     // General SOCKS server failure (REP 0x01), invalid fd, or TCP send failure.
     ServerFailure,
@@ -61,7 +62,7 @@ enum Socks5Error {
     TtlExpired,
     // Command not supported by SOCKS5 server (REP 0x07).
     CommandNotSupported,
-    // Address type not supported (REP 0x08 or any unknown REP > 0x07), missing
+    // Address type not supported (REP 0x08 or invalid/empty reply ATYP), missing
     // resolved IP for Socks5, or domain length outside 1..255 for Socks5h.
     AddressTypeNotSupported,
     // Input ended before the required header or reply bytes were available.

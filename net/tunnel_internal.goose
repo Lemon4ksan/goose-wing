@@ -304,15 +304,18 @@ fn socks5_needed_length(buf: const u8[:], atyp: u8) -> i64, net::Socks5Error {
 }
 
 fn socks5_rep_to_error(rep: u8) -> net::Socks5Error {
-    if rep == rfc::SOCKS5_REP_SUCCEEDED { return net::Socks5Error.None; }
-    if rep == rfc::SOCKS5_REP_GENERAL_FAILURE { return net::Socks5Error.ServerFailure; }
-    if rep == rfc::SOCKS5_REP_NOT_ALLOWED { return net::Socks5Error.ConnectionNotAllowed; }
-    if rep == rfc::SOCKS5_REP_NET_UNREACHABLE { return net::Socks5Error.NetworkUnreachable; }
-    if rep == rfc::SOCKS5_REP_HOST_UNREACHABLE { return net::Socks5Error.HostUnreachable; }
-    if rep == rfc::SOCKS5_REP_CONN_REFUSED { return net::Socks5Error.ConnectionRefused; }
-    if rep == rfc::SOCKS5_REP_TTL_EXPIRED { return net::Socks5Error.TtlExpired; }
-    if rep == rfc::SOCKS5_REP_CMD_NOT_SUPPORTED { return net::Socks5Error.CommandNotSupported; }
-    return net::Socks5Error.AddressTypeNotSupported;
+    return match rep {
+        rfc::SOCKS5_REP_SUCCEEDED => net::Socks5Error.None,
+        rfc::SOCKS5_REP_GENERAL_FAILURE => net::Socks5Error.ServerFailure,
+        rfc::SOCKS5_REP_NOT_ALLOWED => net::Socks5Error.ConnectionNotAllowed,
+        rfc::SOCKS5_REP_NET_UNREACHABLE => net::Socks5Error.NetworkUnreachable,
+        rfc::SOCKS5_REP_HOST_UNREACHABLE => net::Socks5Error.HostUnreachable,
+        rfc::SOCKS5_REP_CONN_REFUSED => net::Socks5Error.ConnectionRefused,
+        rfc::SOCKS5_REP_TTL_EXPIRED => net::Socks5Error.TtlExpired,
+        rfc::SOCKS5_REP_CMD_NOT_SUPPORTED => net::Socks5Error.CommandNotSupported,
+        rfc::SOCKS5_REP_ATYP_NOT_SUPPORTED => net::Socks5Error.AddressTypeNotSupported,
+        _ => net::Socks5Error.InvalidReplyHeader,
+    };
 }
 
 fn recv_exact_socks5_bytes(sock_fd: i64, dst: u8[:], timeout_ms: u32) -> bool {

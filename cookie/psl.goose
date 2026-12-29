@@ -66,12 +66,13 @@ struct PslRule {
 
 // PslDatabase combines the compiled PSL DAFSA (provided by url::dafsa_find_public_suffix) with
 // optional custom PslRule overrides added via add_rule or update_with_list.
-// Default-constructed PslDatabase { .. } sets use_dafsa = false, so once any custom rule is added
-// lookups skip the compiled PSL. Use new_psl_database() or set use_dafsa = true to keep both.
+// Defaults to use_dafsa = true so adding a custom rule does not silently drop built-in public
+// suffixes (set use_dafsa = false explicitly to skip the compiled PSL once rules is non-empty;
+// an empty PslDatabase still falls back to DAFSA).
 // For standard lookups without custom rules, prefer the database-free overloads
 // (extract_etld_plus_one(host, out) and is_public_suffix_domain).
 struct PslDatabase {
-    use_dafsa: bool         = false,
+    use_dafsa: bool         = true,
     rules:     PslRule[>..] = [],
 }
 

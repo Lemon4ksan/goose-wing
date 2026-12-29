@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=1
-TOTAL 468 246454 173278 1994178 26097 0 0
+TOTAL 468 246457 173263 1994160 26097 0 0
 DIR . 31 1067 1072 5355 153 0
 DIR auth 24 8339 6575 68737 1244 0
 DIR cli 6 3082 2374 24886 135 0
@@ -13,7 +13,7 @@ DIR h1 7 4817 3717 41485 570 0
 DIR http 57 24192 18789 195122 3703 0
 DIR http2 9 7739 5300 59514 713 0
 DIR http3 10 9264 6351 71361 816 0
-DIR net 42 21593 15670 175079 2711 0
+DIR net 42 21596 15655 175061 2711 0
 DIR proxy 7 10146 6538 76476 607 0
 DIR quic 21 20010 13040 155065 1745 0
 DIR realtime 10 6312 4544 49292 829 0
@@ -225,7 +225,7 @@ FILE net/isolation.goose 124 78 881 38 63 0 0
 FILE net/masque.goose 801 636 6825 169 79 0 0
 FILE net/poller.goose 596 430 5095 49 72 0 0
 FILE net/poller_internal.goose 889 654 7169 20 74 0 0
-FILE net/pool.goose 894 522 5939 164 58 0 0
+FILE net/pool.goose 894 522 5944 164 58 0 0
 FILE net/pool_internal.goose 570 415 4382 19 73 0 0
 FILE net/proxy.goose 149 123 1317 31 83 0 0
 FILE net/proxy_protocol.goose 456 377 3958 100 83 0 0
@@ -236,7 +236,7 @@ FILE net/sockopt.goose 126 102 1072 44 81 0 0
 FILE net/socks5.goose 444 328 3661 116 74 0 0
 FILE net/tcp.goose 1409 1039 11037 255 74 0 0
 FILE net/transport.goose 653 496 5454 76 76 0 0
-FILE net/tunnel_internal.goose 694 628 6258 100 90 0 0
+FILE net/tunnel_internal.goose 697 613 6235 100 88 0 0
 FILE net/udp.goose 346 235 2565 45 68 0 0
 FILE net/upstream_pool.goose 271 228 2122 33 84 0 0
 FILE net/want_queue.goose 87 62 579 18 71 0 0

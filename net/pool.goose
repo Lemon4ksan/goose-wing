@@ -218,8 +218,8 @@ enum NegotiatedProtocol {
     // HTTP/2 connection; eligible for HTTPS IP coalescing in
     // can_coalesce_h2_connection and resolves ProbeGateState to ResolvedHttp2.
     Http2,
-    // HTTP/3 over QUIC. Note: settle_alpn_probe treats any non-Http2 value
-    // (including Http3Quic) as ResolvedHttp11.
+    // HTTP/3 over QUIC. settle_alpn_probe resets ProbeGateState to Unprobed
+    // because this gate only tracks TCP HTTP/1.1 vs HTTP/2 probes.
     Http3Quic,
 }
 
@@ -604,8 +604,7 @@ enum ProbeGateState {
     // Connection probe_conn_id is handshaking ALPN. should_hold_for_alpn_probe
     // returns true while dials_in_progress > 0 and allow_h2 is true.
     Probing { probe_conn_id: i32 },
-    // Active probe finished without negotiating Http2 (including Http11 or
-    // Http3Quic).
+    // Active probe negotiated Http11 (Http3Quic resets to Unprobed instead).
     ResolvedHttp11,
     // Active probe negotiated Http2; callers may multiplex onto that socket.
     ResolvedHttp2,
@@ -1040,8 +1039,8 @@ fn should_hold_for_alpn_probe(
 
 // Updates ProbeGateState when conn_id matches the active Probing slot; calls
 // for other conn_ids or non-Probing states are ignored. Failed probes reset to
-// Unprobed; succeeded probes set ResolvedHttp2 for Http2 and ResolvedHttp11
-// for any other NegotiatedProtocol (including Http3Quic).
+// Unprobed; succeeded probes set ResolvedHttp2 for Http2, ResolvedHttp11 for
+// Http11, and reset to Unprobed for Http3Quic (outside TCP ALPN probing).
 fn settle_alpn_probe(
     gate:       ProbeGateState&,
     conn_id:    i32,
@@ -1057,10 +1056,10 @@ fn settle_alpn_probe(
         gate = ProbeGateState.Unprobed;
         return;
     }
-    gate = if negotiated == NegotiatedProtocol.Http2 {
-        ProbeGateState.ResolvedHttp2
-    } else {
-        ProbeGateState.ResolvedHttp11
+    gate = match negotiated {
+        Http2 => ProbeGateState.ResolvedHttp2,
+        Http11 => ProbeGateState.ResolvedHttp11,
+        Http3Quic => ProbeGateState.Unprobed,
     };
 }
 
