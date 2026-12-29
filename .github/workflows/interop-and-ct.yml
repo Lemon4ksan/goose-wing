@@ -202,7 +202,7 @@ jobs:
             shim/kqueue.c shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
             shim/tls_backend.c shim/tls_lock.c shim/uring.c
-          rm -f *.o
+          rm -f -- *.o
 
       - name: Compile Linux C shims with TSan
         shell: bash
@@ -213,4 +213,4 @@ jobs:
             shim/kqueue.c shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
             shim/tls_backend.c shim/tls_lock.c shim/uring.c
-          rm -f *.o
+          rm -f -- *.o

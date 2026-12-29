@@ -94,7 +94,7 @@ jobs:
             shim/kqueue.c shim/page_mem.c shim/page_ring.c shim/rio.c \
             shim/simd.c shim/smartnic.c shim/spsc.c shim/tcp.c \
             shim/tls_backend.c shim/tls_lock.c shim/uring.c
-          rm -f *.o
+          rm -f -- *.o
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
