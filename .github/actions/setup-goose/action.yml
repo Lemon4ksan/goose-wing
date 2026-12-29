@@ -6,7 +6,7 @@ runs:
   steps:
     - name: Cache Goose v2026.5 binary
       id: goose_cache
-      uses: actions/cache@v4
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ${{ runner.temp }}/goose-bin
         key: goose-v2026.5-release-v1-${{ runner.os }}-${{ runner.arch }}
@@ -22,14 +22,15 @@ runs:
 
     - name: Configure MSYS2 GCC on PATH (Windows)
       if: runner.os == 'Windows'
-      shell: pwsh
+      shell: bash
       run: |
-        if (Test-Path "C:\msys64\ucrt64\bin\gcc.exe") {
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\ucrt64\bin"
-        } elseif (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\mingw64\bin"
-        }
-        Add-Content -Path $env:GITHUB_ENV -Value "GOOSE_CC=gcc"
+        set -euo pipefail
+        if [ -f "/c/msys64/ucrt64/bin/gcc.exe" ]; then
+          echo 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
+        elif [ -f "/c/msys64/mingw64/bin/gcc.exe" ]; then
+          echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
+        fi
+        echo "GOOSE_CC=gcc" >> "$GITHUB_ENV"
 
     - name: Download and verify Goose v2026.5 (Unix)
       if: steps.goose_cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
@@ -91,6 +92,13 @@ runs:
     - name: Add Goose binary to PATH
       shell: bash
       run: |
-        echo "${RUNNER_TEMP}/goose-bin" >> "$GITHUB_PATH"
-        chmod +x "${RUNNER_TEMP}/goose-bin/goose" 2>/dev/null || true
-        "${RUNNER_TEMP}/goose-bin/goose" --version
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/goose-bin"
+        case "${BIN_DIR}" in
+          *$'\n'*|*$'\r'*) echo "ERROR: RUNNER_TEMP contains newline" >&2; exit 1 ;;
+        esac
+        cat <<EOF >> "$GITHUB_PATH"
+        ${BIN_DIR}
+        EOF
+        chmod +x "${BIN_DIR}/goose" 2>/dev/null || true
+        "${BIN_DIR}/goose" --version
