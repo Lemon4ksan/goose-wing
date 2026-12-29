@@ -19,12 +19,31 @@ import core;
 
 namespace cookie = wing_cookie;
 
-// RFC 6265bis SameSite mode.
+// SameSite controls when a client sends a cookie on cross-site requests (RFC 6265bis Section 5.4.7).
+// This enum describes the attribute stored on the cookie; use SameSiteContextType (policy.goose)
+// to describe the incoming request or navigation itself.
+//
+// In the wild, servers often omit SameSite on legacy cookies (Default), send explicit Lax/Strict/None,
+// or occasionally send typos or vendor tokens (Unknown).
 enum SameSite {
-    Default, // Lax with Lax-allowing-unsafe 2-minute window
-    Lax,     // Permitted for top-level safe navigations (GET/HEAD)
-    Strict,  // Only sent in same-site contexts
-    None,    // Permitted cross-site, strictly requires Secure flag
+    // Server omitted the SameSite attribute. Modern browsers treat it like Lax, except during a
+    // 2-minute window after creation when unsafe top-level navigations (such as cross-site POST
+    // form submissions) are still allowed if there was no cross-site redirect hop.
+    Default,
+    // Explicit SameSite=Lax. Sent on same-site requests and top-level safe navigations (GET/HEAD)
+    // such as clicking a link from another site. Blocked on cross-site subresources (img, fetch,
+    // iframe) and cross-site POSTs, with no 2-minute grace window.
+    Lax,
+    // Explicit SameSite=Strict. Sent only when the request origin shares scheme and eTLD+1 with the
+    // page. Dropped even when a user clicks a normal link from an external site, so avoid it for
+    // the primary landing-page session unless you expect a re-login flow.
+    Strict,
+    // Explicit SameSite=None. Sent on cross-site requests including third-party iframes, fetch,
+    // and OAuth POST callbacks. Browsers reject SameSite=None without Secure (validate_security and
+    // can_set_for_context both enforce this).
+    None,
+    // Server sent an unrecognized SameSite value (for example, "SameSite=Foo"). parse_same_site
+    // returns Unknown instead of guessing; is_sendable_for_samesite treats it like Default.
     Unknown,
 }
 
@@ -38,7 +57,8 @@ fn wing_cookie_internal::same_site_to_string(same_site_mode: cookie::SameSite) -
 }
 
 // Parses a SameSite attribute value case-insensitively (RFC 6265bis Section 5.4.7).
-// Returns SameSite.Unknown for unrecognized values.
+// Recognizes "Lax", "Strict", and "None". Returns SameSite.Unknown for empty or unrecognized values
+// so callers can distinguish an omitted attribute (Default) from an invalid one (Unknown).
 //
 // Example:
 //   raw_val = "Strict"
@@ -53,11 +73,20 @@ fn parse_same_site(raw_val: const u8[:]) -> SameSite {
     return SameSite.Unknown;
 }
 
-// Eviction priority levels during garbage collection.
+// Priority sets eviction order when a jar exceeds its per-domain (180) or global (3300) cookie cap.
+// This is a non-standard Chromium extension (Set-Cookie: Priority=Low|Medium|High), not part of
+// RFC 6265bis. Servers that do not target Chromium omit it, and clients default to Medium.
+//
+// It does not affect request ordering or sendability; it only decides which cookies survive GC.
 enum Priority {
+    // Evicted first when a domain exceeds its quota (30 protected slots per domain).
     Low,
-    Medium, // Default priority (COOKIE_PRIORITY_DEFAULT)
+    // Default when the server omits Priority. 50 protected slots per domain.
+    Medium,
+    // Kept longest under memory pressure (70 protected slots per domain).
     High,
+    // Server sent an unrecognized Priority value. Ranked like Medium during eviction and omitted
+    // when serializing Set-Cookie.
     Unknown,
 }
 
@@ -70,7 +99,7 @@ fn wing_cookie_internal::priority_to_string(priority_level: cookie::Priority) ->
     return "Unknown";
 }
 
-// Parses a Priority attribute value case-insensitively.
+// Parses a Priority attribute value case-insensitively ("Low", "Medium", or "High").
 // Returns Priority.Unknown for unrecognized values.
 //
 // Example:
@@ -86,11 +115,21 @@ fn parse_priority(raw_val: const u8[:]) -> Priority {
     return Priority.Unknown;
 }
 
-// Source scheme for origin-bound cookies.
+// SourceScheme records which URL scheme originally created the cookie (Chromium Origin-Bound
+// Cookies). It is separate from the Secure attribute: a cookie set over https:// without the Secure
+// flag still gets SourceScheme.Secure so an http:// response on the same host cannot silently
+// overwrite or shadow it.
+//
+// CanonicalCookieJar allows Secure to upgrade NonSecure, but blocks NonSecure from overwriting
+// Secure.
 enum SourceScheme {
+    // Origin scheme was not recorded (typical for newly constructed structs or legacy imports).
     Unset,
+    // Cookie was created over plain http:// (non-trustworthy origin).
     NonSecure,
+    // Cookie was created over https:// or a trustworthy loopback origin (localhost, 127.0.0.1, ::1).
     Secure,
+    // Serialized storage held a scheme code this version does not recognize.
     Unknown,
 }
 
@@ -118,17 +157,36 @@ fn wing_cookie_internal::parse_source_scheme(raw_val: const u8[:]) -> cookie::So
     return cookie::SourceScheme.Unknown;
 }
 
-// Deletion reason for persistence and notifications.
+// DeleteCause names why a cookie was rejected, overwritten, or removed, mirroring Chromium's
+// CanonicalCookie deletion notifications.
+//
+// Current behavior in cookie/parser.goose: parse_canonical_set_cookie and
+// parse_canonical_set_cookie_into return CONTROL_CHAR when a header contains prohibited CTL bytes
+// and UNKNOWN for all other outcomes (including success). The remaining variants exist for parity
+// with Chromium persistence/observer models and callers building deletion logs.
 enum DeleteCause {
+    // No specific cause recorded (also returned on success by parse_canonical_set_cookie).
     UNKNOWN,
+    // Removed because Max-Age or Expires was in the past when checked.
     EXPIRED,
+    // Replaced in-place by a new Set-Cookie with the same key (name, domain, path, host_only,
+    // partition_key, scheme, and port for host-only cookies).
     OVERWRITE,
+    // Deleted directly by caller or user action (for example, clearing site data).
     EXPLICIT,
+    // Removed by a deletion path that did not track a more specific reason.
     UNKNOWN_DELETION,
+    // Removed internally where observers should not record a user-visible deletion event.
     DONT_RECORD,
+    // Dropped because the eTLD+1 exceeded the per-domain cookie limit (default 180).
     EVICTED_DOMAIN,
+    // Dropped because the jar exceeded the global cookie limit (default 3300).
     EVICTED_GLOBAL,
+    // Existing cookie was removed by a newly received Set-Cookie carrying an already-expired
+    // Expires or Max-Age<=0 (the standard HTTP way servers delete cookies).
     EXPIRED_OVERWRITE,
+    // Header contained a prohibited ASCII control byte (%x00-08, %x0A-1F, or %x7F).
     CONTROL_CHAR,
+    // Rejected because a Secure cookie (or __Secure-/__Host- prefix) arrived over plain http://.
     NON_SECURE,
 }

@@ -125,8 +125,12 @@ fn wing_cookie_internal::parse_set_cookie_slow_default_into(
     );
 }
 
-// Parses a Set-Cookie header value in place into `out` (RFC 6265bis Section 5.5),
-// avoiding ~6 KiB struct zeroing when callers reuse a `CanonicalCookie`.
+// Parses a Set-Cookie response header in place into out (RFC 6265bis Section 5.5), avoiding
+// zeroing a fresh ~6 KiB CanonicalCookie when reusing a struct in a loop.
+// Note: returns DeleteCause.CONTROL_CHAR on prohibited CTL bytes and DeleteCause.UNKNOWN on all
+// other outcomes (including ok = true); check the bool return value for parse success.
+// For server-side Cookie request headers ("a=1; b=2"), use parse_server_cookie_header (store.goose)
+// or next_span / find_cookie_value below.
 //
 // Example:
 //   header_val = "id=123; Secure; SameSite=Strict", out = CanonicalCookie { .. }
@@ -158,8 +162,10 @@ fn parse_canonical_set_cookie_into(
     );
 }
 
-// Parses a Set-Cookie header value into a CanonicalCookie (RFC 6265bis Section 5.5).
-// Enforces payload length caps, validates control characters, and applies TTL limits.
+// Parses a Set-Cookie response header into a new CanonicalCookie (RFC 6265bis Section 5.5).
+// Enforces payload length caps, rejects control characters, and applies TTL limits.
+// Check the returned bool for success (cause is CONTROL_CHAR for CTL bytes and UNKNOWN otherwise).
+// Use parse_canonical_set_cookie_into to reuse a struct across many headers.
 //
 // Example:
 //   header_val = "id=123; Secure; SameSite=Strict"
@@ -934,7 +940,9 @@ fn parse_kv_span(raw: const u8[:], pair_start: i64, pair_end: i64) -> Span {
     return if ok { span } else { Span { .. } };
 }
 
-// Parses next cookie pair from raw Cookie: header slice without heap allocations.
+// Iterates over `;`-separated pairs in a raw Cookie request header without allocating.
+// Use this when scanning all cookies on the server; use find_cookie_value when you only need one
+// name, or parse_server_cookie_header (store.goose) when you want CanonicalCookie structs.
 // Trims leading/trailing OWS and advances cursor past the delimiter on success.
 // On failure (`ok = false`), `cursor` remains unchanged.
 //
@@ -982,8 +990,8 @@ inline fn span_name(raw: const u8[:], span: Span) -> const u8[:] {
     return raw[start..end];
 }
 
-// Fast-path lookup for a specific cookie name directly in raw wire buffer.
-// Iterates cookie spans without allocating and returns the first matching value.
+// Looks up a single cookie value by name directly in a raw Cookie request header without
+// allocating or building CanonicalCookie structs. Returns the first matching value and true.
 //
 // Example:
 //   raw_header = "theme=dark; sid=abc123", name = "sid"

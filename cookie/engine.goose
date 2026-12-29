@@ -37,8 +37,11 @@ namespace http = wing_http;
 
 // ---- canonical cookie jar container ----------------------------------------
 
-// In-memory cookie store indexed by eTLD+1 with priority-based eviction
-// and partition key isolation.
+// Client/browser-side cookie jar indexed by normalized domain hash with priority eviction and
+// CHIPS partition-key isolation.
+//
+// For a server handling one HTTP request and emitting only changed Set-Cookie headers, use
+// ServerCookieDeltaJar (canonical.goose) instead.
 struct CanonicalCookieJar {
     max_cookies_per_domain:    i64 = cookie_internal::K_DOMAIN_MAX_COOKIES,
     target_cookies_per_domain: i64 = cookie_internal::K_DOMAIN_TARGET_COOKIES,
@@ -109,8 +112,10 @@ inline fn wing_cookie_internal::ensure_domain_index(jar: cookie::CanonicalCookie
     }
 }
 
-// Appends a new cookie directly to the jar for fluent chaining.
-// Rejects prohibited control characters, invalid names/values, or capacity overflow without adding to `jar.cookies`.
+// Low-level insert that validates only name/value syntax and global capacity, returning a mutable
+// reference for fluent chaining (jar.add("sid", "1").with_domain("example.com")).
+// It skips SameSite context, prefix rules, secure-overwrite checks, and per-domain GC; prefer
+// set, set_canonical_cookie, or set_cookie_header for untrusted or network cookies.
 fn add(jar: CanonicalCookieJar&, name: const u8[:], val: const u8[:]) -> CanonicalCookie& {
     let bad_name = name.len == 0 || !cookie_internal::is_valid_cookie_name(name);
     let bad_val = !cookie_internal::is_valid_cookie_val(val);
@@ -194,7 +199,9 @@ fn wing_cookie_internal::cookie_matches_deletion_filter(
     return cookie_internal::cookie_matches_deletion_partition_and_security(cookie_val, filter);
 }
 
-// Removes all cookies matching filter and returns the number of deleted cookies.
+// Removes cookies matching every non-zero/non-empty field in filter and returns the deleted count.
+// Use delete_all_created_in_time_range for a simple timestamp window or delete_session_cookies
+// when clearing non-persistent cookies on browser close.
 fn delete_matching(jar: CanonicalCookieJar&, filter: const DeletionInfo&) -> i64 {
     let before_count = jar.cookies.len;
     jar.cookies.retain() { !cookie_internal::cookie_matches_deletion_filter(it, filter) };
@@ -229,7 +236,10 @@ fn delete_session_cookies(jar: CanonicalCookieJar&, purge_non_secure: bool = fal
     return removed;
 }
 
-// Safely inserts a pre-built CanonicalCookie through security validation, collision handling, and GC.
+// Inserts a pre-built CanonicalCookie through full security validation, collision handling, and GC.
+// Derives url_is_secure from cookie_val.secure / source_scheme and uses SameSiteStrict context.
+// Use set_canonical_cookie when you need explicit SourceOptions or SameSiteCookieContext, or
+// set_cookie_header when starting from a raw Set-Cookie header string.
 fn set(jar: CanonicalCookieJar&, cookie_val: const CanonicalCookie&, now_us: i64) -> bool {
     let is_sec = cookie_val.secure || (cookie_val.source_scheme == SourceScheme.Secure);
     return jar.set_canonical_cookie(
@@ -254,7 +264,10 @@ fn wing_cookie_internal::is_better_request_cookie(
     return cookie_internal::request_cookie_order_less(candidate, jar.cookies[best_idx]);
 }
 
-// Queries a cookie value by name for a specific request URL.
+// Returns the value of the highest-precedence cookie named name matching req_url (RFC 6265
+// Section 5.4 order), enforcing expiry, Secure, HttpOnly, SameSite, OBC, and partition_key.
+// Updates last_access_utc when elapsed >= access_update_threshold_us.
+// Use the 2-argument get(jar, name) only for quick lookups ignoring URL/security scoping.
 fn get(
     jar:           CanonicalCookieJar&,
     req_url:       const u8[:],
@@ -291,7 +304,9 @@ fn get(
     return slot.value[..];
 }
 
-// Queries a cookie value by name globally from the jar (first match).
+// Returns the first cookie value matching name anywhere in jar, ignoring domain, path, expiry,
+// SameSite, and partition_key. Intended for tests or diagnostics; use get(jar, req_url, name, ...)
+// before attaching cookies to an outgoing request.
 fn get(jar: const CanonicalCookieJar&, name: const u8[:]) -> const u8[:] {
     for &cookie_val in jar.cookies {
         if cookie_val.name[..] == name {
@@ -335,8 +350,10 @@ fn wing_cookie_internal::insert_fresh_cookie(
     }
 }
 
-// Inserts new_cookie into jar, enforcing prefix rules, origin security,
-// SameSite context checks (RFC 6265bis Section 5.5), overwrite precedence, and memory quotas.
+// Full RFC 6265bis insertion pipeline for a parsed CanonicalCookie: checks prefix rules,
+// SameSiteCookieContext (can_set_for_context), HttpOnly/Secure shadowing, overwrites, and
+// CHIPS/domain/global quotas.
+// Returns false and increments rejected_security_count when a security rule rejects the cookie.
 fn set_canonical_cookie(
     jar:        CanonicalCookieJar&,
     new_cookie: const CanonicalCookie&,
@@ -425,7 +442,9 @@ fn wing_cookie_internal::assign_partition_key(
     return true;
 }
 
-// Ingests a raw Set-Cookie header with an explicit SameSite navigation context (RFC 6265bis Section 5.5).
+// Parses a raw Set-Cookie response header for req_url and runs set_canonical_cookie with an
+// explicit SameSiteCookieContext (use this when the response arrived on a cross-site navigation or
+// subresource fetch).
 // Quirk(localhost-secure-cookie): Treats http://localhost as potentially trustworthy for Secure
 // cookies and rejects unterminated DQUOTE values (RFC 6265).
 fn set_cookie_header(
@@ -521,7 +540,10 @@ fn build_cookie_header<B>(
     cookie_internal::format_cookie_header_from_indices(jar, matched_indices[..], out);
 }
 
-// Formats an outgoing HTTP Cookie header directly from a request URL into out.
+// Formats an outgoing Cookie header value into out (without the "Cookie: " prefix) for req_url.
+// Uses default HTTP API mode and empty partition_key; pass partition_key or call
+// build_request_cookie_header for CHIPS or script (is_http_api = false) callers.
+// Call encode_cookie_header_to_map to write directly into an http::HeaderMap.
 fn build_cookie_header<B>(
     jar:     CanonicalCookieJar&,
     req_url: const u8[:],
@@ -542,7 +564,8 @@ fn build_cookie_header<B>(
     jar.build_request_cookie_header(req_url, true, partition_key, now_us, out);
 }
 
-// Formats an outgoing HTTP Cookie header with explicit is_http_api and partition_key into out.
+// Formats an outgoing Cookie header value for req_url with explicit is_http_api and partition_key.
+// Set is_http_api = false when emulating document.cookie so HttpOnly cookies are omitted.
 fn build_request_cookie_header<B>(
     jar:           CanonicalCookieJar&,
     req_url:       const u8[:],
@@ -730,10 +753,15 @@ fn wing_cookie_internal::collect_matching_cookie_indices(
     }
 }
 
+// CookieSortOrder selects the comparator when sorting cookie slot indices in jar.
 enum wing_cookie_internal::CookieSortOrder {
+    // RFC 6265 Section 5.4 send order: longest path first, then earliest creation_utc, then seq.
     RequestOrder,
+    // CHIPS eviction order: least recently accessed first (last_access_utc, then creation_seq).
     ChipsLra,
+    // Per-domain GC order: non-Secure, non-__Host-, non-HttpOnly, domain-scoped, then ChipsLra.
     DomainGc,
+    // Global GC order: non-Secure first, then lowest Priority, then DomainGc tie-breakers.
     GlobalGc,
 }
 
@@ -823,8 +851,9 @@ fn get_canonical_cookies_for_request(
     cookie_internal::sort_cookie_indices(jar, out_indices);
 }
 
-// Formats matched cookies for an outgoing HTTP request directly into headers under "Cookie".
-// Returns false on capacity overflow without mutating headers.
+// Formats matched cookies directly into headers under the "Cookie" header name (replacing any
+// existing Cookie header, or removing it if nothing matches).
+// Unlike build_cookie_header, this avoids mutating headers or stamping last_access_utc on overflow.
 fn encode_cookie_header_to_map(
     jar:           CanonicalCookieJar&,
     host:          const u8[:],

@@ -87,7 +87,7 @@ manually.
 
 ## localhost-secure-cookie
 
-- [cookie/engine.goose:429](../../cookie/engine.goose#L429) (`set_cookie_header`):
+- [cookie/engine.goose:448](../../cookie/engine.goose#L448) (`set_cookie_header`):
   Treats http://localhost as potentially trustworthy for Secure cookies and
   rejects unterminated DQUOTE values (RFC 6265).
 

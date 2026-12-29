@@ -29,7 +29,10 @@ namespace cookie_internal = wing_cookie_internal;
 namespace core = wing_core;
 namespace http = wing_http;
 
-// Options for cookie request matching and same-site sendability.
+// AccessOptions describes the outgoing request when deciding whether a cookie may be sent
+// (is_sendable_for_samesite, jar.get, get_canonical_cookies_for_request).
+// Compare with SourceOptions (who is setting/reading: HTTP vs JS, secure origin) and
+// InclusionOptions (frame and channel flags for can_set_for_context).
 struct AccessOptions {
     is_same_site:            bool = true,
     is_top_level_navigation: bool = true,
@@ -37,13 +40,16 @@ struct AccessOptions {
     had_cross_site_hop:      bool = false,
 }
 
-// Source options for cookie insertion and security validation.
+// SourceOptions describes the API and origin performing a cookie insert or security check.
+// Set is_http_api = false for document.cookie / script callers so HttpOnly cookies and
+// __Http-/__Host-Http- prefixes are blocked.
 struct SourceOptions {
     is_http_api:   bool = true,
     url_is_secure: bool = true,
 }
 
-// Context options for cookie frame and channel security.
+// InclusionOptions describes the frame and transport security of a Set-Cookie response context
+// passed to can_set_for_context.
 struct InclusionOptions {
     is_main_frame:     bool = true,
     is_secure_channel: bool = true,
@@ -160,6 +166,9 @@ fn with_value(cookie_ref: CanonicalCookie&, val: const u8[:]) -> CanonicalCookie
 }
 
 // Sets the Domain attribute in-place, stripping any leading dot (RFC 6265 Section 5.2.3).
+// Defaults to host_only = false so the cookie also matches subdomains (for example,
+// Domain=example.com matches api.example.com). Use with_host when the cookie must stay bound
+// to the exact host.
 fn with_domain(cookie_ref: CanonicalCookie&, domain_val: const u8[:], host_only: bool = false) -> CanonicalCookie& {
     let clean_domain, has_lead_dot = domain_val.strip_prefix(".");
     let is_host = if has_lead_dot { false } else { host_only };
@@ -169,7 +178,9 @@ fn with_domain(cookie_ref: CanonicalCookie&, domain_val: const u8[:], host_only:
     return cookie_ref;
 }
 
-// Configures the cookie as host-only for host_val (RFC 6265 Section 5.3).
+// Configures the cookie as host-only (host_only = true) for host_val (RFC 6265 Section 5.3).
+// Unlike with_domain, subdomains do not receive this cookie. Servers get this behavior when they
+// omit the Domain attribute in Set-Cookie.
 fn with_host(cookie_ref: CanonicalCookie&, host_val: const u8[:]) -> CanonicalCookie& {
     let clean, _ = host_val.strip_prefix(".");
     let _ = cookie_internal::set_normalized_domain(cookie_ref, clean, true);
@@ -222,6 +233,11 @@ fn with_partition_key(cookie_ref: CanonicalCookie&, key: const u8[:]) -> Canonic
     return cookie_ref;
 }
 
+// Sets expiration from a relative Max-Age duration in seconds and marks the cookie persistent.
+// Values <= 0 expire immediately (expires_utc = 0, serialized as Max-Age=0); positive values are
+// capped at 400 days per RFC 6265bis Section 5.5. Prefer this over with_expires_utc when building
+// server Set-Cookie headers so client clock skew does not shorten or extend lifetimes.
+//
 // RFC 6265 Section 5.2.2: The Max-Age Attribute - If delta-seconds is <= 0,
 // let expiry-time be the earliest representable date and time.
 fn with_max_age_seconds(cookie_ref: CanonicalCookie&, seconds: i64, now_us: i64) -> CanonicalCookie& {
@@ -237,6 +253,8 @@ fn with_max_age_seconds(cookie_ref: CanonicalCookie&, seconds: i64, now_us: i64)
 }
 
 // Sets an explicit microsecond UTC expiration timestamp and marks the cookie persistent.
+// Use with_max_age_seconds when you have a relative TTL; use this when copying a stored timestamp
+// from persistence or a parsed Expires header.
 fn with_expires_utc(cookie_ref: CanonicalCookie&, expires_us: i64) -> CanonicalCookie& {
     cookie_ref.expires_utc = expires_us;
     cookie_ref.persistent = true;
@@ -369,13 +387,16 @@ fn wing_cookie_internal::try_format_cookie<B>(cookie_val: const cookie::Canonica
     return true;
 }
 
-// Serializes cookie into a Set-Cookie header string.
+// Serializes cookie into a Set-Cookie header value (for example, "sid=abc; Path=/; Secure").
+// For persistent cookies with expires_utc > 0 this emits Expires=; use format_with_now if you also
+// want a relative Max-Age= attribute computed against the current time.
 fn format<B>(cookie_val: const CanonicalCookie&, out: B&) {
     let _ = cookie_internal::try_format_cookie(cookie_val, out);
 }
 
-// Serializes cookie into a Set-Cookie header string, emitting positive `Max-Age=` relative to `now_us`
-// alongside `Expires=` for persistent cookies.
+// Serializes cookie into a Set-Cookie header value, adding Max-Age= relative to now_us alongside
+// Expires= for persistent cookies with expires_utc > 0. Returns false and rolls back out if
+// validation or capacity checks fail. Use format when you do not have a current timestamp.
 fn format_with_now<B>(cookie_val: const CanonicalCookie&, now_us: i64, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
@@ -406,7 +427,13 @@ const wing_cookie_internal::COOKIE_DELTA_ORIGINAL: u8 = 0;
 const wing_cookie_internal::COOKIE_DELTA_ADDED: u8 = 1;
 const wing_cookie_internal::COOKIE_DELTA_REMOVED: u8 = 2;
 
-// Bounded server-side cookie jar tracking request `original` cookies versus response `added` / `removed` deltas.
+// ServerCookieDeltaJar tracks cookies for a single HTTP server request-response cycle.
+// Seed it with cookies from the incoming Cookie header via add_original, mutate with add/remove,
+// then call flush_deltas to emit Set-Cookie headers only for net changes (and Max-Age=0 deletions
+// for cookies the client originally sent).
+//
+// For a browser/client-side store with PSL rules, SameSite filtering, and GC, use
+// CanonicalCookieJar (engine.goose) instead.
 struct ServerCookieDeltaJar {
     cookies: CanonicalCookie[..64] = [],
     states:  u8[..64]              = [],

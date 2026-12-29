@@ -535,18 +535,18 @@ manually.
 
 ## cookie-count-cap
 
-- [cookie/store.goose:263](../../cookie/store.goose#L263) (`parse_server_cookie_header`):
+- [cookie/store.goose:273](../../cookie/store.goose#L273) (`parse_server_cookie_header`):
   Caps server-side parsed Cookie pairs at 100 to prevent flood amplification.
 
 ## cookie-fqdn-dot
 
-- [cookie/canonical.goose:256](../../cookie/canonical.goose#L256) (`matches_domain`):
+- [cookie/canonical.goose:274](../../cookie/canonical.goose#L274) (`matches_domain`):
   Does not fold trailing-dot FQDNs in host-only matching to prevent cross-origin
   leakage (RFC 6055).
 
 ## cookie-import-psl-ctl
 
-- [cookie/store.goose:445](../../cookie/store.goose#L445) (`import_netscape`):
+- [cookie/store.goose:457](../../cookie/store.goose#L457) (`import_netscape`):
   Rejects public-suffix supercookies and CTL bytes during Netscape jar import.
 
 ## cookie-jar-disabled
@@ -557,13 +557,13 @@ manually.
 
 ## cookie-psl-party
 
-- [cookie/policy.goose:242](../../cookie/policy.goose#L242) (`site_for_cookies_from_url`):
+- [cookie/policy.goose:257](../../cookie/policy.goose#L257) (`site_for_cookies_from_url`):
   Rejects empty/dot/bare-PSL hosts and uppercase opaque schemes in first-party
   checks.
 
 ## cookie-url-norm
 
-- [cookie/parser.goose:300](../../cookie/parser.goose#L300) (`parse_canonical_cookie_url`):
+- [cookie/parser.goose:306](../../cookie/parser.goose#L306) (`parse_canonical_cookie_url`):
   Strips userinfo/fragment from cookie URLs, normalizes dot-segments, and orders
   query before fragment.
 
@@ -2711,7 +2711,7 @@ manually.
 
 ## samesite-default-redirect
 
-- [cookie/policy.goose:152](../../cookie/policy.goose#L152) (`is_sendable_for_samesite`):
+- [cookie/policy.goose:164](../../cookie/policy.goose#L164) (`is_sendable_for_samesite`):
   Requires !access.had_cross_site_hop before granting the 2-minute
   Lax-allowing-unsafe window to Default cookies; removing enables CSRF across
   cross-site 307/308 POST chains.

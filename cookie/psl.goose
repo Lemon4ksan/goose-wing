@@ -31,14 +31,30 @@ namespace rfc_internal = wing_rfc_internal;
 
 // ---- public suffix data structures and enumerations ------------------------
 
+// PslRuleType classifies a rule line in the Mozilla Public Suffix List (PSL).
+// When multiple rules match a domain, Exception beats everything; otherwise the rule with the
+// most labels wins.
 enum PslRuleType {
+    // Exact domain suffix (for example, "co.uk" or "com"). Blocks Domain= cookies on that suffix
+    // and defines the boundary for eTLD+1 ("example.co.uk").
     Normal,
+    // Leading "*." rule stored without the "*." prefix (for example, "*.ck" stored as "ck").
+    // Matches one extra label below the pattern, so "www.ck" is itself treated as a public suffix.
     Wildcard,
+    // Leading "!" rule stored without "!" (for example, "!www.ck" stored as "www.ck"). Carves out
+    // an exception from a Wildcard rule so the host can register cookies normally ("www.ck" has
+    // public suffix "ck").
     Exception,
 }
 
+// PslSection separates registry-managed TLDs from privately operated multi-tenant domains in the
+// Mozilla Public Suffix List. Both sections block Domain= supercookies.
 enum PslSection {
+    // Registry-delegated suffixes such as ".com", ".org", and ".co.uk".
     Icann,
+    // Domains operated by private platforms that allow unrelated users to register subdomains
+    // (such as "github.io" or "appspot.com"). Treated as public suffixes so tenant A cannot set
+    // cookies for tenant B.
     Private,
 }
 
@@ -48,6 +64,10 @@ struct PslRule {
     section:   PslSection  = PslSection.Icann,
 }
 
+// PslDatabase combines the compiled PSL DAFSA (use_dafsa = true, provided by url::dafsa_find_public_suffix)
+// with optional custom PslRule overrides added via add_rule or update_with_list.
+// For standard lookups without custom rules, prefer the database-free overloads
+// (extract_etld_plus_one(host, out) and is_public_suffix_domain).
 struct PslDatabase {
     use_dafsa: bool         = false,
     rules:     PslRule[>..] = [],
@@ -243,8 +263,9 @@ fn wing_cookie_internal::psl_find_custom_exception(
     return norm[0..0], false, false;
 }
 
-// Computes the Public Suffix for `domain` against `db` per Mozilla PSL specification.
-// Returns (is_icann, ok).
+// Computes the public suffix for domain using db (compiled DAFSA plus any custom rules).
+// Writes the suffix to out and returns (is_icann, ok). Unlike is_known_public_suffix, this falls
+// back to the last DNS label (implicit "*" rule) for unknown TLDs.
 fn find_public_suffix<B>(db: const PslDatabase&, domain: const u8[:], out: B&) -> bool, bool {
     let res, ok = cookie_internal::match_public_suffix(db, domain);
     guard ok && out.try_set(res.suffix[..]) else {
@@ -318,8 +339,10 @@ fn wing_cookie_internal::match_public_suffix(
     return m, true;
 }
 
-// Whether `domain` is an explicitly listed public suffix in `db` (`PSL_TYPE_NO_STAR_RULE` / `Suffix::is_known`),
-// excluding synthetic fallback `*` matches on unknown TLDs or single-label intranet hosts.
+// Checks whether domain is explicitly listed in db (excludes implicit "*" fallback matches on
+// unknown TLDs or single-label intranet hosts such as "localhost").
+// Compare with is_public_suffix (which treats the implicit fallback TLD as a public suffix) and
+// is_public_suffix_domain (zero-alloc check against the compiled DAFSA without a PslDatabase).
 fn is_known_public_suffix(db: const PslDatabase&, domain: const u8[:]) -> bool {
     var norm_buf: u8[..256] = [];
     guard normalize_domain(domain, norm_buf) else { return false; }
@@ -330,7 +353,10 @@ fn is_known_public_suffix(db: const PslDatabase&, domain: const u8[:]) -> bool {
     return norm.eq_ascii_fold(m.suffix[..]);
 }
 
-// Whether domain is itself a public suffix in the database.
+// Checks whether domain is itself a public suffix under db (including implicit "*" fallback TLDs).
+// Pass is_icann_only = true to ignore Private-section domains such as "github.io".
+// Use is_known_public_suffix to exclude unknown TLDs, or is_public_suffix_domain when you do not
+// have custom rules.
 fn is_public_suffix(db: const PslDatabase&, domain: const u8[:], is_icann_only: bool = false) -> bool {
     var norm_buf: u8[..256] = [];
     guard normalize_domain(domain, norm_buf) else { return false; }
@@ -359,7 +385,9 @@ fn wing_cookie_internal::psl_find_registrable_domain(clean_host: const u8[:], su
     return clean_host;
 }
 
-// Extracts the effective top-level domain plus one (eTLD+1 / registrable domain) using database.
+// Extracts eTLD+1 (registrable domain) using db (compiled DAFSA plus custom rules).
+// Writes the result into out, or clears out if host is invalid or a bare public suffix.
+// IP literals pass through unchanged. Use the 2-argument overload when you have no custom rules.
 //
 // Example:
 //   host = "sub.example.co.uk"
@@ -424,7 +452,9 @@ fn wing_cookie_internal::extract_etld_plus_one_slow<B>(host: const u8[:], out: B
     cookie_internal::extract_etld_plus_one_clean(clean_host, out);
 }
 
-// Extracts eTLD+1 from host using the full compiled DAFSA automaton directly (no PslDatabase/PslMatch alloc).
+// Extracts eTLD+1 directly from the compiled DAFSA without building a PslDatabase.
+// Prefer this over the PslDatabase overload unless you loaded custom rules via add_rule or
+// update_with_list.
 //
 // Example:
 //   host = "api.example.co.uk"
@@ -440,7 +470,9 @@ fn extract_etld_plus_one<B>(host: const u8[:], out: B&) {
 
 // ---- public suffix & rfc 6265 scoping api ----------------------------------
 
-// Whether domain is a public suffix (cannot set domain cookies for it).
+// Checks whether domain is a public suffix using the compiled DAFSA (no PslDatabase needed).
+// Domain cookies must not be set on public suffixes (RFC 6265 Section 5.3).
+// Use is_public_suffix(db, ...) or is_known_public_suffix(db, ...) when custom rules are loaded.
 fn is_public_suffix_domain(domain: const u8[:]) -> bool {
     if cookie_internal::is_simple_cookie_host(domain) {
         return cookie_internal::is_simple_public_suffix(domain);
@@ -459,7 +491,9 @@ checkfree fn wing_cookie_internal::ends_with_dot_suffix(domain: const u8[:], suf
     return domain[tail_start..].eq_ascii_fold(suffix);
 }
 
-// Matches host against cookie domain (RFC 6265 Section 5.1.3).
+// Checks whether host domain-matches cookie_domain (RFC 6265 Section 5.1.3): exact match, or
+// dot-bounded suffix match for DNS names (IP literals require exact match).
+// Does not reject public suffixes; use the PslDatabase overload if cookie_domain is untrusted.
 fn domain_match(host: const u8[:], cookie_domain: const u8[:]) -> bool {
     if cookie_internal::is_simple_cookie_host(host) && cookie_internal::is_simple_cookie_host(cookie_domain) {
         return host == cookie_domain || cookie_internal::ends_with_dot_suffix(host, cookie_domain);
@@ -477,7 +511,8 @@ fn domain_match(host: const u8[:], cookie_domain: const u8[:]) -> bool {
     return cookie_internal::ends_with_dot_suffix(clean_host, clean_domain);
 }
 
-// Overload taking an explicit PSL database: rejects cookie_domain if it is a public suffix.
+// Same as domain_match(host, cookie_domain), but also returns false when cookie_domain is a
+// public suffix in db.
 fn domain_match(db: const PslDatabase&, host: const u8[:], cookie_domain: const u8[:]) -> bool {
     guard host.len > 0 && cookie_domain.len > 0 else { return false; }
     guard !is_public_suffix(db, cookie_domain) else { return false; }
