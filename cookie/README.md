@@ -57,7 +57,7 @@ helpers.
 | Serialize `Set-Cookie` with `Max-Age=` | `format_with_now` | `format` (emits `Expires=` only for persistent cookies) |
 | Check public suffix or `eTLD+1` without custom rules | `is_public_suffix_domain` / `extract_etld_plus_one(host, out)` | `PslDatabase` overloads |
 | Check `is_public_suffix` excluding unknown TLD fallback | `is_known_public_suffix(db, domain)` | `is_public_suffix(db, domain)` |
-| Reject untrusted public-suffix `cookie_domain` on match | `domain_match(db, host, cookie_domain)` with `db = new_psl_database()` or `use_dafsa = true` | `domain_match(host, cookie_domain)` (or default `PslDatabase { .. }` with custom rules) |
+| Reject untrusted public-suffix `cookie_domain` on match | `domain_match(db, host, cookie_domain)` (`use_dafsa` defaults to `true`) | `domain_match(host, cookie_domain)` (or `use_dafsa = false` with partial custom rules) |
 | Check cookie sendability vs setability | `is_sendable_for_samesite` (requests) / `can_set_for_context` (responses) | Mixing the two |
 | Attribute-preserving persistence across restarts | `export_json` / `import_json` (revalidates on import; replaces `creation_utc == 0` with `now_us`) or `WriteBackBatcher` (SQLite v24; `InsertOrUpdate`+`Delete` cancels without a DB `DELETE`) | `export_netscape` (drops `SameSite`, `Priority`, `SourceScheme`, CHIPS) |
 
@@ -304,7 +304,7 @@ struct PslRule {
 }
 
 struct PslDatabase {
-    use_dafsa: bool         = false,
+    use_dafsa: bool         = true,
     rules:     PslRule[>..] = [],
 }
 

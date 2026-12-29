@@ -587,7 +587,7 @@ inline fn emit_or_queue_qpack_section_ack(conn: http3::Connection&, sid: u64, ri
 // Decodes a QPACK field section from `qpack_data` into `decoded_fields` (RFC 9204 Section 4.5).
 //
 // Example:
-//   qpack_data = "\x00\x00\xd1", sid = 0 -> decoded_fields = [(":method", "GET")], returns QpackError.Ok
+//   qpack_data = "\x00\x00\xd1", sid = 0 -> decoded_fields = [(":method", "GET")], returns QpackError.None
 fn decode_bidi_qpack_fields<F>(
     conn:           http3::Connection&,
     sid:            u64,

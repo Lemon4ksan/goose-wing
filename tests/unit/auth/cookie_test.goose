@@ -1366,7 +1366,7 @@ fn test_psl_rule_types_and_precedence(t: lit::T&) {
 // ----------------------------------------------------------------------------
 fn test_psl_dynamic_update_and_scoping(t: lit::T&) {
     t.run("Case 1: Dynamic update_with_list parsing") { sub =>
-        var db = cookie::PslDatabase { rules: [] };
+        var db = cookie::PslDatabase { use_dafsa: false, rules: [] };
         let initial_count = db.rules.len;
         sub.assert_eq(initial_count, 0, "empty db initially");
 
@@ -2305,6 +2305,19 @@ fn test_cookie_hardening_invariants(t: lit::T&) {
         sub.assert_true(cookie::is_public_suffix(db, "kawasaki.jp"), "kawasaki.jp base domain must be public suffix");
         // compute.amazonaws.com is a wildcard rule (*.compute.amazonaws.com) -> base domain is a public suffix
         sub.assert_true(cookie::is_public_suffix(db, "compute.amazonaws.com"), "compute.amazonaws.com base domain must be public suffix");
+    };
+
+    t.run("PSL-02: Default PslDatabase retains compiled PSL when adding custom rules") { sub =>
+        var db = cookie::PslDatabase { .. };
+        cookie::add_rule(db, "internal.corp", cookie::PslRuleType.Normal, cookie::PslSection.Private);
+        sub.assert_true(cookie::is_public_suffix(db, "internal.corp"), "custom rule recognized");
+        sub.assert_true(cookie::is_public_suffix(db, "co.uk"), "built-in co.uk retained");
+        sub.assert_false(cookie::domain_match(db, "a.co.uk", "co.uk"), "domain_match rejects co.uk");
+
+        var isolated = cookie::PslDatabase { use_dafsa: false, rules: [] };
+        cookie::add_rule(isolated, "internal.corp", cookie::PslRuleType.Normal, cookie::PslSection.Private);
+        sub.assert_true(cookie::is_public_suffix(isolated, "internal.corp"), "isolated custom rule recognized");
+        sub.assert_false(cookie::is_known_public_suffix(isolated, "co.uk"), "isolated db skips compiled PSL");
     };
 
     t.run("PREFIX-07: __Http- prefix requires Secure and HttpOnly in parser") { sub =>

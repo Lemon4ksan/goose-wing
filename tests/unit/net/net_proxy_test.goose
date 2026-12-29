@@ -234,6 +234,11 @@ fn test_socks5_command_and_reply_parsing(t: lit::T&) {
         let _, err_08 = net::parse_socks5_connect_reply(reply_08[..]);
         sub.assert_true(err_08 == net::Socks5Error.AddressTypeNotSupported, "0x08 is AddressTypeNotSupported");
 
+        // REP = 0x09 (unassigned per RFC 1928 Section 6): InvalidReplyHeader
+        let reply_09: u8[10] = [0x05, 0x09, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        let _, err_09 = net::parse_socks5_connect_reply(reply_09[..]);
+        sub.assert_true(err_09 == net::Socks5Error.InvalidReplyHeader, "0x09 is InvalidReplyHeader");
+
         // Domain bound reply: 4 + 1 + 10 ("proxy.node") + 2 = 17 bytes
         var rep_domain: u8[17] = [0x05, 0x00, 0x00, 0x03, 10, 'p', 'r', 'o', 'x', 'y', '.', 'n', 'o', 'd', 'e', 0x1F, 0x90];
         let rep_d, err_d = net::parse_socks5_connect_reply(rep_domain[..]);

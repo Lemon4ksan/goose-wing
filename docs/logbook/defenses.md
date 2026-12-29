@@ -1937,10 +1937,10 @@ manually.
 
 ## masque-uri-zone-and-range
 
-- [net/tunnel_internal.goose:628](../../net/tunnel_internal.goose#L628) (`decode_connect_udp_target_host`):
+- [net/tunnel_internal.goose:631](../../net/tunnel_internal.goose#L631) (`decode_connect_udp_target_host`):
   Rejects raw ':' and decoded '%' (blocking zone IDs like %253A) per RFC 9298
   Section 3; omitting breaks URI target parsing.
-- [net/tunnel_internal.goose:743](../../net/tunnel_internal.goose#L743) (`is_valid_ip_range`):
+- [net/tunnel_internal.goose:746](../../net/tunnel_internal.goose#L746) (`is_valid_ip_range`):
   Enforces start_ip <= end_ip for ROUTE_ADVERTISEMENT entries; removing installs
   inverted RFC 9484 Section 4.7.3 ranges.
 
@@ -2169,7 +2169,7 @@ manually.
 
 ## pool-slot-reclaim
 
-- [net/pool.goose:889](../../net/pool.goose#L889) (`register_connection`):
+- [net/pool.goose:888](../../net/pool.goose#L888) (`register_connection`):
   Reclaims closed or idle slots at pool cap 64 and returns -1 when all slots are
   active to prevent starvation.
 

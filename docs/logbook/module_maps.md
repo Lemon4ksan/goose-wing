@@ -3148,7 +3148,7 @@ OS Socket Options & p0f Profiles (net/sockopt.goose)
   SocketOptions -> apply_socket_options (keepalive, buffers, tuning)
 
 Usage:
-  let prof = net_internal::p0f_socket_config(net_internal::SocketP0fKind.Linux);
+  let prof = net_internal::p0f_socket_config(net_internal::SocketP0fKind.Wing);
   let ok = net_internal::validate_p0f_socket_invariants(prof);
 ============================================================================
 ```

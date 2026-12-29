@@ -77,6 +77,12 @@ fn test_pool_and_lifecycle_primitives() {
         ResolvedHttp2 => true,
         _ => false,
     };
+    var gate_h3: net::ProbeGateState = net::ProbeGateState.Probing { probe_conn_id: 9 };
+    net::settle_alpn_probe(gate_h3, 9, true, net::NegotiatedProtocol.Http3Quic);
+    let h3_stays_unprobed = match gate_h3 {
+        Unprobed => true,
+        _ => false,
+    };
 
     let pol = net::ConnLifecyclePolicy {
         max_requests_per_conn: 10,
@@ -114,7 +120,7 @@ fn test_pool_and_lifecycle_primitives() {
     pool.groups[g2 as i64].active_conns = 1;
     let reclaimed = net::reclaim_idle_origin_groups(pool);
 
-    print("alpn_gate:", hold_https, " ", hold_http, " ", resolved_h2);
+    print("alpn_gate:", hold_https, " ", hold_http, " ", resolved_h2, " ", h3_stays_unprobed);
     print("h1_pipe:", can_first, " ", can_pipe_get, " ", can_pipe_post, " ", can_over_cap);
     print("retire:", retire_fresh, " ", retire_reqs, " ", retire_ttl, " reclaimed:", reclaimed, " rem_groups:", pool.groups.len);
 }
@@ -179,7 +185,7 @@ fn main() {
 // CHECK-NEXT: ka_budget:4000000000 true false false rem_ms:750 true false
 // CHECK-NEXT: stream_sink:true true body:hello world leftover:EXTRA
 // CHECK-NEXT: overflow_abort:true drain:true false
-// CHECK-NEXT: alpn_gate:true false true
+// CHECK-NEXT: alpn_gate:true false true true
 // CHECK-NEXT: h1_pipe:true true false false
 // CHECK-NEXT: retire:false true true reclaimed:1 rem_groups:1
 // CHECK-NEXT: etag:true false resume:true range:bytes=4096-8191 if_match:"etag-42"
