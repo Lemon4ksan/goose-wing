@@ -9,15 +9,15 @@ Top-level umbrella module `rfc.goose` (paired with `rfc.build`) re-exports
 `rfc/tls.goose`, `rfc/ws.goose`, and `rfc/grpc.goose` into the `wing_rfc`
 namespace.
 
-Because `rfc.goose` imports `core` (and `goose_core`/`url` for `rfc/psl.goose`),
-external consumers importing `rfc` also declare `SorinS/goose-crypto`,
-`Lemon4ksan/goose-core`, and `Lemon4ksan/goose-url` in their root file:
+`rfc.goose` imports `goose_core`, `url` (for `rfc/psl.goose`), and
+`core.ufcs_base`, with zero C shims and zero `SorinS/goose-crypto` dependency.
+Declare `Lemon4ksan/goose-core` and `Lemon4ksan/goose-url` in your root file (or
+anchor on `wing_base` and add `import wing_base.rfc;`):
 
 ```goose
-import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import url from "Lemon4ksan/goose-url@v0.1.0";
-import rfc from "Lemon4ksan/goose-wing@v0.7.0";
+import rfc from "Lemon4ksan/goose-wing@v0.8.0";
 
 if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
     wing_rfc::is_redirect_status(302) {

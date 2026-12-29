@@ -12,11 +12,13 @@ allocations on the hot path, using stack-bounded buffers (`u8[..N]`) and
 zero-copy byte slices (`const u8[:]`). Internal-only wire and LRU helpers live
 in `namespace dns_internal`.
 
+Standalone `wing_dns` depends only on `goose_core` (1 C shim:
+`shim/core_base.c`, zero `goose-crypto` or `goose-url`), or compose it via
+`wing_base` + `import wing_base.dns;`:
+
 ```goose
-import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
-import url from "Lemon4ksan/goose-url@v0.1.0";
-import wing;
+import wing_dns from "Lemon4ksan/goose-wing@v0.8.0";
 
 namespace dns = wing_dns;
 
