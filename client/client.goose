@@ -88,6 +88,10 @@ namespace wire = wing_wire;
 
 // ---- 1. Configuration & State Structs --------------------------------------
 
+const POST_KEEP_301: u8 = 1 << 0;
+const POST_KEEP_302: u8 = 1 << 1;
+const POST_KEEP_303: u8 = 1 << 2;
+
 struct Config {
     base_url:                  const u8[:]          = "",
     profile:                   fingerprint::Profile = fingerprint::Profile.Wing,
@@ -139,6 +143,7 @@ struct Config {
     tls_client_key_file:        const u8[:]         = "",
     tls_enable_pq_hybrid:       bool                = false,
     tls_alpn:                   const u8[:]         = "",
+    tls_disable_alpn:           bool                = false,
     tls_enable_session_tickets: bool                = true,
     tls_require_ocsp_stapling:  bool                = false,
     tls_crl_file:               const u8[:]         = "",
@@ -157,6 +162,7 @@ struct Config {
     sig_private_key:            const u8[:]         = "",
     sig_public_key:             const u8[:]         = "",
     allow_legacy_md5_digest:    bool                = false,
+    post_redirect_keep_mask:    u8                  = 0,
 }
 
 type SessionConfig = Config;
@@ -165,6 +171,7 @@ struct Credentials {
     username:        u8[..128]             = [],
     password:        u8[..128]             = [],
     has_credentials: bool                  = false,
+    digest_only:     bool                  = false,
     nonce_counter:   u32                   = 1,
     cnonce:          u8[..32]              = [],
     last_digest:     auth::DigestChallenge = auth::DigestChallenge { .. },
@@ -178,9 +185,10 @@ struct DpopState {
 }
 
 struct ResolveOverride {
-    host: u8[..128] = [],
-    port: u16       = 0,
-    ip:   u8[..64]  = [],
+    host:        u8[..128] = [],
+    port:        u16       = 0,
+    ip:          u8[..64]  = [],
+    target_port: u16       = 0,
 }
 
 struct Client {
@@ -266,6 +274,7 @@ struct Client {
     tls_client_key_file:          u8[..256]                 = [],
     tls_enable_pq_hybrid:         bool                      = false,
     tls_alpn:                     u8[..64]                  = [],
+    tls_disable_alpn:             bool                      = false,
     tls_enable_session_tickets:   bool                      = true,
     tls_require_ocsp_stapling:    bool                      = false,
     tls_crl_file:                 u8[..256]                 = [],
@@ -279,6 +288,8 @@ struct Client {
     http1_0:                      bool                      = false,
     http3_only:                   bool                      = false,
     disable_accept_encoding:      bool                      = false,
+    retry_all_errors:             bool                      = false,
+    retry_max_time_ms:            i64                       = 0,
     custom_redirect_strip_policy: CustomRedirectStripPolicy = CustomRedirectStripPolicy { .. },
     last_redirect_cache_taint:    RedirectHopCacheTaint     = RedirectHopCacheTaint { .. },
     last_timings:                 RequestTimings            = RequestTimings { .. },
@@ -297,14 +308,15 @@ struct Client {
     disable_keepalive:            bool                      = false,
     max_conns_per_host:           i32                       = 0,
     use_env_proxy:                bool                      = false,
-    no_proxy_rules:               u8[..128][..16]           = [],
-    resolve_overrides:            ResolveOverride[..16]     = [],
+    no_proxy_rules:               u8[..128][..64]           = [],
+    resolve_overrides:            ResolveOverride[..64]     = [],
     allow_loopback_ssrf:          bool                      = false,
     max_retries:                  i32                       = 0,
     auto_decompress:              bool                      = true,
     max_response_body_bytes:      i64                       = 0,
     unlimited_response_stream:    bool                      = false,
     allow_legacy_md5_digest:      bool                      = false,
+    post_redirect_keep_mask:      u8                        = 0,
     has_invalid_tls_config:       bool                      = false,
     has_invalid_sig_config:       bool                      = false,
     has_invalid_proxy_config:     bool                      = false,
@@ -422,6 +434,7 @@ fn new_client(cfg: Config) -> Client {
         tls_client_key_file:        knobs.tls_key,
         tls_enable_pq_hybrid:       cfg.tls_enable_pq_hybrid,
         tls_alpn:                   knobs.tls_alpn,
+        tls_disable_alpn:           cfg.tls_disable_alpn,
         tls_enable_session_tickets: cfg.tls_enable_session_tickets,
         tls_require_ocsp_stapling:  cfg.tls_require_ocsp_stapling,
         tls_crl_file:               knobs.tls_crl,
@@ -451,6 +464,7 @@ fn new_client(cfg: Config) -> Client {
         max_response_body_bytes:    max(cfg.max_response_body_bytes, 0),
         unlimited_response_stream:  cfg.unlimited_response_stream,
         allow_legacy_md5_digest:    cfg.allow_legacy_md5_digest,
+        post_redirect_keep_mask:    cfg.post_redirect_keep_mask,
         has_invalid_tls_config:     knobs.bad_tls,
         has_invalid_sig_config:     knobs.bad_sig,
         has_invalid_proxy_config:   bad_proxy_cfg,
@@ -747,24 +761,38 @@ fn clear_pipeline_logs(session: Session&) {
 
 // ---- authentication credentials configuration (rfc 7616 digest & basic) ----
 
-fn set_credentials(session: Session&, username: const u8[:], password: const u8[:]) -> bool {
-    guard username.len <= session.creds.username.cap && password.len <= session.creds.password.cap else {
-        return false;
-    }
-    // Defense(creds-wipe-on-rotate): Zeroize prior credentials and Digest challenge state
-    // before writing new values so stale secrets or nonces never persist across rotation.
+// Zeroizes and clears stored Basic/Digest credentials and Digest challenge state.
+fn clear_credentials(session: Session&) {
     core::secure_zeroize_slice(session.creds.username[..]);
     core::secure_zeroize_slice(session.creds.password[..]);
     core::secure_zeroize_slice(session.creds.cnonce[..]);
     session.creds.username.clear();
     session.creds.password.clear();
     session.creds.cnonce.clear();
+    session.creds.nonce_counter = 1;
     session.creds.last_digest = auth::DigestChallenge { .. };
+    session.creds.has_credentials = false;
+    session.creds.digest_only = false;
+}
+
+fn set_credentials(
+    session:     Session&,
+    username:    const u8[:],
+    password:    const u8[:],
+    digest_only: bool = false,
+) -> bool {
+    guard username.len <= session.creds.username.cap && password.len <= session.creds.password.cap else {
+        return false;
+    }
+    // Defense(creds-wipe-on-rotate): Zeroize prior credentials and Digest challenge state
+    // before writing new values so stale secrets or nonces never persist across rotation.
+    clear_credentials(session);
     guard session.creds.username.try_set(username) && session.creds.password.try_set(password) else {
-        session.creds.has_credentials = false;
+        clear_credentials(session);
         return false;
     }
     session.creds.has_credentials = true;
+    session.creds.digest_only = digest_only;
     session.creds.nonce_counter = 1;
     return true;
 }
@@ -1062,13 +1090,15 @@ fn set_max_response_body_bytes(session: Session&, max_bytes: i64) {
     session.max_response_body_bytes = max(max_bytes, 0);
 }
 
-// Registers a static `(host, port) -> ip` TCP dial override (similar to `curl --resolve`)
-// while preserving the original `Host` header, TLS SNI, and certificate hostname verification.
+// Registers a static `(host, port) -> (ip, target_port)` TCP dial override (similar to
+// `curl --resolve` / `--connect-to`) while preserving the original `Host` header, TLS SNI,
+// and certificate hostname verification. `target_port == 0` keeps the original request port.
 fn add_resolve_override(
-    session: Session&,
-    host:    const u8[:],
-    port:    u16,
-    ip:      const u8[:],
+    session:     Session&,
+    host:        const u8[:],
+    port:        u16,
+    ip:          const u8[:],
+    target_port: u16 = 0,
 ) -> bool {
     let h_trim = host.trim_lws().trim_end_byte('.');
     let ip_trim = ip.trim_lws();
@@ -1083,11 +1113,12 @@ fn add_resolve_override(
     for &ov in session.resolve_overrides {
         if ov.port == port && ov.host[..] == low_host[..] {
             guard ov.ip.try_set(ip_trim) else { return false; }
+            ov.target_port = target_port;
             drain_session_connections(session);
             return true;
         }
     }
-    var entry = ResolveOverride { port: port, .. };
+    var entry = ResolveOverride { port: port, target_port: target_port, .. };
     guard entry.host.try_set(low_host[..]) && entry.ip.try_set(ip_trim) else { return false; }
     guard session.resolve_overrides.try_push(entry) else { return false; }
     drain_session_connections(session);
@@ -1335,15 +1366,7 @@ fn zeroize_auth(session: Session&) {
     session.dpop.access_token.clear();
     session.dpop.has_key = false;
 
-    core::secure_zeroize_slice(session.creds.username[..]);
-    core::secure_zeroize_slice(session.creds.password[..]);
-    core::secure_zeroize_slice(session.creds.cnonce[..]);
-    session.creds.username.clear();
-    session.creds.password.clear();
-    session.creds.cnonce.clear();
-    session.creds.nonce_counter = 1;
-    session.creds.last_digest = auth::DigestChallenge { .. };
-    session.creds.has_credentials = false;
+    clear_credentials(session);
 
     wipe_sensitive_interceptor_headers(session.pipeline.app_headers);
     if session.pipeline.app_headers.len == 0 {

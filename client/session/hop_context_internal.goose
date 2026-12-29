@@ -775,11 +775,12 @@ fn process_redirect_hop(
         first_party_policy:              ctx.first_party_policy,
         initiator:                       ctx.initiator,
         options: client::RedirectOptions {
-            has_initiator:      ctx.has_initiator,
-            cors_mode:          ctx.cors_mode,
-            tainted_origin:     ctx.tainted_origin,
-            is_main_frame:      ctx.is_main_frame,
-            had_cross_site_hop: ctx.had_cross_site_hop,
+            has_initiator:           ctx.has_initiator,
+            cors_mode:               ctx.cors_mode,
+            tainted_origin:          ctx.tainted_origin,
+            is_main_frame:           ctx.is_main_frame,
+            had_cross_site_hop:      ctx.had_cross_site_hop,
+            post_redirect_keep_mask: session.post_redirect_keep_mask,
         },
         ..
     };

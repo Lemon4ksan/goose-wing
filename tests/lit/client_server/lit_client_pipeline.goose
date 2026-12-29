@@ -12,6 +12,7 @@ import cli from "Lemon4ksan/goose-cli@v0.1.0";
 import wing from "../../..";
 import goose_core from "Lemon4ksan/goose-core@v0.1.0";
 import url from "Lemon4ksan/goose-url@v0.1.0";
+import wing.cli.plan;
 import wing.cli.args;
 import wing.cli.rules;
 
@@ -102,15 +103,27 @@ fn test_b5_httpbin_reflection_escaping() {
     print("TEST_B5_HTTPBIN_ESCAPING: OK");
 }
 
-// B6: assign_positional_url must not leave URL partially populated if length exceeds cap.
+// B6: parse_cli_plan accepts >2048B URLs without truncation; parse_cli_args rejects NUL transactionally.
 fn test_b6_assign_positional_url_transactional() {
-    var cfg = CliConfig { .. };
-    var huge_arg: u8[>..] = [];
+    var huge_url: u8[>..] = [];
+    huge_url.append("http://example.com/");
     for i in 2050 {
-        huge_arg.push('a');
+        huge_url.push('a');
     }
-    let ok = assign_positional_url(huge_arg[..], cfg);
-    assert(!ok);
+    var plan = CliPlan { no_rc_file: true, .. };
+    defer zeroize_cli_plan(plan);
+    let argv_big = ["wing", huge_url[..]];
+    assert(parse_cli_plan(argv_big[..], plan));
+    assert(plan.transfers.len == 1 && plan.urls.len == 1);
+    assert(span_view(plan.arena[..], plan.urls[0]).len == huge_url.len);
+
+    var cfg = CliConfig { .. };
+    var nul_url: u8[>..] = [];
+    nul_url.append("http://example.com/a");
+    nul_url.push(0);
+    nul_url.append("b");
+    let argv_nul = ["wing", nul_url[..]];
+    assert(!parse_cli_args(argv_nul[..], cfg));
     assert(cfg.url.len == 0);
     print("TEST_B6_URL_TRANSACTIONAL: OK");
 }
@@ -221,11 +234,13 @@ fn test_b11_uri_and_query_mode_edges() {
     assert(extract_remote_filename("http://example.com/..") == "index.html");
 
     var cfg_f = CliConfig { .. };
-    assert(parse_form_flag("doc=@dir/#notes.txt", cfg_f));
+    let argv_f = ["wing", "-F", "doc=@dir/#notes.txt", "http://example.com"];
+    assert(parse_cli_args(argv_f[..], cfg_f));
     assert(cfg_f.form_fields[0].filename[..] == "#notes.txt");
 
     var cfg_u = CliConfig { .. };
-    assert(assign_positional_url("HTTPS://example.com/api", cfg_u));
+    let argv_u = ["wing", "HTTPS://example.com/api"];
+    assert(parse_cli_args(argv_u[..], cfg_u));
     assert(cfg_u.url[..] == "HTTPS://example.com/api");
 
     var cfg_g1 = CliConfig { .. };
@@ -263,14 +278,18 @@ fn test_b12_httpbin_and_validator_edges() {
     assert(goose_core::contains(res_br.body[..], "\"token\": \"my_tok\""));
 
     var cfg_v = CliConfig { .. };
-    assert(!parse_header_flag("   : value", cfg_v));
-    assert(!parse_header_flag("Bad Name: value", cfg_v));
-    assert(!parse_resolve_flag("example.com:443:not-an-ip", cfg_v));
-    assert(!apply_continue_at_opt("9223372036854775808", cfg_v));
-    assert(host_matches_noproxy_token("[::1]", "::1"));
-    assert(host_matches_noproxy_token("example.com", "example.com:8080"));
-    assert(host_matches_noproxy_token("example.com.", ".example.com"));
-    assert(!host_matches_noproxy_token("example.com", "."));
+    let argv_bad_h1 = ["wing", "-H", "   : value", "http://example.com"];
+    assert(!parse_cli_args(argv_bad_h1[..], cfg_v));
+    let argv_bad_h2 = ["wing", "-H", "Bad Name: value", "http://example.com"];
+    assert(!parse_cli_args(argv_bad_h2[..], cfg_v));
+    let argv_bad_res = ["wing", "--resolve", "example.com:443:not-an-ip", "http://example.com"];
+    assert(!parse_cli_args(argv_bad_res[..], cfg_v));
+    let argv_bad_c = ["wing", "-C", "9223372036854775808", "http://example.com"];
+    assert(!parse_cli_args(argv_bad_c[..], cfg_v));
+    assert(client_internal::match_no_proxy_pattern("::1", client_internal::normalize_no_proxy_host("[::1]")));
+    assert(client_internal::match_no_proxy_pattern("example.com:8080", client_internal::normalize_no_proxy_host("example.com")));
+    assert(client_internal::match_no_proxy_pattern(".example.com", client_internal::normalize_no_proxy_host("example.com.")));
+    assert(!client_internal::match_no_proxy_pattern(".", client_internal::normalize_no_proxy_host("example.com")));
 
     // Alert #12: Per-hop proxy resolution evaluates no_proxy rules dynamically across redirect targets.
     var sess_np = client::new_client(client::Config { proxy_url: "http://127.0.0.1:8080", use_env_proxy: true, .. });
@@ -1210,20 +1229,21 @@ fn test_ssrf_ipv6() {
 }
 
 fn test_rfc8470_425() {
+    let pol = client::RetryPolicy { .. };
     var req_post = http::new_post("https://example.com/api");
     req_post.body.append("payload");
-    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_post, 0, false, 0, false));
+    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_post, 0, false, pol));
 
     var req_get = http::new_get("https://example.com/api");
-    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "GET", req_get, 0, false, 0, false));
+    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "GET", req_get, 0, false, pol));
 
     var req_idem = http::new_post("https://example.com/api");
     req_idem.body.append("payload");
     http::set_header(req_idem, "Idempotency-Key", "uuid-abc");
-    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, 0, false));
+    assert(client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, pol));
 
     req_idem.rewindable = false;
-    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, 0, false));
+    assert(!client_internal::should_retry_request(rfc::STATUS_TOO_EARLY, http::Error { .. }, "POST", req_idem, 0, false, pol));
     print("CHECK_RFC8470_425: OK");
 }
 

@@ -126,8 +126,9 @@ struct InterceptorEntry {
 }
 
 struct RetryPolicy {
-    max_retries:  i32  = 0,
-    retry_on_5xx: bool = false,
+    max_retries:      i32  = 0,
+    retry_on_5xx:     bool = false,
+    retry_all_errors: bool = false,
 }
 
 struct NetworkMetrics {
