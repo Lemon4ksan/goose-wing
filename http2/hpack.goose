@@ -506,9 +506,15 @@ checkfree fn clear_pseudo_headers(p: PseudoHeaders&, keep_trailer_flag: bool = t
     p.wireframe_size = 0;
 }
 
+// Provenance of a decoded HPACK field used by `validate_h2_field_by_origin` to skip redundant
+// syntax validation on already-trusted RFC 7541 Appendix A static table strings.
+// Defaults to `Wire` at call sites so untrusted fields are validated strictly.
 enum FieldOrigin {
+    // Both name and value came from the wire or dynamic table; validate full name and value.
     Wire,
+    // Name came from the static table; skip name validation and validate only the value.
     StaticName,
+    // Both name and value came from the static table (`idx <= 61`); skip syntax validation.
     StaticBoth,
 }
 
@@ -1662,9 +1668,17 @@ fn decode_hpack_to_map_spill(
     );
 }
 
+// Send-side HPACK field representation policy for `encode_hpack_field*` (RFC 7541 Section 6.2).
+// Distinct from `http3::QpackIndexingPolicy`, which only has `Default` and `NeverIndex` because
+// QPACK decides dynamic insertion dynamically in `encode_qpack_field_dynamic`.
+// `select_hpack_indexing` maps sensitive credential headers to `NeverIndexed` and volatile or
+// oversized (> 3/4 `max_table_size`) headers to `None`.
 enum HpackIndexing {
+    // Prefix `01xxxxxx` (6-bit): insert into the dynamic table and allow intermediaries to index.
     Incremental,
+    // Prefix `0000xxxx` (4-bit): do not insert locally, though proxies may still index it.
     None,
+    // Prefix `0001xxxx` (4-bit): forbid indexing anywhere and disable Huffman encoding.
     NeverIndexed,
 }
 

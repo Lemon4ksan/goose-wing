@@ -41,10 +41,16 @@ namespace server = wing_server;
 
 // ---- Server Stream Descriptor --------------------------------------------
 
+// H2StreamPhase tracks the RFC 9113 Section 5.1 lifecycle state of a server-side
+// `H2ServerStream`. Default is `Idle`.
 enum H2StreamPhase {
+    // Unallocated or reset stream slot with no active peer request.
     Idle,
+    // Request headers received (or slot allocated); stream may still receive DATA frames.
     Open,
+    // Client sent `END_STREAM` (remote side closed); server may still emit response frames.
     HalfClosedRemote,
+    // Stream terminated after response completion or `RST_STREAM`.
     Closed,
 }
 
@@ -81,8 +87,12 @@ struct H2ServerStream {
     headers:                 http::HeaderMap  = http::HeaderMap { .. },
 }
 
+// H1TransportSecurity indicates whether an HTTP/1.1 connection arrived over cleartext
+// TCP or TLS. Used to set `req.is_https` and gate SNI registry checks.
 enum H1TransportSecurity {
+    // Unencrypted TCP connection (`req.is_https = false`).
     Plaintext,
+    // TLS-terminated connection (`req.is_https = true`; enables SNI checks when populated).
     Tls,
 }
 

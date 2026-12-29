@@ -32,9 +32,15 @@ const EPOLLRDHUP: u32 = 0x2000;
 const UPSTREAM_POOL_CAPACITY: i32 = 64;
 const UPSTREAM_SLOT_NONE:     u8  = 0xFF;
 
-// Concurrency mode for `UpstreamPool`: lock-free per-worker by default, or mutex-synchronized when shared.
+// Concurrency mode for UpstreamPool operations (register, notify, acquire,
+// release). Default on UpstreamPool.lock_mode is WorkerLocal (zero lock
+// overhead). Callers sharing one UpstreamPool across OS threads must set
+// SharedLocked to serialize access through native_net_pool_lock/unlock.
 enum UpstreamPoolLockMode {
+    // Pool is owned by a single reactor worker thread; no mutex calls run.
     WorkerLocal,
+    // Pool may be accessed from multiple threads; each public operation
+    // acquires native_net_pool_lock for its duration.
     SharedLocked,
 }
 

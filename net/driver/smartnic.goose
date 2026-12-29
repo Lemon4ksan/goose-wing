@@ -46,13 +46,24 @@ extern fn native_smartnic_set_hardware_tls(
     rec_seq:     const u8[:],
 ) -> i32 = "wing_smartnic_set_hardware_tls";
 
+// Hardware/kernel TLS offload device label stored in SmartNicConfig.model
+// and formatted by smartnic_model_name. Default is Generic. Currently used for
+// configuration labeling and display only; smartnic_attach_hardware_tls does
+// not branch on SmartNicModel.
 enum SmartNicModel {
+    // Generic host kTLS or unspecified SmartNIC offload hardware.
     Generic,
+    // Software Linux kernel TLS (SOL_TLS / TCP_ULP) without NIC ASIC offload.
     LinuxKtls,
+    // Mellanox ConnectX-6 Dx NIC with inline kTLS offload.
     MellanoxConnectX6Dx,
+    // Mellanox ConnectX-7 Dx NIC with inline kTLS offload.
     MellanoxConnectX7Dx,
+    // NVIDIA BlueField-2 DPU with full offload label.
     NvidiaBlueField2,
+    // NVIDIA BlueField-3 DPU with full offload label.
     NvidiaBlueField3,
+    // Intel Mount Evans IPU infrastructure offload label.
     IntelMountEvans,
 }
 
@@ -95,9 +106,19 @@ fn smartnic_send_record(fd: i64, src: const u8[:], record_type: u8) -> i32 {
     return native_smartnic_send_record(fd, src, record_type);
 }
 
+// AEAD cipher suite selector for kTLS / SmartNIC TLS 1.3 offload in
+// smartnic_attach_hardware_tls. Maps to package-local Linux kTLS cipher IDs
+// (TLS_CIPHER_AES_GCM_128_ID = 51, AES_GCM_256 = 52, CHACHA20_POLY1305 = 54),
+// not TLS wire cipher-suite numbers. Default on SmartNicSession is AesGcm128.
 enum SmartNicCipherSuite {
+    // AES-128-GCM (16-byte key, >= 4-byte iv, >= 4-byte salt, >= 8-byte seq).
+    // Mapped to TLS_CIPHER_AES_GCM_128_ID (51).
     AesGcm128,
+    // AES-256-GCM (32-byte key, >= 4-byte iv, >= 4-byte salt, >= 8-byte seq).
+    // Mapped to TLS_CIPHER_AES_GCM_256_ID (52).
     AesGcm256,
+    // ChaCha20-Poly1305 (32-byte key, >= 12-byte iv or >= 8-byte iv with
+    // >= 4-byte salt, >= 8-byte seq). Mapped to TLS_CIPHER_CHACHA20_POLY1305_ID (54).
     ChaCha20Poly1305,
 }
 

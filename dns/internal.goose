@@ -36,9 +36,17 @@ const MAX_PACKET_POINTER_JUMPS: i64 = 512;
 const MAX_CNAME_CHAIN_HOPS:     i64 = 8;
 const MAX_TOTAL_PACKET_RRS:     u32 = 1024;
 
+// Parse outcome for RFC 9460 SVCB/HTTPS ServiceMode SvcParams in parse_https_svc_params_status.
+// Distinguishes usable records from records that are valid wire syntax but unusable by this client.
 enum SvcParamStatus {
+    // All SvcParams were valid and compatible with local capabilities and buffer limits.
     Ok,
+    // Wire syntax was valid, but a mandatory key is unsupported, valid ALPN tokens left
+    // rec.alpns empty (for example, every token exceeded 32 bytes), or ECH exceeded
+    // ech_config_list capacity. Callers should skip the record without failing the whole response.
     Incompatible,
+    // Wire framing, key ordering, zero-length ALPN wire value, or RFC 9460 semantic constraints
+    // failed. Callers must reject the RR.
     Malformed,
 }
 

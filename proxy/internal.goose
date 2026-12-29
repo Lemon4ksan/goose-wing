@@ -486,8 +486,12 @@ inline fn is_target_concurrency_saturated(target: const proxy::UpstreamTarget&, 
     return target.active_conns > max_conns;
 }
 
+// UpstreamScheme selects the default port (80 vs 443) when formatting upstream `Host`
+// authority headers in `format_upstream_authority`.
 enum UpstreamScheme {
+    // Plaintext HTTP upstream (default port 80).
     Http,
+    // TLS HTTPS upstream (default port 443).
     Https,
 }
 
@@ -630,8 +634,12 @@ inline fn compute_upstream_tls_policy_hash(
     return h;
 }
 
+// UpstreamProtoMode controls which ALPN protocol list `resolve_alpn_csv_for_mode`
+// offers when dialing a TLS upstream.
 enum UpstreamProtoMode {
+    // Use configured `up_tls.alpn`, or `"h2,http/1.1"` when `allow_h2`, else `"http/1.1"`.
     Any,
+    // Restrict ALPN to `"http/1.1"` (fails if explicit `up_tls.alpn` excludes `"http/1.1"`).
     Http1Only,
 }
 
@@ -871,8 +879,12 @@ fn read_and_parse_upstream_headers<B>(
     return hdr_end_idx + 4, true;
 }
 
+// HintCaptureMode controls whether `exchange_prepared_wire_impl` records interim
+// HTTP 103 Early Hints headers while reading up to 5 consecutive 1xx responses.
 enum HintCaptureMode {
+    // Discard interim 1xx headers without populating `out_early_hints`.
     Ignore,
+    // Populate `out_early_hints` from interim 103 responses before the final response.
     Capture,
 }
 

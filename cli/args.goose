@@ -15,10 +15,16 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace net = wing_net;
 
+// Top-level execution mode selected from the leading CLI arguments in parse_cli_args.
+// Default in CliConfig is Help, which prints usage when argv has no command or -h/--help.
 enum CliMode {
+    // Print CLI usage text and exit without opening sockets. Also the default mode.
     Help,
+    // Print build/version information and exit (triggered by "version", "-V", or "--version").
     Version,
+    // Perform an outbound HTTP/HTTPS/WS request (default whenever the first arg is not a built-in verb).
     Client,
+    // Run the local HTTP server using --route/--file rules (triggered by "serve" or "server").
     Serve,
 }
 

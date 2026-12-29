@@ -39,13 +39,25 @@ const MAX_PENDING_CTRL_FRAMES: u32 = 64; // PING/SETTINGS Flood defense (CVE-201
 
 // ---- stream state machine & stream descriptors (rfc 9113 section 5.1) ---
 
+// Per-stream lifecycle state per RFC 9113 Section 5.1.
+// Differs from `http3::StreamState`, which omits `ReservedLocal` and `ReservedRemote` because
+// HTTP/3 server push streams are unidirectional instead of reserving bidirectional stream IDs.
+// Note: `ReservedLocal` is defined for RFC symmetry and is not emitted by `http2/` today.
+// Defaults to `Idle` in `Stream`.
 enum StreamState {
+    // Stream has not been opened or has not yet received/sent headers.
     Idle,
+    // Defined for RFC 9113 Section 5.1 symmetry; not assigned by `http2/` server push paths.
     ReservedLocal,
+    // Client reserved an even server-pushed stream via `PUSH_PROMISE` (`reserve_push_stream`).
     ReservedRemote,
+    // Both endpoints may send and receive frames on this stream.
     Open,
+    // Local endpoint sent `END_STREAM`; still accepts peer frames until remote closes.
     HalfClosedLocal,
+    // Remote endpoint sent `END_STREAM`; local endpoint may still send until it closes.
     HalfClosedRemote,
+    // Both directions closed or reset via `RST_STREAM`; active slot may be recycled.
     Closed,
 }
 
@@ -414,7 +426,9 @@ fn record_stream_status(s: Connection&, stream_id: u32, status_code: i32) -> u32
     return rfc::H2_ERR_NO_ERROR;
 }
 
-// Opens a new stream descriptor with default RFC 9218 priority and updates `last_local_stream_id` for local streams.
+// Opens a new stream descriptor with default RFC 9218 priority and updates
+// `last_local_stream_id` for local streams. Silently returns when `try_open_stream` fails;
+// call `try_open_stream` directly when overflow or duplicate-ID errors must be handled.
 fn open_stream(s: Connection&, stream_id: u32, end_stream: bool) {
     guard try_open_stream(s, stream_id, end_stream) else { return; }
     let local_parity: u32 = if s.is_server { 0 } else { 1 };
@@ -785,8 +799,10 @@ fn schedule_next_write(s: Connection&, max_frame_len: u32) -> u32, u32, bool {
     return h2_internal::scan_urgency_mask_for_write(s, s.active_urgency_mask, max_frame_len);
 }
 
-// RFC 9218 Section 4: Priority Parameters - O(1) priority scheduler overload using `ctz_urgency_mask`
-// on `conn.active_urgency_mask` (bit 0 = urgency 0) with a 16-frame burst quantum cap on Urgency 0.
+// RFC 9218 Section 4: Priority Parameters - O(1) priority scheduler overload using
+// `ctz_urgency_mask` on `conn.active_urgency_mask` (bit 0 = urgency 0) with a 16-frame burst
+// quantum cap on Urgency 0. Passes `conn.peer_max_frame_size` and drops the allowed byte count;
+// call the 2-arg overload to override `max_frame_len` or inspect the quota.
 fn schedule_next_write(conn: Connection&) -> u32, bool {
     let stream_id, _, ok = schedule_next_write(conn, conn.peer_max_frame_size);
     return stream_id, ok;

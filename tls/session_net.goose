@@ -429,9 +429,14 @@ recursive fn send_key_update(
     return install_updated_tx_keys_locked(idx, snap.gen, k_len_i64, next_secret, next_key, next_iv);
 }
 
+// Snapshot of a cipher slot's receive readiness returned by `check_recv_slot_state_locked`
+// before attempting buffered drain or socket read in `transport_recv_slice`.
 enum SlotRecvState {
+    // Slot index is out of bounds or not `MoltPhase.Live`; caller returns -1.
     Invalid,
+    // Slot is live but `peer_closed` is already set; caller returns clean EOF (0).
     Closed,
+    // Slot is live and open for reading.
     Active,
 }
 
@@ -469,9 +474,14 @@ recursive fn transport_recv_slice(fd: i64, slot_idx: u16, dst: u8[:], timeout_ms
     return -1;
 }
 
+// Action returned by `claim_close_slot_locked` after freeing the cipher slot under lock,
+// telling `transport_close` whether to emit `close_notify` before closing the FD.
 enum CloseNotifyMode {
+    // Do not send `close_notify` (invalid FD, peer already closed, AEAD limit hit, or seal failed).
     None,
+    // Slot used Linux kTLS TX; send `[1, 0]` (`close_notify`) via `smartnic_send_record`.
     SendKtls,
+    // `close_notify` record was pre-sealed into `out_rec`; transmit it via `tls_write_all`.
     SendEncrypted,
 }
 

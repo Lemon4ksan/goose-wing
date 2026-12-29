@@ -181,15 +181,31 @@ fn configure_tier_limiter(cfg: ServerPipelineConfig&, slot: u8, quota: security:
     return true;
 }
 
+// PipelineOutcome classifies the result of running a request through the server
+// pipeline stages (`server/pipeline.goose` and `server/pipeline_internal.goose`).
+// Default on `ServerStageCtx` is `Handled`.
 enum PipelineOutcome {
+    // Request ran through route handling (or an already-generated response) normally.
     Handled,
+    // Route handler called `suspend_server_request`; response awaits `sctx.wake_token`.
     Pending,
+    // Rate-limit stage rejected the request (HTTP 429), or extension-slot acquisition failed
+    // (HTTP 503 Service Unavailable).
     RateLimited,
+    // CSRF stage rejected the request. Note: `pipeline_internal.goose` also reuses
+    // `CsrfRejected` as the catch-all outcome for other `ShortCircuit` statuses besides
+    // 404, 405, and 429.
     CsrfRejected,
+    // CORS preflight stage answered an `OPTIONS` preflight request directly, or failed with
+    // HTTP 500 on `CorsResult.InvalidConfig` (including non-OPTIONS requests with an `Origin`).
     CorsPreflight,
+    // Route matched path but not method (HTTP 405 Method Not Allowed).
     MethodNotAllowed,
+    // No route matched the request path (HTTP 404 Not Found).
     RouteNotFound,
+    // Request aborted by the Slowloris/burst guard (`Abort` verdict).
     SlowlorisClosed,
+    // `Expect` validation failed (HTTP 417 Expectation Failed).
     ExpectationFailed,
 }
 

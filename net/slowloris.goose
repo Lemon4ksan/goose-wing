@@ -24,12 +24,28 @@ import .tunnel_internal;
 namespace core = wing_core;
 namespace net_internal = wing_net_internal;
 
+// Result code returned by feed_header_bytes and check_expect_continue_deadline
+// when enforcing SlowlorisDefenseConfig limits during HTTP header reads.
+// Any non-None variant sets reader.poison_connection = true. Note that once
+// poisoned, later feed_header_bytes calls always return MaxHeaderBytesExceeded
+// regardless of which violation originally poisoned the reader.
 enum SlowlorisViolation {
+    // No limit tripped; reading may continue or headers_complete is already set.
     None,
+    // Cumulative response_header_timeout_ns elapsed (reported by
+    // net_internal::check_slowloris_deadlines). Close the connection.
     HeaderTimeoutExpired,
+    // Elapsed wait since mark_expect_continue_sent reached
+    // expect_continue_timeout_ns before any header bytes arrived.
     ExpectContinueTimeoutExpired,
+    // cumulative_header_bytes exceeded max_response_header_bytes, OR the
+    // reader was already poisoned by any earlier violation.
     MaxHeaderBytesExceeded,
+    // After at least 1 second elapsed, cumulative bytes fell below
+    // min_header_ingress_rate_bps. Close the connection.
     MinIngressRateViolated,
+    // Count of '\n' bytes in fed header chunks exceeded max_header_count.
+    // Close the connection.
     MaxHeaderCountExceeded,
 }
 

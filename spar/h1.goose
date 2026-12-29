@@ -55,14 +55,27 @@ const H1_CONN_KEEP_ALIVE:   u8  = 0;                  // No custom Connection to
 const H1_CONN_ONLY_CLOSE:   u8  = 1;                  // Only "close" (plus optional "keep-alive")
 const H1_CONN_CUSTOM_TOKS:  u8  = 2;                  // Arbitrary Connection field-name tokens
 
+// Inbound parsing phase for `H1Conn`. Defaults to `StartLine`.
+// Outbound send framing is tracked separately via `tx_chunked` and `tx_body_rem`.
 enum H1Phase {
+    // Expecting the next request-line or status-line and header block terminated by CRLFCRLF.
     StartLine,
+    // Reading Content-Length bytes (`body_rem >= 0`) or raw close-delimited/CONNECT tunnel bytes
+    // (`body_rem == -1`) until EOF.
     FixedBody,
+    // Reading a chunk-size hex line (and optional chunk extensions) in chunked transfer decoding.
     ChunkSize,
+    // Reading `body_rem` payload bytes for the current non-empty chunk.
     ChunkData,
+    // Expecting the trailing CRLF that follows a chunk's payload bytes.
     ChunkCrlf,
+    // Reading optional trailer header lines terminated by an empty CRLF line after the `0` chunk.
     ChunkTrailer,
+    // Current message finished with `keep_alive == false`; no further requests/responses expected.
     Done,
+    // Terminal error or EOF state for inbound parsing. `Tick`, `ResetStream`, and calls with
+    // `pending_close` set return `Effect.Close`; `Flush` still returns `NeedBytes { min_bytes: 0 }`
+    // when no close is pending, and `SendHead`/`SendData` bypass phase checks.
     Failed,
 }
 
@@ -1799,6 +1812,9 @@ fn h1_on_send_data(s: H1Conn&, data: const u8[:], end_stream: bool, out: u8[:]) 
 
 // Advances the HTTP/1.1 Sans-IO state machine for one Input event.
 // Sets `consumed` strictly to the bytes decoded for the emitted Effect.
+// Unlike `h2_step`: `Input.Flush` returns `NeedBytes { min_bytes: 0 }` (after any `pending_close`),
+// `Input.ResetStream` closes immediately with `PeerClosed`, and `Input.GoAway` disables keep-alive
+// (closing immediately only when idle in `StartLine` or `Done`).
 //
 // Example:
 //   input = Input.Bytes { data: "GET / HTTP/1.1\r\nHost: a\r\n\r\n", eof: false }

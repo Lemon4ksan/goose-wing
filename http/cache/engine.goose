@@ -80,11 +80,21 @@ struct CachedEntry {
 
 // ---- lookup and response decisions -----------------------------------------
 
-// Classification of cache lookup outcome.
+// Classification of an RFC 9111 cache lookup outcome in `LookupMeta.kind` and
+// `LookupDecision.kind`. Defaults to `Miss`. Unlike `ResponseDecisionKind` (which describes
+// what to do with a freshly received response), this enum describes whether a request can be
+// satisfied from stored cache state before touching the network.
 enum LookupResultKind {
+    // Cached response can be served (fresh entry, stale entry eligible for background revalidation,
+    // or stale entry permitted by request max-stale without background revalidation).
     Hit,
+    // Entry matched but cannot be served without validation (stale entry, or fresh entry when
+    // no-cache requires validation); send conditional headers (`If-None-Match`/`If-Modified-Since`).
     Revalidate,
+    // No usable cached entry (or request carried `no-store` / unsupported method); fetch upstream.
     Miss,
+    // Request carried `only-if-cached` and no servable cached entry exists (either absent or
+    // matching but unservable); caller should return 504 Gateway Timeout.
     Fail504,
 }
 
@@ -106,10 +116,16 @@ struct LookupDecision {
     cached_response:          Response         = Response { .. },
 }
 
-// Classification of on_response cache action.
+// Classification of `on_response` cache action in `ResponseDecision.kind`.
+// Defaults to `PassThrough`. Unlike `LookupResultKind` (pre-network decision), this enum tells
+// callers whether the cache stored, freshened, or bypassed the received response.
 enum ResponseDecisionKind {
+    // Response met caching rules and was stored in the cache; return `decision.response`.
     StoreAndReturn,
+    // Returned the cached entry: either a 304 Not Modified response merged fresh headers into it,
+    // or stale-if-error served the existing cached entry (for example, on 503) without refreshing.
     FreshenAndReturn,
+    // Response was not stored or freshened (unsafe method, non-cacheable, error, or invalid index).
     PassThrough,
 }
 
@@ -122,12 +138,23 @@ struct ResponseDecision {
 
 // ---- writers / single-flight request collapsing ----------------------------
 
+// State of a single-flight `WriterSlot` used by `CacheWriters` to collapse concurrent misses.
+// `acquire_at` transitions slots to `Waiting` and preempts expired `Waiting` slots directly
+// (marking `stale_writer = true` without assigning `AgeTimeout`). `AgeTimeout` is defined for
+// callers passing it to `release_with_status`, and is not emitted by `http/cache/` itself.
+// Defaults to `Idle`.
 enum CacheLockStatus {
+    // Slot has never been acquired or was reset; available immediately.
     Idle,
+    // A leader request currently holds the write lock until `acquired_at_ms + age_timeout_ms`.
     Waiting,
+    // Previous leader stored or freshened the response (`finalize_inflight_cache_writer`).
     Done,
+    // Previous leader received a 5xx response without storing; eligible for immediate re-acquire.
     TransientError,
+    // Previous leader aborted or returned a non-cacheable non-5xx response; slot is reusable.
     GiveUp,
+    // Defined for caller-supplied `release_with_status` calls; not emitted by `http/cache/`.
     AgeTimeout,
 }
 
@@ -237,7 +264,8 @@ fn acquire_at(writers: CacheWriters&, hash: u64, now_ms: i64, age_timeout_ms: i6
     });
 }
 
-// Acquires a cache stampede write lock for `hash` with default age timeout.
+// Acquires a cache stampede write lock for `hash` with default age timeout (10000 ms)
+// and timestamp `now_ms = 0`. Call `acquire_at` in production so timeout preemption advances.
 fn acquire(writers: CacheWriters&, hash: u64) -> bool {
     return writers.acquire_at(hash, 0, 10000);
 }

@@ -27,8 +27,12 @@ import http.headers.lexical;
 namespace http = wing_http;
 namespace rfc = wing_rfc;
 
+// Controls whether encode_h1_request and encode_h1_request_spill drop hop-by-hop headers
+// before serializing an outbound HTTP/1.1 request (RFC 9110 Section 7.6.1).
 enum H1HeaderFilterMode {
+    // Emit all validated header entries from HeaderMap (and OverflowArena) verbatim.
     PreserveAll,
+    // Drop hop-by-hop headers and names listed in Connection, except "TE: trailers".
     StripHopByHop,
 }
 
@@ -594,14 +598,22 @@ fn decode_h1_response_head(
 // ---- HTTP/1.x request-line parser (RFC 9112 Section 3.1-3.2) ---------------
 
 // Controls whether parse_http1_request_line accepts forward-proxy absolute-form URIs (RFC 9112 §3.2.2).
+// Default parameter value is OriginOnly.
 enum RequestTargetMode {
+    // Accept only origin-form ("/..."), asterisk-form for OPTIONS, and authority-form for CONNECT.
     OriginOnly,
+    // Additionally accept http:// and https:// absolute-form URIs for non-CONNECT, non-OPTIONS methods.
     AllowAbsoluteForm,
 }
 
+// Method category tracked inside parse_http1_request_line when validating request-target forms.
+// Used solely to apply CONNECT (authority-form) and OPTIONS (asterisk-form) rules (RFC 9112 §3.2).
 enum RequestTargetVerb {
+    // Any method other than CONNECT or OPTIONS. Rejects authority-form and asterisk-form targets.
     Regular,
+    // CONNECT method. Requires authority-form host:port; rejects origin-form and asterisk-form.
     Connect,
+    // OPTIONS method. Permits origin-form and asterisk-form ("*"); rejects absolute-form.
     Options,
 }
 

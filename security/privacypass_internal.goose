@@ -32,9 +32,16 @@ namespace security = wing_security;
 
 // ---- Privacy Pass (RFC 9577) internal helpers ------------------------------
 
+// Outcome of trying to consume a `token68` parameter (`try_skip_token68_challenge_param`) when
+// skipping non-PrivateToken challenges in a `WWW-Authenticate` header (RFC 9110 Section 11.6.1).
 enum Token68SkipResult {
+    // Leading text is a key=value auth-param list rather than a `token68` credential.
+    // Caller continues parsing comma-separated `key=val` pairs.
     NotToken68,
+    // Valid `token68` (and trailing comma separator, if any) was consumed and `idx` advanced.
     Skipped,
+    // Token looked like `token68` (or its delimiter failed) but violated `token68` syntax.
+    // Caller must reject the header.
     Invalid,
 }
 

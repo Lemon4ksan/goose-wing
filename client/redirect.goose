@@ -33,35 +33,77 @@ namespace rfc = wing_rfc;
 
 // ---- redirect enumerations and policies ------------------------------------
 
+// RedirectMode controls how `client::Session` handles 3xx redirect responses
+// (modeled on WHATWG Fetch redirect modes). Default on `Session` is `Follow`.
 enum RedirectMode {
+    // Automatically follow redirects up to the session redirect limit.
     Follow,
+    // Stop and return the 3xx response directly without following `Location`.
     Manual,
+    // Treat a 3xx redirect response as an error instead of returning or following it.
     Error,
 }
 
+// ReferrerPolicy selects how the outgoing `Referer` header is computed across
+// redirects (W3C Referrer Policy / WHATWG Fetch). Default on `RedirectInfo` and
+// `RedirectEvalCtx` is `StrictOriginWhenCrossOrigin`.
 enum ReferrerPolicy {
+    // Never send a `Referer` header.
     NoReferrer,
+    // Send full URL (minus fragment) unless downgrading from https to http.
     NoReferrerWhenDowngrade,
+    // Always send only the serialized origin (scheme + host + non-default port).
     Origin,
+    // Send full URL on same-origin hops; send origin only on cross-origin hops.
     OriginWhenCrossOrigin,
+    // Send full URL on same-origin hops; drop `Referer` on cross-origin hops.
     SameOrigin,
+    // Send origin only unless downgrading from https to http (then drop).
     StrictOrigin,
+    // Send full URL on same-origin, origin only on cross-origin, and drop on downgrade.
     StrictOriginWhenCrossOrigin,
+    // Always send full URL (minus fragment), including on cross-origin and downgrade hops.
     UnsafeUrl,
 }
 
+// RedirectError classifies redirect validation and SSRF policy failures across
+// `client/redirect.goose`, `client/internal.goose`, `client/session/ssrf.goose`, and
+// `client/session/dns_dial_internal.goose`. Default is `None`.
+// `validate_redirect_target` in `client/internal.goose` emits only MissingLocation,
+// InvalidLocationUrl, ForbiddenRedirectScheme, CorsCredentialsInRedirectUrl, and None;
+// SSRF/downgrade codes come from `client/session/ssrf.goose` and
+// `client/session/dns_dial_internal.goose`. Other codes are mapped in
+// `redirect_error_to_string` for session-layer callers.
 enum RedirectError {
+    // No redirect validation or SSRF error occurred.
     None,
+    // The redirect response lacked a non-empty `Location` header value.
     MissingLocation,
+    // More than one `Location` header was received (defined for session-layer checks;
+    // not emitted by `validate_redirect_target`).
     MultipleLocationHeaders,
+    // `Location` failed URL parsing relative to the current request URL.
     InvalidLocationUrl,
+    // Resolved redirect URL uses a scheme other than `http` or `https`.
     ForbiddenRedirectScheme,
+    // Resolved redirect URL contains embedded userinfo credentials.
     CorsCredentialsInRedirectUrl,
+    // HTTPS-to-HTTP downgrade was blocked by `validate_url_against_ssrf` policy.
     SchemeDowngradeBlocked,
+    // Redirect chain exceeded the configured hop limit (session-layer code; not emitted
+    // by `compute_redirect_info`).
     TooManyRedirects,
+    // Redirect was blocked by `RedirectMode.Error` or policy (session-layer code; not
+    // emitted by `compute_redirect_info`).
     RedirectBlockedByPolicy,
+    // Request body could not be rewound to replay on a redirect (session-layer code; not
+    // emitted by `compute_redirect_info`).
     CannotRewindBody,
+    // Target URL violated the host/scheme rules in `url::SsrfPolicy`
+    // (returned by `client/session/ssrf.goose`).
     SsrfBlockedUrl,
+    // Target URL literal IP or resolved DNS IP violated `url::SsrfPolicy`
+    // (returned by `client/session/ssrf.goose` or `dns_dial_internal.goose`).
     SsrfBlockedIp,
 }
 
@@ -147,8 +189,11 @@ struct RedirectEvalCtx {
     preserve_fragment_on_redirect_url: const u8[:]              = "",
 }
 
-// Computes redirect metadata for an HTTP redirect response (RFC 9110, WHATWG Fetch).
-// Mutates method and body flags, sets cross-origin status, and calculates referrer.
+// Computes redirect metadata from a raw URL string and minimal options (RFC 9110,
+// WHATWG Fetch). Uses an empty `url_chain`, an opaque `initiator`, and
+// `NEVER_CHANGE_FIRST_PARTY_URL`; call the `RedirectEvalCtx` overload when tracking
+// redirect chains, main-frame cookie policy, fragment preservation, or response
+// `Referrer-Policy` headers.
 fn compute_redirect_info(
     current_method:          const u8[:],
     status_code:             i32,
@@ -175,8 +220,9 @@ fn compute_redirect_info(
     return compute_redirect_info(status_code, current_method, cur_u, location_header, eval_ctx);
 }
 
-// Computes redirect metadata for an HTTP redirect response (RFC 9110, WHATWG Fetch).
-// Mutates method and body flags, sets cross-origin status, and calculates referrer.
+// Computes redirect metadata from a parsed `url::Url` and full `RedirectEvalCtx`
+// (RFC 9110, WHATWG Fetch). Applies `response_referrer_policy_header` with fallback,
+// preserves fragments unless excluded, and computes `new_site_for_cookies` tainting.
 fn compute_redirect_info(
     status_code:     i32,
     current_method:  const u8[:],

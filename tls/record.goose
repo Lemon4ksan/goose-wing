@@ -27,34 +27,66 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls_internal = wing_tls_internal;
 
+// TLS 1.3 alert descriptions (RFC 8446 Section 6.2; `ech_required` per RFC 9849 Section 6.1.6).
+// Enum discriminants are package-local indices 0..27, NOT RFC wire codes. Always convert via
+// `alert_to_u8` / `u8_to_alert` (backed by `TLS_ALERT_WIRE_CODES`).
+// Note: many parsers and validators reuse `Alert.CloseNotify` as the "no error / ok" sentinel.
 enum Alert {
+    // Wire 0 (`close_notify`): clean shutdown; also reused as the ok/no-error return sentinel.
     CloseNotify,
+    // Wire 10 (`unexpected_message`): inappropriate message, content type, or empty HS/alert record.
     UnexpectedMessage,
+    // Wire 20 (`bad_record_mac`): AEAD authentication failure or truncated/tampered record.
     BadRecordMac,
+    // Wire 22 (`record_overflow`): record plaintext or ciphertext exceeded RFC 8446 length limits.
     RecordOverflow,
+    // Wire 40 (`handshake_failure`): no mutually supported parameters (cipher suite, sig scheme, etc.).
     HandshakeFailure,
+    // Wire 42 (`bad_certificate`): malformed, invalid, or policy-rejected certificate (e.g. CA as leaf).
     BadCertificate,
+    // Wire 43 (`unsupported_certificate`): unsupported key type, EKU, KeyUsage, or RPK format.
     UnsupportedCertificate,
+    // Wire 44 (`certificate_revoked`): certificate revoked by CRL or OCSP response.
     CertificateRevoked,
+    // Wire 45 (`certificate_expired`): certificate outside validity window (past grace period).
     CertificateExpired,
+    // Wire 46 (`certificate_unknown`): unspecified certificate validation failure.
     CertificateUnknown,
+    // Wire 47 (`illegal_parameter`): field out of range or inconsistent with other handshake fields.
     IllegalParameter,
+    // Wire 48 (`unknown_ca`): certificate chain did not anchor to a trusted root.
     UnknownCa,
+    // Wire 49 (`access_denied`): valid certificate rejected by access-control policy.
     AccessDenied,
+    // Wire 50 (`decode_error`): malformed wire encoding; also fallback value from `u8_to_alert`.
     DecodeError,
+    // Wire 51 (`decrypt_error`): handshake cryptographic verification failed (CV or Finished).
     DecryptError,
+    // Wire 70 (`protocol_version`): peer requested an unsupported TLS/record version.
     ProtocolVersion,
+    // Wire 71 (`insufficient_security`): peer parameters do not meet minimum security requirements.
     InsufficientSecurity,
+    // Wire 80 (`internal_error`): local failure unrelated to peer input; fallback in `alert_to_u8`.
     InternalError,
+    // Wire 86 (`inappropriate_fallback`): unexpected downgrade attempt.
     InappropriateFallback,
+    // Wire 90 (`user_canceled`): non-fatal cancellation warning allowed in TLS 1.3 (up to 4 in RX).
     UserCanceled,
+    // Wire 109 (`missing_extension`): required extension absent (e.g. QUIC `0x0039`).
     MissingExtension,
+    // Wire 110 (`unsupported_extension`): peer sent an unsolicited or disallowed extension.
     UnsupportedExtension,
+    // Wire 112 (`unrecognized_name`): server did not recognize the requested SNI host name.
     UnrecognizedName,
+    // Wire 113 (`bad_certificate_status_response`): invalid or missing required OCSP staple.
     BadCertificateStatusResponse,
+    // Wire 115 (`unknown_psk_identity`): no matching PSK identity (when PSK required).
     UnknownPskIdentity,
+    // Wire 116 (`certificate_required`): client omitted a required certificate.
     CertificateRequired,
+    // Wire 120 (`no_application_protocol`): ALPN negotiation failed or required ALPN omitted.
     NoApplicationProtocol,
+    // Wire 121 (`ech_required`): server requires ECH (RFC 9849 Section 6.1.6).
     EchRequired,
 }
 
@@ -89,6 +121,8 @@ const TLS_ALERT_WIRE_CODES: u8[28] = [
     rfc::TLS_ALERT_ECH_REQUIRED,
 ];
 
+// Maps an `Alert` enum value to its RFC 8446 Section 6.2 wire description byte.
+// Falls back to `TLS_ALERT_INTERNAL_ERROR` (80) if no variant matches.
 checkfree fn alert_to_u8(alert: Alert) -> u8 {
     var idx: u32 = 0;
     const for <N, V> in variants<Alert> {
@@ -99,6 +133,8 @@ checkfree fn alert_to_u8(alert: Alert) -> u8 {
     return rfc::TLS_ALERT_INTERNAL_ERROR;
 }
 
+// Maps an RFC 8446 Section 6.2 wire alert byte to an `Alert` value.
+// Returns `(Alert.DecodeError, false)` for unrecognized codes (no `Unknown` variant exists).
 checkfree fn u8_to_alert(code: u8) -> Alert, bool {
     var idx: u32 = 0;
     const for <N, V> in variants<Alert> {
@@ -962,19 +998,38 @@ checkfree fn check_change_cipher_spec_record(
     return Alert.CloseNotify;
 }
 
+// Encryption level for `QuicCryptoConn` and `provide_quic_data` (RFC 9001 Section 4).
+// Matches BoringSSL `ssl_encryption_level_t` order (`Initial, EarlyData, Handshake, Application`).
+// Distinct from `QuicTlsLevel` (in `tls/types.goose`), which orders `EarlyData` last and is used
+// by the live `QuicTlsServer` / `QuicTlsClient` engine and `QuicTlsSecrets`.
+// Encryption levels are distinct from packet number spaces: both `EarlyData` (0-RTT) and
+// `Application` (1-RTT) share the Application Data packet number space (RFC 9000 Section 12.3).
 enum QuicEncryptionLevel {
+    // `ssl_encryption_initial` (0): Initial encryption level (Initial packet number space).
     Initial,     // ssl_encryption_initial (0)
+    // `ssl_encryption_early_data` (1): 0-RTT encryption level (shares Application Data PN space).
     EarlyData,   // ssl_encryption_early_data (1)
+    // `ssl_encryption_handshake` (2): Handshake encryption level (Handshake packet number space).
     Handshake,   // ssl_encryption_handshake (2)
+    // `ssl_encryption_application` (3): 1-RTT encryption level (Application Data PN space).
     Application, // ssl_encryption_application (3)
 }
 
+// Output event union stored on `QuicCryptoConn.events` to model BoringSSL-style QUIC-TLS hooks.
+// Currently defined for structure/symmetry only: no non-test code in this repository emits or
+// consumes these variants (`provide_quic_data` validates level/length and returns an `Alert`).
 enum QuicOutputEvent {
+    // No event pending (default sentinel).
     None,
+    // Install a derived read secret for `level` and TLS cipher suite `cipher_id`.
     SetReadSecret { level: QuicEncryptionLevel, cipher_id: u16, secret: u8[..48] = [], secret_len: u8 = 0 },
+    // Install a derived write secret for `level` and TLS cipher suite `cipher_id`.
     SetWriteSecret { level: QuicEncryptionLevel, cipher_id: u16, secret: u8[..48] = [], secret_len: u8 = 0 },
+    // Queue outbound CRYPTO frame bytes to send at `level`.
     AddHandshakeData { level: QuicEncryptionLevel, data: const u8[:] = [] },
+    // Flush queued outbound handshake flight packets.
     FlushFlight,
+    // Send a TLS alert at `level` to terminate the handshake.
     SendAlert { level: QuicEncryptionLevel, alert: Alert },
 }
 

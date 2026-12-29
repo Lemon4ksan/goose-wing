@@ -27,9 +27,18 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
+// Classification of a single RFC 9849 ECHConfig entry or its extensions during parsing.
+// Distinguishes fatal wire-syntax errors from entries that can be skipped safely.
+// `parse_ech_config_list_syntax` keeps `Accepted` entries, skips `SkippedUnsupported`
+// entries (unknown version or unknown critical extension), and aborts on `Invalid`.
 enum EchEntryStatus {
+    // Entry parsed cleanly and is eligible for use in ECH negotiation.
     Accepted,
+    // Entry is syntactically valid (or unknown-version) but uses an unsupported version or
+    // unknown critical extension (high bit 0x8000 set); callers should ignore it and continue.
     SkippedUnsupported,
+    // Entry is malformed, truncated, has duplicate extensions, or exceeds config capacity;
+    // callers must reject the surrounding ECHConfigList.
     Invalid,
 }
 

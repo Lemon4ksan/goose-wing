@@ -51,10 +51,22 @@ const CHUNK_STATE_SIZE_MASK:     u64 = 0x0000FFFFFFFFFFFF;
 const CHUNK_STATE_SIZE_OVERFLOW: u64 = 0x0000F00000000000;
 const CHUNK_STATE_IS_ERROR:      u64 = 0xFFFFFFFFFFFFFFFF;
 
+// Result status returned by `chunk_fsm_feed` and `pump_chunk_fsm*` on each feed call.
+// Unlike `ChunkedDecodeError` (which names specific failure causes for buffered decoding),
+// this enum reports incremental streaming progress and latches sticky errors via
+// `CHUNK_STATE_IS_ERROR`. Callers should loop while input remains until `Complete` or `Error`.
 enum ChunkFsmStatus {
+    // More wire bytes are required; consume the returned byte count and feed the next read.
     NeedMore,
+    // A non-empty zero-copy payload slice is ready in the returned slice; advance by consumed.
     YieldChunk,
+    // Terminal zero-length chunk and trailing CRLF finished; framing register is cleared, but
+    // `total_read` and `total_overhead` are retained. Call `chunk_fsm_reset` before reusing the
+    // decoder on another message.
     Complete,
+    // Syntax, framing, CRLF, cap, or overhead violation latches `dec.state` sticky to
+    // `CHUNK_STATE_IS_ERROR`. In `pump_chunk_fsm*`, a `sink.emit` failure also returns `Error`
+    // without setting `CHUNK_STATE_IS_ERROR`, so later feeds can still continue.
     Error,
 }
 

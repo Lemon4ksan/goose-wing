@@ -70,7 +70,11 @@ struct Tier1Decision {
     disable_alternative_services: bool = false, // Disables QUIC/Alt-Svc on retry
 }
 
-// Evaluates Tier 1 network errors, including Chromium ERR_QUIC_PROTOCOL_ERROR fallback.
+// Evaluates Tier 1 retry eligibility and QUIC/Alt-Svc fallback.
+// Unlike should_retry_tier1_stale_socket (which always requires
+// reused_connection == true), ERR_QUIC_PROTOCOL_ERROR before headers triggers
+// an immediate retry with disable_alternative_services = true even on a fresh
+// connection, provided the method/Idempotency-Key and body-rewind checks pass.
 fn evaluate_tier1_retry<Req>(
     err_code:          i32,
     reused_connection: bool,
@@ -99,11 +103,23 @@ fn evaluate_tier1_retry<Req>(
 
 // ---- Tier 2: Exponential Backoff & 3 Jitter Strategies ------------------
 
+// Randomization algorithm for Tier 2 exponential backoff delays in
+// compute_backoff_jitter_ms (AWS Architecture backoff patterns).
+// Target bound for each attempt is t = min(cap_ms, base_ms * 2^min(attempt, 60)).
+// Default value on BackoffConfig.strategy is FullJitter.
 enum JitterStrategy {
+    // Deterministic backoff returning t directly without RNG or updating
+    // prev_sleep_ms.
     None,
-    FullJitter,       // Default recommended strategy
-    EqualJitter,      // Guarantees non-zero floor
-    DecorrelatedJitter, // Stateful previous-sleep random walk
+    // Uniform sample in [0, t]. Updates prev_sleep_ms; lowest retry spike
+    // under synchronized failures.
+    FullJitter,
+    // Half target plus uniform sample in [0, t/2], keeping a floor of t/2.
+    // Updates prev_sleep_ms.
+    EqualJitter,
+    // Random walk: min(cap_ms, U(base_ms, prev_sleep_ms * 3)), seeding prev
+    // with base_ms when prev_sleep_ms <= 0. Updates prev_sleep_ms.
+    DecorrelatedJitter,
 }
 
 struct BackoffConfig {

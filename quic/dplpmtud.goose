@@ -29,11 +29,18 @@ namespace rfc = wing_rfc;
 
 // ---- PMTU Constants & Discovery State Enum (RFC 8899 Section 5.1) -------
 
+// DplpmtudState tracks Datagram Packetization Layer PMTU Discovery (RFC 8899 Section 5.1).
+// Distinct from QuicEpDplpmtudState in endpoint.goose, which only tracks whether the
+// endpoint has a probe pending or in flight. Dplpmtud defaults to Base.
 // RFC 8899 Section 5.1: State Machine - DPLPMTUD state machine states
 enum DplpmtudState {
+    // Probing candidate MTU sizes above current_pmtu until max candidates or max_probes losses.
     Search,
+    // Starting state at PMTU_BASE (also restored if SearchComplete loses max_probes probes).
     Base,
+    // Finished searching (exhausted candidates or hit max_probes); waits for pmtu_raise_timer_ms.
     SearchComplete,
+    // Entered when max_probes consecutive probes fail in Base; subsequent ACKs do not leave Error.
     Error,
 }
 
@@ -125,6 +132,9 @@ fn on_probe_acked(d: Dplpmtud&, acked_size: u32, now_ms: u64 = 0) -> bool {
 }
 
 // RFC 8899 Section 5.1.4: The Error State - Handles loss / timeout of probe packet
+// Returns false both when lost_size does not match the tracked probe AND when probe_count
+// reaches max_probes (transitioning Base->Error, Search->SearchComplete, or SearchComplete->Base).
+// Inspect `d.state` after a false return to tell ignored notifications apart from transitions.
 fn on_probe_lost(d: Dplpmtud&, lost_size: u32, now_ms: u64 = 0) -> bool {
     guard lost_size == d.probed_size
         || (d.state == DplpmtudState.SearchComplete && lost_size == d.current_pmtu) else {

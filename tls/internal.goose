@@ -340,13 +340,24 @@ const SIG_SCHEME_RSA_PSS_RSAE_SHA512: u16 = 0x0806; // RFC 8446 Section 4.2.3
 
 const SIG_SCHEME_ECDSA_SECP521R1_SHA512: u16 = 0x0603; // RFC 8446 Section 4.2.3
 
+// Controls whether `encode_ch_key_share_entries` also emits a classical X25519 share
+// alongside a hybrid X25519MLKEM768 key share in ClientHello.
+// Only affects the default X25519/PQ branch; when `p256_pub` is 65 or 97 bytes, or when
+// `allowed_groups` excludes X25519, this setting has no effect.
 enum ChShareSelection {
+    // Emit X25519 whenever permitted by `allowed_groups`, including alongside X25519MLKEM768.
     Standard,
+    // Omit the separate X25519 share when a valid X25519MLKEM768 share is emitted.
     PqOnly,
 }
 
+// Controls whether `parse_encrypted_extensions_alpn` accepts the TLS 1.3 `early_data`
+// extension (0x002A) inside EncryptedExtensions (RFC 8446 Section 4.2.10).
+// Defaults to `Reject` so servers cannot send unsolicited early-data acceptance.
 enum EeEarlyDataPolicy {
+    // Reject `early_data` (0x002A) in EncryptedExtensions as an unsolicited extension.
     Reject,
+    // Permit an empty `early_data` (0x002A) extension when the client offered 0-RTT.
     Allow,
 }
 

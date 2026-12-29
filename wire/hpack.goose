@@ -211,9 +211,18 @@ inline fn is_h2_skipped_header_name(name: const u8[:]) -> bool {
     return name.eq_ascii_fold("host") || rfc::is_connection_specific_header(name);
 }
 
+// Header section role shared by HTTP/2 HPACK (wire/hpack.goose) and HTTP/3 QPACK (wire/h3.goose)
+// encoders to enforce section-specific filtering (notably TE and RFC 9110 §6.5.1 trailers).
 enum WireHeaderSectionKind {
+    // Request headers. Permits "TE: trailers" (normalized to lowercase "trailers") and skips other TE values.
     Request,
+    // Response headers. Skips TE headers unconditionally.
     Response,
+    // Trailer section. `Host`, connection-specific headers, tokens listed in `Connection`, and
+    // `:` pseudo-headers are skipped silently via `should_skip_h2_entry` (returning `true`) in
+    // both H2 HPACK (`wire/hpack.goose`) and H3 QPACK (`wire/h3.goose`). Remaining disallowed
+    // fields (`TE`, `Content-Length`, `Trailer`, and RFC 9110 Section 6.5.1 trailer blocklist
+    // entries) are rejected with `false` via `is_forbidden_h2_trailer_field`.
     Trailer,
 }
 
@@ -426,7 +435,10 @@ inline fn classify_hpack_abort_err(err: u32, next_off: u64, src_len: u64) -> u32
 }
 
 // Decodes an HPACK header block into `out_pseudo` and `out_headers` using `dt` (RFC 7541, RFC 9113 §8.2).
-// Returns RFC 9113 error code (`rfc::H2_ERR_NO_ERROR` on success).
+// Unlike hpack_decode_block, takes raw DynamicTable& directly and returns rfc::H2_ERR_NO_ERROR
+// on success without updating WireHpackState counters. Both functions preserve
+// `out_pseudo.is_trailer` via `clear_pseudo_headers(out_pseudo, true)`; callers reusing a
+// trailer pseudo-header struct for a non-trailer block must clear `is_trailer` explicitly.
 //
 // Example:
 //   src = [0x82, 0x86, 0x84], decode_hpack_to_map(dt, src, out_pseudo, out_headers)
@@ -723,9 +735,11 @@ fn hpack_encode_header_block<B>(
     return true;
 }
 
-// Decodes an HPACK header block into `out_pseudo` and `out_headers` using
-// `state`, rolling back `state.table`, `out_pseudo`, and `out_headers` on any
-// error (RFC 7541, RFC 9113 Section 8.2).
+// Decodes an HPACK header block into `out_pseudo` and `out_headers` using `state`
+// (RFC 7541, RFC 9113 Section 8.2). Unlike decode_hpack_to_map, rolls back `state.table` only on
+// COMPRESSION_ERROR (retaining table updates on stream-level errors per RFC 7541 §2.2), and
+// updates `blocks_decoded` / `bytes_decoded` counters on success. Both functions preserve
+// `out_pseudo.is_trailer`; clear it explicitly before reusing a trailer pseudo-header struct.
 //
 // Example:
 //   let err = wire::hpack_decode_block(st, raw, out_pseudo, out_headers);

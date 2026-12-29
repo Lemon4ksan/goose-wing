@@ -34,9 +34,17 @@ namespace net = wing_net;
 namespace proxy_internal = wing_proxy_internal;
 namespace tls = wing_tls;
 
+// HealthState tracks the active health-checker state machine inside `UpstreamHealth`
+// (`proxy/health_check.goose`). Separate from `UpstreamHealthState` in
+// `proxy/load_balancer.goose`; `sync_slot_from_cluster` and `sync_cluster_target_health`
+// keep the two in sync. Default is `Up`.
 enum HealthState {
+    // Target is healthy and eligible for traffic.
     Up,
+    // Target failed `unhealthy_threshold` consecutive probes (or failed while `Probing`).
     Down,
+    // Half-open verification state: a single failure drops back to `Down`, while
+    // `healthy_threshold` consecutive successes restore `Up`.
     Probing,
 }
 
@@ -160,11 +168,18 @@ fn evaluate_probe_response(wire: const u8[:], expected_status: u16) -> bool {
     return status == expected_status;
 }
 
+// AsyncProbeStage tracks the non-blocking socket and TLS phase of an in-flight probe
+// slot inside `TargetProbeSlot`. Default is `Idle`.
 enum AsyncProbeStage {
+    // No active probe socket is open for this slot.
     Idle,
+    // Non-blocking TCP `connect()` is in progress.
     Connecting,
+    // Non-blocking TLS handshake is in progress (only for `target.use_tls`).
     TlsHandshaking,
+    // Writing the serialized HTTP/1.1 GET health probe request.
     SendingRequest,
+    // Reading and parsing the upstream HTTP/1.x status line.
     ReadingResponse,
 }
 

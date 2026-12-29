@@ -51,21 +51,42 @@ const MAX_PURE_TLS_SLOTS:      i64 = 16384;
 const MAX_PURE_PARSED_CREDS:   i64 = 64;
 const PURE_MAX_CLIENT_HELLO_B: i64 = 16384;
 
+// Internal state machine stage for the live PureGoose sans-IO TLS 1.3 handshake engine
+// (`PureTlsSlot`). Distinct from `wing_tls::HsState`, which models the abstract RFC 8446
+// transition validator in `tls/handshake.goose`.
 enum PureHsStage {
+    // Client slot created; ClientHello has not been emitted yet.
     ClientInit,
+    // Client sent ClientHello (or ClientHello2 after HRR) and awaits ServerHello/HRR.
     ClientWaitServerHello,
+    // Client processed ServerHello and awaits EncryptedExtensions.
     ClientWaitEE,
+    // Client processed EncryptedExtensions and awaits CertificateRequest or Certificate
+    // (or CompressedCertificate). Resumed PSK handshakes transition directly to
+    // `ClientWaitFinished`; this stage rejects `Finished`.
     ClientWaitCertCr,
+    // Client processed CertificateRequest and awaits server Certificate (or CompressedCertificate).
     ClientWaitCert,
+    // Client processed server Certificate and awaits CertificateVerify.
     ClientWaitCV,
+    // Client awaits server Finished.
     ClientWaitFinished,
+    // Server slot created (or sent HRR) and awaits ClientHello.
     ServerWaitClientHello,
+    // Server parsed ClientHello1 SNI and paused for caller credentials (`NeedSniCredentials`).
     ServerNeedSniCredentials,
+    // Server accepted 0-RTT early data and awaits EndOfEarlyData.
     ServerWaitEndOfEarlyData,
+    // Server requested mTLS and awaits client Certificate.
     ServerWaitClientCert,
+    // Server received a non-empty client Certificate and awaits client CertificateVerify.
     ServerWaitClientCV,
+    // Server awaits client Finished.
     ServerWaitClientFinished,
+    // Handshake completed; 1-RTT application traffic keys are active.
     Established,
+    // Terminal error state; handshake failed. Not every transition wipes cipher keys
+    // (for example, `mark_pure_slot_fatal` and credential-install failures only latch `Failed`).
     Failed,
 }
 
@@ -1119,9 +1140,14 @@ fn pure_take_wire_in_leftover(ep: tls::TlsEndpoint&, out_dst: u8[:]) -> i64, boo
     return rem_len, true;
 }
 
+// Result of peeking a 4-byte TLS handshake header in `pure_peek_hs_msg_frame`.
+// Shared by the PureGoose record engine and the QUIC-TLS CRYPTO stream parser.
 enum PureHsMsgRead {
+    // Complete handshake message (`4 + mlen` bytes) is buffered and within size limits.
     Ready,
+    // Fewer than 4 header bytes or fewer than `4 + mlen` bytes are buffered; wait for more input.
     NeedMore,
+    // Declared message length exceeds `max_body_cap`, `MAX_HANDSHAKE_MSG_LEN`, or `hs_plain_cap`.
     Oversized,
 }
 

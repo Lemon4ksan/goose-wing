@@ -24,14 +24,29 @@ extern fn native_host_platform() -> i32 = "wing_host_platform";
 
 // ---- Driver Kinds & Capabilities ----------------------------------------
 
+// Transport I/O driver selection for Poller, Host, and driver probing
+// (driver/manager.goose). Unlike ReactorAccelMode (net/accel.goose), which only
+// selects the share-nothing reactor backend, this enum also names Standard
+// sockets and Linux kernel-bypass/offload drivers. Default on DriverProbeResult
+// and TransportDriverConfig is Standard.
 enum TransportDriverKind {
+    // Probes the host OS's preferred driver (WindowsRIO on Windows, IoUring on
+    // Linux, Kqueue on Darwin), falling back to Standard when unavailable.
     Auto,
+    // Portable cross-platform OS socket driver (epoll / WSAPoll fallback).
     Standard,
+    // Linux io_uring completion-ring driver (probed only on TargetPlatform.Linux).
     IoUring,
+    // Windows Registered I/O driver via mswsock.dll (Windows only).
     WindowsRIO,
+    // Darwin / BSD kqueue readiness driver via kevent (Darwin only).
     Kqueue,
+    // Linux AF_XDP zero-copy UMEM ring driver (Linux 5.4+ probe).
     AfXdp,
+    // DPDK Poll Mode Driver via Linux VFIO/UIO PCIe BAR mapping.
     Dpdk,
+    // SmartNIC / kTLS hardware TLS offload driver (probed via
+    // probe_smartnic_spec on Linux).
     SmartNicOffload,
 }
 
@@ -83,10 +98,18 @@ fn timeout_ms_to_ns(timeout_ms: i64) -> i64 {
 
 // ---- Target Platform Probing --------------------------------------------
 
+// Host operating system detected by detect_target_platform from
+// native_host_platform() integer codes (0=Windows, 1=Linux, 2=Darwin, else
+// Unknown). Package-local enum; Unknown is returned for unrecognized codes
+// (including WASM target code 3).
 enum TargetPlatform {
+    // Microsoft Windows (native_host_platform() == 0).
     Windows,
+    // Linux kernel (native_host_platform() == 1).
     Linux,
+    // Apple macOS / Darwin (native_host_platform() == 2).
     Darwin,
+    // Any other or unrecognized platform code returned by native_host_platform().
     Unknown,
 }
 

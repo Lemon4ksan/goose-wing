@@ -180,10 +180,18 @@ fn dot_exchange_stream<Io>(
 
 const ASYNC_UDP_MAX_INFLIGHT: i64 = 64;
 
+// Lifecycle state of a single query slot inside AsyncUdpResolver.
+// Default on a fresh AsyncDnsQuery is Free. Callers must call async_udp_resolver_release
+// to return Resolved or TimedOut slots back to Free.
 enum AsyncDnsQueryState {
+    // Slot is unused and eligible for reuse by async_udp_resolver_start_query. Default state.
     Free,
+    // Query datagram has been generated and is awaiting a matching response or deadline expiry.
     Pending,
+    // A valid response matched tx_id, qtype, and qname before deadline_ns; ready for release.
     Resolved,
+    // Deadline elapsed during async_udp_resolver_poll_timeouts and the slot was recorded in
+    // out_timed_out_slots. Slots are left Pending if out_timed_out_slots is already full.
     TimedOut,
 }
 

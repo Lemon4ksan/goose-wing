@@ -50,10 +50,19 @@ const MOLT_HOST_DRAIN_MASK: u8 =
     MOLT_OP_RX | MOLT_OP_TX | MOLT_OP_NOTIF | MOLT_OP_ACCEPT | MOLT_OP_POLL | MOLT_OP_CONNECT;
 
 // Quarantine and generation-drain lifecycle states for a reusable slot.
+// Defaults to `Free`. Transitions follow `Free -> Live -> (Draining ->) Ready -> Free`.
+// Distinct from `ConnectStatus` or socket readiness: tracks slot reuse safety only.
 enum MoltPhase {
+    // Slot is idle and unowned. `molt_arm` transitions it to `Live`; op admission and drain reject.
     Free,
+    // Slot is actively owned. Accepts new counted ops (`molt_begin_op`) and bit flags
+    // (`molt_begin_op_bit`), and `molt_begin_drain` may start teardown.
     Live,
+    // Teardown requested while at least one op or drain-mask bit remained pending. Rejects new
+    // ops until the last `molt_finish_op` / `molt_finish_op_bit` promotes the slot to `Ready`.
     Draining,
+    // Drain finished with zero pending ops and bits. Eligible for `molt_reclaim`, which bumps
+    // `generation` (wrapping to 1, never 0) and returns the slot to `Free`.
     Ready,
 }
 
@@ -101,6 +110,7 @@ checkfree inline fn molt_mask_pending(ops_mask: u8, drain_mask: u8) -> bool {
 }
 
 // Transitions a raw SoA `phase` from Live to Ready (no pending drain bits) or Draining.
+// Use `molt_begin_drain` instead when managing a full `MoltSlot` with `inflight_ops`.
 checkfree inline fn molt_begin_drain_mask(phase: MoltPhase&, ops_mask: u8, drain_mask: u8) -> bool {
     guard phase == MoltPhase.Live else { return false; }
     phase = if molt_mask_pending(ops_mask, drain_mask) {

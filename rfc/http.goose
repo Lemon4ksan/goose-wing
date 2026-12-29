@@ -750,8 +750,15 @@ const HASH_HDR_RATELIMIT_REMAINING:       u32 = 0x982DBE5B; // "ratelimit-remain
 const HASH_HDR_RATELIMIT_RESET:           u32 = 0xFBF9DFC8; // "ratelimit-reset"
 const HASH_HDR_RETRY_AFTER:               u32 = 0xC6DA1376; // "retry-after"
 
-// RFC 6265bis / Chromium FirstPartyURLPolicy for redirect cookie site tracking.
+// Redirect policy for updating the first-party site used in SameSite cookie checks (RFC 6265bis).
+// Matches Chromium's FirstPartyURLPolicy names. Used by client redirect handling and Request.
+// Default differs by struct: http::Request and RequestExecutionContext default to
+// UPDATE_FIRST_PARTY_URL_ON_REDIRECT; client/redirect.goose helpers default to NEVER_CHANGE_FIRST_PARTY_URL.
 enum FirstPartyURLPolicy {
+    // Keep the original site-for-cookies across redirects (subresources and background fetches).
+    // Once a hop crosses sites or fails initiator checks, site-for-cookies becomes null.
     NEVER_CHANGE_FIRST_PARTY_URL,
+    // Update site-for-cookies and (for main-frame requests) top_frame_origin to the redirect target.
+    // Cross-site hops in the redirect chain still taint SameSite context classification.
     UPDATE_FIRST_PARTY_URL_ON_REDIRECT,
 }

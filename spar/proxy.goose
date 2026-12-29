@@ -45,14 +45,23 @@ namespace core = wing_core;
 
 const PROXY_QUEUE_CAP: i64 = 16; // Matches MAX_H2_STREAMS in spar/h2.goose
 
+// Identifies which peer socket side a `ProxyStepResult` targets (outbound bytes or close event).
 enum ProxySide {
+    // Downstream HTTP/2 client side (`P2C` / `C2P`).
     Client,
+    // Upstream HTTP/1.1 origin server side (`P2S` / `S2P`).
     Upstream,
 }
 
+// Outcome of a single `proxy_step_client`, `proxy_step_upstream`, `proxy_flush_client`, or
+// `proxy_tick` call. Defaults to `NeedBytes` in `ProxyStepResult`.
 enum ProxyStepStatus {
+    // Step wrote `tx_len` outbound bytes to `out` (for `side`), or advanced internal state
+    // (such as handling a reset or trailer) with `tx_len == 0`.
     Progressed,
+    // More inbound bytes are needed (or check `needs_tick`/`deadline` to arm a timeout).
     NeedBytes,
+    // Connection closed or failed; inspect `side`, `err`, and `wire_code`.
     Closed,
 }
 

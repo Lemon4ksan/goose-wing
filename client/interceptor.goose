@@ -52,27 +52,62 @@ const INTERCEPTOR_NET_ALL: u64 = 0x00000000FFFF0000;
 
 // ---- Interceptor Scope & Kinds -------------------------------------------
 
+// InterceptorScope selects which tier of `InterceptorPipeline` an interceptor runs in.
+// Application interceptors run once per logical request; Network interceptors run on
+// every wire hop (including redirects and retries).
 enum InterceptorScope {
+    // Runs once per logical call via `apply_app_interceptors_request`. Accepts Logging,
+    // AuthBearer, Header, RequestId, Traceparent, and RetryPolicy in `add_interceptor`;
+    // rejects Metrics.
     Application,
+    // Runs on each wire hop via `apply_network_interceptors_request`. Accepts Logging,
+    // Header, and Metrics in `add_interceptor`; rejects Application-only kinds.
     Network,
 }
 
+// InterceptorKind identifies the interceptor behavior configured in an `InterceptorEntry`
+// passed to `add_interceptor`. Default value on `InterceptorEntry` is `None`.
 enum InterceptorKind {
+    // Unset sentinel default. `add_interceptor` returns false for `None`.
     None,
+    // Logs request/response summaries (and redacted headers/body size) at the configured
+    // `LogLevel`. Accepted in both Application and Network scopes.
     Logging,
+    // Injects an `Authorization: Bearer <token>` header when none is already present.
+    // Application scope only; `add_interceptor` strips an optional case-insensitive
+    // `"Bearer "` prefix and calls `add_bearer_auth` (unscoped across origins).
     AuthBearer,
+    // Adds a custom header when not already present on the request. Accepted in both
+    // Application and Network scopes (stored in `app_headers` or `net_headers`, cap 4 each).
     Header,
+    // Generates sequential `X-Request-ID` headers using `prefix` and `counter`.
+    // Application scope only.
     RequestId,
+    // Generates W3C `traceparent` headers using the 2-hex-digit sample flag in `prefix`.
+    // Application scope only.
     Traceparent,
+    // Sets `max_retries` and `retry_on_5xx` for the pipeline retry policy.
+    // Application scope only; retrieve with `find_retry_policy`.
     RetryPolicy,
+    // Enables the Network metrics bit (`INTERCEPTOR_NET_METRICS`). Network scope only.
+    // Note: `apply_network_interceptors_request` increments `metrics.network_hops` and
+    // `total_bytes_sent` unconditionally regardless of this bit.
     Metrics,
 }
 
+// LogLevel controls how much request and response detail interceptor logging records
+// into `pipeline.log_entries`. Default on `InterceptorPipeline` is `Basic`.
+// Unlike HTTP wire codecs, header values marked sensitive or matching heuristic secret
+// names are replaced with `"[REDACTED]"`, and body logging records byte length only.
 enum LogLevel {
+    // Emits no log entries for this scope.
     None,
-    Basic,   // Method, URL, Status, Duration
-    Headers, // Basic + Request/Response Headers
-    Body,    // Headers + Body preview
+    // Logs method/URL (or status/duration) summary line only.
+    Basic,
+    // Logs Basic line plus redacted request and response headers.
+    Headers,
+    // Logs Headers plus `(body N bytes)` length note (omitted on `req.is_secret_body`).
+    Body,
 }
 
 // ---- Configuration Models ------------------------------------------------
@@ -206,6 +241,9 @@ fn add_logging(pipeline: InterceptorPipeline&, scope: InterceptorScope, level: L
     return false;
 }
 
+// Configures unscoped Bearer token injection on requests without an existing
+// `Authorization` header. Clears `INTERCEPTOR_APP_AUTH_BEARER_SCOPED`; use
+// `add_scoped_bearer_auth` when the token must stay restricted to `session.base_url`.
 fn add_bearer_auth(pipeline: InterceptorPipeline&, token: const u8[:]) -> bool {
     guard "Bearer ".len + token.len <= pipeline.bearer_token.cap else { return false; }
     pipeline.active_mask &= ~INTERCEPTOR_APP_AUTH_BEARER_SCOPED;
@@ -215,7 +253,10 @@ fn add_bearer_auth(pipeline: InterceptorPipeline&, token: const u8[:]) -> bool {
     return true;
 }
 
-// Configures Bearer token injection restricted strictly to requests matching `session.base_url`'s origin.
+// Configures Bearer token injection restricted strictly to requests matching
+// `session.base_url`'s origin. Rejects empty tokens (unlike `add_bearer_auth`).
+// Callers must pass non-empty `resolved_url` (or full `req.url`) and `base_url` to
+// `apply_app_interceptors_request`, or injection is skipped.
 fn add_scoped_bearer_auth(pipeline: InterceptorPipeline&, token: const u8[:]) -> bool {
     guard token.len > 0 && token.len <= goose_core::sub_sat_i64(pipeline.bearer_token.cap, 7) else {
         return false;

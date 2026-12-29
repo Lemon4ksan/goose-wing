@@ -38,9 +38,16 @@ struct ParsedSct {
 }
 
 // Certificate Transparency enforcement policy during PureGoose TLS handshakes (RFC 6962).
+// Note: in `verify_cert_ct_policy`, `ct_quorum_satisfied` returns `true` for any policy other
+// than `RequireQuorum`, so `LogValid` still sets `meets_policy = true` even with 0 valid SCTs
+// (it fails only if a present TLS SCT extension is malformed).
 enum CtPolicy {
+    // Skip SCT solicitation and CT verification; `meets_policy` is always `true`.
     Disabled,
+    // Request and verify SCTs to populate `CtVerifyResult` counts without enforcing a quorum.
     LogValid,
+    // Require at least `max(1, ct_min_valid_scts)` valid SCTs (and >= 2 distinct operators when
+    // `ct_require_operator_diversity` is true and minimum SCTs >= 2).
     RequireQuorum,
 }
 
@@ -60,9 +67,15 @@ struct CtLogStore {
 // ---- X.509 / OCSP / CRL Types (RFC 5280, RFC 6960) ------------------------
 
 // TLS peer validation role binding Extended Key Usage (RFC 5280 Section 4.2.1.12).
+// Used by `validate_end_entity_constraints` to check leaf certificate EKU bits.
+// Leaf certificates asserting `anyExtendedKeyUsage` (`EKU_ANY`) are rejected before checking
+// the role mask.
 enum CertValidationRole {
+    // Accept `id-kp-serverAuth` (after `EKU_ANY` rejection).
     Server,
+    // Accept `id-kp-clientAuth` (after `EKU_ANY` rejection).
     Client,
+    // Accept either `id-kp-serverAuth` or `id-kp-clientAuth` (after `EKU_ANY` rejection).
     Any,
 }
 
@@ -162,9 +175,15 @@ struct PeerCertChain {
 }
 
 // Client certificate enforcement policy for TLS endpoints and SNI overrides.
+// Distinct from `ClientAuthMode` (2-state internal FSM flag) and `QuicClientAuthMode`
+// (QUIC-TLS RawPublicKey-only policy). Resolved with legacy `require_client_cert` via
+// `effective_client_auth_mode`.
 enum TlsClientAuthMode {
+    // Do not request a client certificate (default unless `require_client_cert` is true).
     None,
+    // Request a client certificate; verify it if provided, allow empty Certificate.
     Optional,
+    // Request a client certificate and reject peers that omit or fail to verify it.
     Required,
 }
 
@@ -175,12 +194,20 @@ inline fn effective_client_auth_mode(mode: TlsClientAuthMode, require_client_cer
     return TlsClientAuthMode.None;
 }
 
+// X.509 GeneralName form classified from SubjectAltName and Name Constraints DER tags
+// (RFC 5280 Sections 4.2.1.6 and 4.2.1.10).
 enum SanType {
+    // `dNSName` ([2] IMPLICIT IA5String, tag 0x82).
     Dns,
+    // `iPAddress` ([7] IMPLICIT OCTET STRING, tag 0x87; 4 or 16 bytes for SAN, 8 or 32 for NC).
     Ip,
+    // `uniformResourceIdentifier` ([6] IMPLICIT IA5String, tag 0x86).
     Uri,
+    // `rfc822Name` ([1] IMPLICIT IA5String, tag 0x81).
     Email,
+    // `directoryName` ([4] EXPLICIT Name, tag 0xA4).
     DirName,
+    // Any other recognized GeneralName tag (0xA0, 0xA3, 0xA5, 0x88); unsupported by NC matching.
     Other,
 }
 
@@ -195,19 +222,33 @@ struct NameConstraintEntry {
     val:         const u8[:] = [],
 }
 
+// Top-level OCSPResponseStatus parsed from an OCSPResponse (RFC 6960 Section 4.2.1).
+// Package-local enum values; mapped from RFC wire codes by `x509_parse_ocsp_status`.
 enum OcspResponseStatus {
+    // Wire 0 (`successful`): response contains a BasicOCSPResponse with cert status.
     Successful,
+    // Wire 1 (`malformedRequest`): responder rejected the request syntax.
     MalformedRequest,
+    // Wire 2 (`internalError`): internal error in the OCSP responder.
     InternalError,
+    // Wire 3 (`tryLater`): responder temporarily unable to reply.
     TryLater,
+    // Wire 5 (`sigRequired`): request must be signed.
     SigRequired,
+    // Wire 6 (`unauthorized`): client not authorized to query this responder.
     Unauthorized,
+    // Default or unrecognized wire status byte; `x509_parse_ocsp_status` returns `false`.
     Unknown,
 }
 
+// Per-certificate revocation status inside a SingleResponse (RFC 6960 Section 4.2.1).
+// Distinct from `OcspResponseStatus` (which reports responder-level success/error).
 enum OcspCertStatus {
+    // Tag [0] (0x80): certificate is not revoked as of `thisUpdate`.
     Good,
+    // Tag [1] (0xA1): certificate has been revoked (`RevokedInfo` validated).
     Revoked,
+    // Tag [2] (0x82) or default: responder has no status for this certificate.
     Unknown,
 }
 
@@ -250,10 +291,16 @@ struct ParsedCrl {
     signature:           Span16      = Span16 { offset: 0, length: 0 },
 }
 
+// Local signing private-key algorithm supported for TLS 1.3 CertificateVerify.
+// Note: no `EcdsaP384` variant exists (local signing covers Ed25519, ECDSA P-256, and RSA only).
 enum PrivateKeyKind {
+    // Unset or unrecognized private key (default; triggers key-kind inference or failure).
     Unknown,
+    // Ed25519 seed (32 bytes); signs with `SIG_SCHEME_ED25519` (0x0807).
     Ed25519,
+    // ECDSA P-256 scalar seed (32 bytes); signs with `SIG_SCHEME_ECDSA_SECP256R1_SHA256` (0x0403).
     EcdsaP256,
+    // RSA private key stored in `g_tls_rsa_keys` (`rsa_key_slot`/`rsa_key_gen`); signs RSA-PSS.
     Rsa,
 }
 
@@ -317,21 +364,37 @@ struct EchConfigList {
     configs: EchConfig[..4] = [],
 }
 
+// Client-side Encrypted Client Hello (ECH) state machine mode (RFC 9849 Section 6.1).
+// `ech_fsm_on_server_hello` and `ech_fsm_on_hrr` move between `Offered`, `Accepted`, and
+// `Bypassed`; `RejectedWithRetry` is set only by `ech_fsm_on_encrypted_extensions`.
 enum EchHandshakeMode {
+    // ECH was not offered on this connection (default).
     Disabled,
+    // ClientHelloInner was encrypted and sent in ClientHelloOuter; awaiting SH/HRR confirmation.
     Offered,
+    // Server confirmed ECH acceptance in ServerHello.random[24..32].
     Accepted,
+    // Server bypassed ECH and returned valid `retry_configs` in EncryptedExtensions.
     RejectedWithRetry,
+    // Server did not confirm ECH (or rejected after HRR check failed); continuing on outer CH.
     Bypassed,
 }
 
+// Distinguishes ordinary ServerHello from HelloRetryRequest for `ech_fsm_on_server_hello`
+// (RFC 9849 Sections 7.2 and 7.2.1), which use different confirmation locations.
 enum EchServerHelloType {
+    // Regular ServerHello; confirmation is in the last 8 bytes of `ServerHello.random`.
     ServerHello,
+    // HelloRetryRequest; confirmation is in the 8-byte `encrypted_client_hello` extension payload.
     HelloRetryRequest,
 }
 
+// Distinguishes outer vs inner ClientHello for ECH placement checks (RFC 9849 Section 6.1).
+// In non-test code, only `Outer` is currently checked by `validate_ech_early_data_placement`.
 enum EchClientHelloType {
+    // Unencrypted ClientHelloOuter visible on the wire; `early_data` is forbidden here.
     Outer,
+    // HPKE-encrypted ClientHelloInner protected by ECH.
     Inner,
 }
 
@@ -343,53 +406,99 @@ struct EchFsm {
 
 // ---- Handshake State Machine & Message Types (RFC 8446 §4) ----------------
 
+// Key-exchange handshake mode passed to `validate_client_handshake_transition`
+// (RFC 8446 Section 4). Controls whether Certificate/CertificateVerify are skipped.
 enum HandshakeMode {
+    // Full certificate-authenticated handshake; requires Certificate and CertificateVerify.
     Full,
+    // Pre-shared key resumption handshake; EncryptedExtensions transitions directly on Finished.
     Psk,
 }
 
+// Internal 2-state client-auth flag for `server_wait_done_transition` (RFC 8446 Section 4.4.2).
+// Distinct from `TlsClientAuthMode` (endpoint config) and `QuicClientAuthMode` (QUIC RPK).
 enum ClientAuthMode {
+    // Server did not request a client certificate; post-handshake Certificate is rejected.
     Disabled,
+    // Server requested a client certificate; post-handshake Certificate is allowed.
     Requested,
 }
 
+// Abstract TLS 1.3 handshake state used by the RFC 8446 transition validators in `tls/handshake.goose`.
+// Distinct from `wing_tls_internal::PureHsStage` (live PureGoose record engine).
+// Note: `ClientStart` is declared for symmetry but is not handled by
+// `validate_client_handshake_transition` (it falls through and returns `(Closed, false)`).
 enum HsState {
+    // Declared initial client state; not matched as a transition source in `tls/handshake.goose`.
     ClientStart,
+    // Client sent ClientHello and awaits ServerHello or HelloRetryRequest.
     ClientWaitSH,
+    // Client processed ServerHello and awaits EncryptedExtensions.
     ClientWaitEE,
+    // Client processed EncryptedExtensions and awaits CertificateRequest, Certificate, or Finished.
     ClientWaitCertCr,
+    // Client processed CertificateRequest and awaits Certificate (or CompressedCertificate).
     ClientWaitCert,
+    // Client processed Certificate and awaits CertificateVerify.
     ClientWaitCV,
+    // Client awaits server Finished.
     ClientWaitFinished,
+    // Server awaits ClientHello.
     ServerWaitCH,
+    // Server accepted 0-RTT early data and awaits EndOfEarlyData.
     ServerWaitEOED,
+    // Server requested client auth and awaits client Certificate (or CompressedCertificate).
     ServerWaitCert,
+    // Server received a non-empty client Certificate and awaits client CertificateVerify.
     ServerWaitCV,
+    // Server awaits client Finished.
     ServerWaitFinished,
+    // Handshake complete; post-handshake messages follow role/offer rules.
     Connected,
+    // Terminal rejected or closed state returned on invalid transitions.
     Closed,
 }
 
+// Two-state flag indicating whether the server accepted 0-RTT early data in
+// `validate_server_handshake_transition` (RFC 8446 Section 4.2.10).
+// Distinct from `EarlyDataState` (4-state controller lifecycle).
 enum EarlyDataAccepted {
+    // Early data not accepted; server skips `ServerWaitEOED`.
     Rejected,
+    // Early data accepted; server transitions `ServerWaitCH -> ServerWaitEOED` on ClientHello.
     Accepted,
 }
 
+// Indicates whether the client advertised `post_handshake_auth` (RFC 8446 Section 4.2.6)
+// when validating incoming post-handshake CertificateRequest messages.
 enum PostHandshakeAuth {
+    // Extension not offered; post-handshake CertificateRequest is rejected.
     Disabled,
+    // Extension offered; post-handshake CertificateRequest is accepted in `Connected`.
     Offered,
 }
 
+// Indicates whether `compress_certificate` (RFC 8879 Section 4) was advertised in ClientHello
+// when validating `TLS_HS_COMPRESSED_CERTIFICATE` transitions.
 enum CertCompressionOffer {
+    // Extension not offered; CompressedCertificate messages are rejected.
     NotOffered,
+    // Extension offered; CompressedCertificate is accepted where Certificate is valid.
     Offered,
 }
 
+// High-level ALPN protocol classification returned by `select_alpn_result` / `handshake.goose`.
+// Returns `None` when no acceptable protocol matched (or when QUIC did not negotiate `h3`).
 enum NegotiatedAlpn {
+    // No supported ALPN matched, or parsing/validation failed.
     None,
+    // Negotiated HTTP/3 (`h3`); only selected when `is_quic` is true.
     H3,
+    // Negotiated HTTP/2 (`h2`) on non-QUIC connections.
     H2,
+    // Negotiated HTTP/1.1 (`http/1.1`) on non-QUIC connections.
     Http11,
+    // Non-QUIC ALPN list contained a valid protocol other than `h2` or `http/1.1`.
     Other,
 }
 
@@ -442,10 +551,16 @@ struct CertificateRequestMsg {
     sig_algorithms:           u16[..64] = [],
 }
 
+// Lifecycle state of 0-RTT early data on `EarlyDataController` (RFC 8446 Section 4.2.10).
+// Distinct from `EarlyDataAccepted` (2-state flag for the abstract FSM transition validator).
 enum EarlyDataState {
+    // Early data was not offered on this connection (default).
     None,
+    // Client sent `early_data` (0x002A) with a PSK ticket and awaits server acceptance/rejection.
     Offered,
+    // Server accepted early data in EncryptedExtensions (matching cipher suite and limits).
     Accepted,
+    // Server rejected early data (or omitted `early_data` / HRR occurred); retry payload in 1-RTT.
     Rejected,
 }
 
@@ -467,11 +582,18 @@ struct Transcript {
 
 const MAX_CIPHER_SLOTS: i64 = 16384;
 
+// Result of unsealing one or more TLS 1.3 ciphertext records from a slice into an output buffer
+// (used by `tls_unseal_records_direct` and `step_unseal_record_direct`).
 enum SliceUnsealStatus {
+    // At least one application-data record was decrypted and appended to `out_plain`.
     Ok,
+    // Incomplete record header/body or insufficient output space before consuming any record.
     NeedMore,
+    // Valid `close_notify` alert was decrypted; slot marked `peer_closed`.
     Closed,
+    // Only non-data records were processed (empty app data, `user_canceled`, KeyUpdate, NST, PHA).
     ControlHandled,
+    // Decryption, framing, sequence-limit, or protocol error; output rolled back and slot failed.
     Error,
 }
 
@@ -582,8 +704,12 @@ struct ServerHandshakeConfig {
     client_trust_store:   TrustStoreHandle  = TrustStoreHandle { .. },
 }
 
+// Tracks whether the client emitted a `server_name` (SNI) extension in ClientHello so
+// `validate_ee_solicited_extensions` rejects unsolicited SNI echoes in EncryptedExtensions.
 enum SniOfferState {
+    // Client did not send SNI; server must not echo `server_name` in EncryptedExtensions.
     Omitted,
+    // Client sent SNI; server may include an empty `server_name` extension in EncryptedExtensions.
     Offered,
 }
 
@@ -704,30 +830,57 @@ fn release_server_credentials(cfg: ServerHandshakeConfig&) {
 
 // ---- Pluggable TLS Backend Contract Types ---------------------------------
 
+// Selects the TLS implementation backend for `TlsEndpoint` (configured on `TlsBackendConfig.kind`).
+// `Auto` and `SystemOnly` explicitly exclude `SystemSecureTransport`; only explicit selection
+// uses SecureTransport (`resolve_native_open_kind`).
 enum TlsBackendKind {
+    // Built-in pure-Goose TLS 1.3 stack (supports ECH, CT, CRL, PQ hybrid, deferred SNI, 0-RTT).
     PureGoose,
+    // Native OpenSSL backend via C shim.
     SystemOpenSsl,
+    // Native Windows SChannel backend via C shim.
     SystemSchannel,
+    // Native macOS SecureTransport backend; only used when requested explicitly.
     SystemSecureTransport,
+    // Route pure-only configs (or fallback when OpenSSL is absent) to `PureGoose`; otherwise
+    // prefer OpenSSL, then SChannel (client without PEM files only).
     Auto,
+    // Require OpenSSL (or SChannel for clients without PEM files); return `Unavailable` if the
+    // config needs pure-only features or no allowed native backend is available.
     SystemOnly,
 }
 
+// Minimum TLS protocol version permitted on a `TlsEndpoint` or shared TLS context config.
+// Discriminants are package-local; mapped to native constants by `backend_native_internal.goose`.
 enum TlsMinVersion {
+    // Require TLS 1.3 only (default; required for 0-RTT early data).
     Tls13,
+    // Permit TLS 1.2 or TLS 1.3 (native backends; incompatible with TLS 1.3-only 0-RTT).
     Tls12,
 }
 
+// Status code returned by `TlsEndpoint` open, handshake, read, write, and feed/drain calls.
+// Mapped from native shim integer codes by `native_i32_to_status` (unknown codes map to `Error`).
 enum TlsBackendStatus {
+    // Operation completed successfully.
     Ok,
+    // More inbound ciphertext bytes are required; feed/read more data and retry.
     WantRead,
+    // Outbound ciphertext buffer must be drained/flushed before continuing.
     WantWrite,
+    // PureGoose server parsed ClientHello1 SNI and paused for caller credentials.
     NeedSniCredentials,
+    // Clean TLS shutdown (`close_notify` received or endpoint closed).
     Closed,
+    // Peer closed the transport without sending TLS `close_notify`.
     UnexpectedEof,
+    // Requested backend is not compiled/available or does not support the config options.
     Unavailable,
+    // TLS framing, alert, or handshake protocol failure.
     HandshakeError,
+    // Peer certificate, chain, SAN, CRL, OCSP, or CT verification failed.
     VerifyError,
+    // Generic local/internal error or unmapped native status code (default error fallback).
     Error,
 }
 
@@ -831,50 +984,90 @@ struct TlsClientCtxConfig {
     allowed_groups:       u16[..8]      = [],
 }
 
+// Encryption level used by the live `QuicTlsServer` / `QuicTlsClient` engine and `QuicTlsSecrets`.
+// Distinct from `QuicEncryptionLevel` (in `tls/record.goose`), which orders `EarlyData` second
+// (`Initial, EarlyData, Handshake, Application`) to match BoringSSL.
 enum QuicTlsLevel {
+    // Initial packet number space (ClientHello, ServerHello, HelloRetryRequest).
     Initial,
+    // Handshake packet number space (EncryptedExtensions, Certificate*, Finished).
     Handshake,
+    // 1-RTT packet number space (post-handshake NewSessionTicket from server to client).
     Application,
+    // 0-RTT early data secret level (emitted in `QuicTlsSecrets` queue; not drained as CRYPTO).
     EarlyData,
 }
 
+// Status returned by `quic_tls_server_provide_crypto` and `quic_tls_client_provide_crypto`
+// (and related QUIC-TLS progression helpers).
 enum QuicTlsStatus {
+    // Progress made; caller should drain outbound CRYPTO and pop queued secrets.
     Ok,
+    // More inbound CRYPTO bytes are required (or empty frame at an inactive level).
     WantMore,
+    // Server parsed ClientHello1 SNI with `defer_sni = true` and awaits caller credentials.
     NeedSniCredentials,
+    // Handshake completed; 1-RTT secrets are queued (or already installed).
     Established,
+    // Fatal failure; slot entered `Failed` and `last_alert` records the TLS alert.
     AlertError,
 }
 
+// Transport mode controlling RFC 9001 extension rules (`0x0039` transport parameters, ALPN,
+// and empty `legacy_session_id`) during ClientHello and EncryptedExtensions validation.
 enum QuicExtensionMode {
+    // Standard TLS over TCP; rejects `quic_transport_parameters` (0x0039).
     Tcp,
+    // TLS 1.3 over QUIC (RFC 9001); requires `0x0039` and empty `legacy_session_id`.
     Quic,
 }
 
+// TLS certificate format negotiated via RFC 7250 extensions (`0x0013` / `0x0014`).
 enum CertificateType {
+    // Standard X.509 certificate chain (default).
     X509,
+    // Raw Public Key (DER SubjectPublicKeyInfo only, RFC 7250).
     RawPublicKey,
 }
 
+// Controls whether the QUIC-TLS client sends the `server_name` (SNI) extension in ClientHello.
+// Note: in non-test code, only `SendIfValid` is currently referenced (`Omit` suppresses SNI).
 enum TlsSniMode {
+    // Send SNI if `server_name` passes `validate_sni_host_bytes` (default).
     SendIfValid,
+    // Omit the `server_name` extension from ClientHello even when `server_name` is set.
     Omit,
 }
 
+// Client authentication mode for the QUIC-TLS server (`QuicTlsServer`).
+// Distinct from `TlsClientAuthMode` (TCP/endpoint X.509 mTLS) and `ClientAuthMode` (abstract FSM).
 enum QuicClientAuthMode {
+    // Do not request a client certificate (default).
     None,
+    // Request and require a client Raw Public Key (RFC 7250) certificate and CertificateVerify.
     RequireRawPublicKey,
 }
 
+// Controls whether `QuicTlsClient` sends an initial `key_share` in ClientHello1.
+// `OmitInitialShareForHrr` forces a HelloRetryRequest round-trip (useful for HRR testing).
 enum QuicClientKeyShareMode {
+    // Include the client's preferred key share in ClientHello1 (default).
     SendInitialShare,
+    // Omit `key_share` entries in ClientHello1 to trigger HelloRetryRequest from the server.
     OmitInitialShareForHrr,
 }
 
+// Server certificate/identity verification policy for `QuicTlsClient`.
+// `quic_tls_client_open_with_config` validates compatibility with `server_cert_type`;
+// `quic_tls_client_open` does not check that pairing at open time.
 enum QuicClientVerifyMode {
+    // Verify X.509 trust chain and SAN/hostname match (default; incompatible with RPK).
     VerifyTrustAndSan,
+    // Skip trust/SAN/RPK identity checks (sets `insecure_skip_verify = true`).
     InsecureSkipVerify,
+    // Accept RPK only if peer SPKI matches `expected_peer_spki` (requires valid RPK SPKI).
     VerifyRawPublicKeyMatch,
+    // Accept any cryptographically valid RPK SPKI without pinning (RPK mode only).
     VerifyRawPublicKeyAny,
 }
 
@@ -883,8 +1076,12 @@ struct QuicCertTypeOffer {
     offered_cli_rpk: bool = false,
 }
 
+// Post-quantum hybrid key-exchange policy passed to `quic_tls_server_open`.
+// Public counterpart to internal `wing_tls_internal::ServerPqPolicy` (which lists `Disabled` first).
 enum QuicServerPqMode {
+    // Enable and prefer `X25519MLKEM768` (group 0x11EC) ahead of classical groups (default).
     PreferX25519Mlkem768,
+    // Disable `X25519MLKEM768` and negotiate classical groups only.
     Disabled,
 }
 

@@ -28,23 +28,43 @@ namespace rfc = wing_rfc;
 
 // ---- Canonical gRPC Status Codes (RFC / gRPC Core) ----------------------
 
+// Canonical gRPC status codes (0..16). Variant declaration order IS the wire integer value:
+// status_to_code and status_from_code iterate variants<StatusCode> in declaration order.
+// Do not reorder variants. Unrecognized integer codes map to Unknown (2).
 enum StatusCode {
+    // 0: RPC completed successfully.
     Ok,
+    // 1: Operation was cancelled (typically by the caller or HTTP/2 CANCEL reset).
     Cancelled,
+    // 2: Unknown error, unrecognized numeric code, or HTTP 200 without an explicit grpc-status.
     Unknown,
+    // 3: Client specified an invalid argument or malformed protobuf/LPM frame.
     InvalidArgument,
+    // 4: Call deadline expired before completion (also HTTP 504).
     DeadlineExceeded,
+    // 5: Requested entity (e.g. service, file, or symbol) was not found.
     NotFound,
+    // 6: Attempted to create an entity that already exists.
     AlreadyExists,
+    // 7: Caller lacks permission for the operation (also HTTP 403 or H2 INADEQUATE_SECURITY).
     PermissionDenied,
+    // 8: Quota/rate limit or buffer/flow-control limit exhausted (also HTTP 429 or H2 ENHANCE_YOUR_CALM).
     ResourceExhausted,
+    // 9: System is not in the state required to execute the operation (e.g. invalid H2 stream state).
     FailedPrecondition,
+    // 10: Operation was aborted due to a concurrency conflict or similar condition.
     Aborted,
+    // 11: Operation attempted past a valid range.
     OutOfRange,
+    // 12: Operation or compression/reflection kind is not implemented or enabled.
     Unimplemented,
+    // 13: Internal server, framing, or unexpected HTTP/2 protocol error (also HTTP 400).
     Internal,
+    // 14: Service is temporarily unavailable or transport failed (also HTTP 502/503 or H2 REFUSED_STREAM).
     Unavailable,
+    // 15: Unrecoverable data loss or corruption.
     DataLoss,
+    // 16: Request lacks valid authentication credentials (also HTTP 401).
     Unauthenticated,
 }
 

@@ -200,9 +200,15 @@ const TOPIC_TREE_MAX_SUBSCRIPTIONS:     i64 = 4096;
 const TOPIC_PALETTE_CAP:                i64 = 64;
 const TOPIC_MAX_SUBSCRIBERS_PER_BUCKET: i32 = 512;
 
+// Outcome of recording a subscriber file descriptor in the per-publish batch deduplication set.
 enum BatchSeenResult {
+    // Descriptor was not yet seen and was recorded in the seen set.
     Added,
+    // Descriptor was already present in the seen set; skip duplicate palette enqueue.
     AlreadySeen,
+    // Descriptor was invalid (`<= 0`), out of `seen_mask` range, or `seen_fds` was full.
+    // `queue_subscriber_batch` returns `false`, so callers skip this subscriber and keep earlier
+    // enqueues from the same batch.
     CapacityExceeded,
 }
 

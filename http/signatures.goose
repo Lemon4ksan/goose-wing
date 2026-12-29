@@ -34,10 +34,19 @@ namespace rfc = wing_rfc;
 
 const SIG_ALG_ECDSA_P384_SHA384: const u8[:] = "ecdsa-p384-sha384"; // RFC 9421 Section 3.3.5
 
+// Identifies the RFC 8941 Structured Field *container* type of an HTTP header when canonicalizing
+// the `;sf` component parameter in RFC 9421 signatures. Unlike `SfType` and `SfvType` (which tag
+// individual bare value types such as Integer or Token), this enum tags the top-level field shape.
+// Defaults to `Unknown`, which causes canonical SF serialization to fail closed.
 enum SigSfType {
+    // Header field has no known or declared SF container shape; `serialize_sf_field_canonical`
+    // returns false.
     Unknown,
+    // Single parameterized SF Item (for example `available-dictionary` or `capsule-protocol`).
     Item,
+    // SF List of items or inner lists (for example `accept-ch`).
     List,
+    // SF Dictionary of keyed members (for example `signature`, `content-digest`, `priority`).
     Dictionary,
 }
 

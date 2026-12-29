@@ -91,7 +91,8 @@ fn set_response_content_digest(res: Response&, alg: const u8[:] = "sha-256") -> 
     return true;
 }
 
-// Computes and attaches RFC 9530 Repr-Digest header to Response from the full selected representation.
+// Computes and attaches RFC 9530 Repr-Digest header to Response from the full selected
+// representation. Use this overload for 206 Partial Content where `res.body` holds only a slice.
 fn set_response_repr_digest_for(
     res:       Response&,
     full_repr: const u8[:],
@@ -235,15 +236,24 @@ fn apply_response_digest_if_wanted(
     return true;
 }
 
+// Convenience overload supplying `sha-256` as `default_alg`. Does not allow omitted weights in
+// `Want-*-Digest`: `accumulate_want_digest_weights` still requires integer weights 0..10.
 fn apply_response_digest_if_wanted(req: const Request&, res: Response&) -> bool {
     return apply_response_digest_if_wanted(req, res, rfc::DIGEST_ALG_SHA256);
 }
 
 // ---- Incremental Streaming Digest Verification (RFC 9530) ----------------
 
+// Records the primary algorithm selected for a `StreamingDigestVerifier` (RFC 9530).
+// When a header supplies both `sha-256` and `sha-512`, `apply_streaming_digest_entry` prefers
+// `Sha512` in `v.algo`, while `has_sha256` and `has_sha512` track both active contexts so
+// `finish_streaming_digest` still verifies every supported digest present. Defaults to `None`.
 enum StreamingDigestAlgo {
+    // Verifier is uninitialized or has not yet accepted a supported digest algorithm.
     None,
+    // SHA-256 digest entry is registered (`expected_sha256` / `sha256_ctx`).
     Sha256,
+    // SHA-512 digest entry is registered (`expected_sha512` / `sha512_ctx`).
     Sha512,
 }
 

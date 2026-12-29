@@ -27,11 +27,18 @@ namespace core = wing_core;
 namespace quic_internal = wing_quic_internal;
 // ---- Path Validation States & Endpoint Representation -------------------
 
+// PathValidationState tracks validation of a single remote network path (RFC 9000 Section 8.2).
+// QuicPath defaults to Initiated; QuicMigrationManager.active_path defaults to Validated.
+// Distinct from QuicMpPathLifecycle (multipath.goose), which tracks CID/drain lifecycle too.
 // RFC 9000 Section 8.2: Path Validation - States of path validation
 enum PathValidationState {
+    // Initial default state before any PATH_CHALLENGE has been started by start_probing.
     Initiated,
+    // PATH_CHALLENGE is active; anti-amplification limits apply until a matching PATH_RESPONSE.
     Validating,
+    // Path challenge succeeded (or initial active path); anti-amplification limits are lifted.
     Validated,
+    // Validation aborted by fail_probing or retry_probe hitting max_retries.
     Failed,
 }
 
@@ -153,6 +160,8 @@ fn new_migration_manager(initial_addr: const QuicEndpointAddr&) -> QuicMigration
 // ---- Anti-Amplification Budget (RFC 9000 Section 8.1 & Section 9.3) -----
 
 // RFC 9000 Section 9.3: Responding to Connection Migration - Anti-amplification limit enforcement
+// Returns true immediately when path.state == Validated; otherwise enforces the 3x limit on
+// bytes_received. Distinct from Pacer.can_send (bbr.goose) and QuicConnection.can_send.
 fn can_send(path: const QuicPath&, bytes_to_send: u64) -> bool {
     guard path.state != PathValidationState.Validated else {
         return true;
@@ -264,6 +273,8 @@ fn probe_preferred_address(
 }
 
 // RFC 9000 Section 8.2.2: Path Validation Responses - Handles received PATH_RESPONSE frame
+// Transitions probing_path from Validating to Validated and zeroizes challenge_data, but does
+// not promote probing_path to active_path. Call complete(mgr) to switch active_path.
 fn on_path_response(
     mgr:           QuicMigrationManager&,
     response_data: const u8[:],
@@ -303,6 +314,8 @@ fn fail_probing(mgr: QuicMigrationManager&) {
 }
 
 // RFC 9000 Section 8.2.4: Failed Path Handling - Retransmits challenge or transitions to Failed
+// Returns true if the caller should retransmit PATH_CHALLENGE; returns false either when no
+// probe is Validating or when retry_count reaches max_retries (marking the path Failed).
 fn retry_probe(mgr: QuicMigrationManager&) -> bool {
     guard mgr.has_probing_path && mgr.probing_path.state == PathValidationState.Validating else {
         return false;

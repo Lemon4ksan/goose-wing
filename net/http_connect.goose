@@ -25,12 +25,29 @@ namespace core = wing_core;
 namespace http = wing_http;
 namespace net_internal = wing_net_internal;
 
+// Outcome of an HTTP CONNECT tunnel handshake or response check (RFC 9110
+// Section 9.3.6). Returned by verify_connect_tunnel_response,
+// http_connect_client_handshake, and http_connect_transport_handshake.
+// Any variant other than None requires closing the underlying socket (see
+// should_close_connection_on_connect_error, CVE-2026-56866 defense).
 enum ConnectTunnelError {
+    // Proxy returned a 2xx response with no trailing bytes before TLS/data.
     None,
+    // Response status line could not be parsed (from parse_connect_response_block).
     InvalidStatusLine,
+    // Proxy returned 407 Proxy Authentication Required. Close socket and retry
+    // only on a fresh connection with credentials.
     ProxyAuthRequired,
+    // Invalid target/request, transport send/recv failure, non-2xx/non-407
+    // status code, or exceeding the 5-block response budget (5 blocks total
+    // including the final response: 4x 100 + 200 succeeds; 5x 100 + 200 fails).
     ConnectFailed,
-    TunnelBufferedTooManyBytes, // OkHttp leftover buffer defense
+    // Trailing bytes appeared after the 2xx CRLFCRLF header block (or
+    // sink_buffered_bytes > 0), or response exceeded the 4096-byte buffer.
+    // Fails closed against pre-TLS prefix smuggling.
+    TunnelBufferedTooManyBytes,
+    // Malformed HTTP headers, or an interim 1xx block ended with no follow-up
+    // response bytes.
     MalformedHeaders,
 }
 
@@ -207,12 +224,19 @@ fn http_connect_client_handshake(
 
 // ---- Authority Host:Port & Basic Proxy-Auth Decoders ---------------------
 
+// Controls whether parse_authority_host_port and parse_authority_host_port_slice
+// accept an authority string without an explicit `:port` suffix.
 enum PortRequirement {
+    // Bare host or `[ipv6]` is accepted when default_port > 0, returning
+    // default_port.
     Optional,
+    // An explicit `:port` in 1..65535 is mandatory; bare hosts are rejected.
     Required,
 }
 
-// Parses `host:port`, `[ipv6]:port`, or bare `host`/`[ipv6]` using `default_port` when optional.
+// Parses host:port, [ipv6]:port, or bare host/[ipv6] into a fixed u8[..256]
+// buffer, using default_port when port_rule is Optional. Prefer
+// parse_authority_host_port_slice when a zero-copy slice into raw suffices.
 //
 // Example:
 //   raw = "[2001:db8::1]:8443", default_port = 443, port_rule = PortRequirement.Required

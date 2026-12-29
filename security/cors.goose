@@ -26,13 +26,29 @@ namespace core = wing_core;
 namespace rfc = wing_rfc;
 namespace security_internal = wing_security_internal;
 
+// Outcome returned by `evaluate_cors` (and internally by `validate_cors_preflight_headers`).
+// Note: `evaluate_cors` sets `res.status_code = 403` only for `RejectedOrigin` when
+// `policy.reject_non_matching_origin` is true; callers handle status codes for other rejections.
 enum CorsResult {
+    // Request had no `Origin` header (or an empty `Origin` when `reject_non_matching_origin` is
+    // false). Not a CORS request; `Vary: Origin` is still added for non-wildcard policies.
     NoCors,
+    // Non-preflight request whose `Origin` matched policy; `Access-Control-Allow-Origin` (and
+    // optional credentials/expose headers) were populated on `res`.
     AllowedActual,
+    // `OPTIONS` preflight with `Access-Control-Request-Method` passed origin, method, and
+    // requested-header checks; preflight response headers were populated on `res`.
     AllowedPreflight,
+    // `Origin` header was missing uniqueness, contained a comma, was empty with
+    // `reject_non_matching_origin = true`, or did not match `policy.allowed_origins`.
     RejectedOrigin,
+    // Preflight `Access-Control-Request-Method` was duplicate, empty, invalid, or not allowed by
+    // `policy.allowed_methods` (also returned if duplicate ACRM appeared on a non-OPTIONS request).
     RejectedPreflightMethod,
+    // Preflight `Access-Control-Request-Headers` contained an invalid or disallowed header token.
     RejectedPreflightHeaders,
+    // `validate_cors_policy(policy)` failed (for example, `'*'` or `'null'` with credentials,
+    // `max_age_sec < -1`, or invalid token lists). No allow headers were written.
     InvalidConfig,
 }
 
@@ -179,6 +195,7 @@ fn verify_client_cors_values(
 }
 
 // Validates an inbound HTTP response against WHATWG Fetch §4.9 CORS protocol check on the client side.
+// Use `verify_client_cors_response_spill` instead when headers may have spilled into an OverflowArena.
 fn verify_client_cors_response<H>(
     resp_headers:   const H&,
     request_origin: const u8[:],

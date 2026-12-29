@@ -27,9 +27,16 @@ import .internal;
 namespace core = wing_core;
 namespace server_internal = wing_server_internal;
 
+// CacheLookup reports the freshness classification returned by `cache_lookup` for a
+// dual-expiry `HttpRouteCache` entry (`lower_expiry_ms`, `upper_expiry_ms`).
 enum CacheLookup {
+    // Valid entry within `lower_expiry_ms`; serve `c.wire` directly without refreshing.
     HitFresh,
+    // Valid entry past `lower_expiry_ms` but within `upper_expiry_ms`; caller may serve
+    // stale bytes while triggering a single background refresh to avoid thundering herds.
     HitStaleNeedsUpdate,
+    // No matching entry, entry expired past `upper_expiry_ms`, key exceeded capacity, or
+    // cache belongs to another thread (`owner_tag` mismatch).
     Miss,
 }
 

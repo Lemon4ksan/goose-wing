@@ -54,9 +54,21 @@ const IP_MTU_DISCOVER_LINUX: i32 = 10; // Linux IP_MTU_DISCOVER (PMTUDISC_DO = 2
 
 // ---- Socket p0f Profile Configuration -----------------------------------
 
+// Layer-4 socket persona selector passed to p0f_socket_config to build a
+// SocketP0fProfile (TTL, window size, DF, TCP_NODELAY, MSS, wscale).
+// Package-local enum; it does not encode OS kernel or p0f v3 numeric IDs.
+// Note: only None and Custom have dedicated branches in p0f_socket_config;
+// Wing (and any unmatched value) sets os_name to "Wing/1.0 NetStack" with the
+// struct defaults (TTL 64, window 65535, DF true, nodelay true, wscale 8).
 enum SocketP0fKind {
+    // Disables DF and TCP_NODELAY, sets wscale to 7, and labels os_name
+    // "Raw/None NetStack".
     None,
+    // Default Wing persona keeping SocketP0fProfile defaults and labeling
+    // os_name "Wing/1.0 NetStack".
     Wing,
+    // Placeholder custom persona keeping SocketP0fProfile defaults and
+    // labeling os_name "Custom NetStack" for caller overrides.
     Custom,
 }
 

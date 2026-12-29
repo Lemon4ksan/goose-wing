@@ -28,27 +28,55 @@ namespace net_internal = wing_net_internal;
 
 // ---- Data Structures -----------------------------------------------------
 
+// Detected HAProxy PROXY Protocol wire format version. Returned by
+// detect_proxy_protocol and stored in ProxyHeader.version. Default value is
+// None (no PROXY prefix matched).
 enum ProxyProtocolVersion {
+    // No PROXY v1 or v2 preamble matched; payload is not a PROXY header.
     None,
+    // Text PROXY Protocol v1 header starting with "PROXY ".
     V1,
+    // Binary PROXY Protocol v2 header starting with the 12-byte v2 signature.
     V2,
 }
 
+// Command nibble from a PROXY Protocol header (v2 byte 12 low nibble, or
+// inferred for v1 UNKNOWN). Maps to PP2_CMD_LOCAL (0x00) and PP2_CMD_PROXY
+// (0x01). Default on ProxyHeader.command is Proxy.
 enum ProxyCommand {
+    // Connection originated by the proxy itself (health check / v1 UNKNOWN);
+    // address fields should be ignored.
     Local,
+    // Proxied client connection carrying the original source/destination info.
     Proxy,
 }
 
+// Address family carried by a PROXY Protocol header (v2 byte 13 high nibble,
+// or inferred from v1 TCP4/TCP6/UNKNOWN). Default on ProxyHeader is Unspec.
+// Note: v1 parsing and formatting only support Unspec, Inet4, and Inet6; Unix
+// is v2-only.
 enum ProxyAddressFamily {
+    // Unspecified family (PP2_FAM_UNSPEC = 0x00, or v1 UNKNOWN).
     Unspec,
+    // IPv4 address pair (PP2_FAM_INET4 = 0x01, 12-byte v2 block, or v1 TCP4).
     Inet4,
+    // IPv6 address pair (PP2_FAM_INET6 = 0x02, 36-byte v2 block, or v1 TCP6).
     Inet6,
+    // Unix domain socket paths (PP2_FAM_UNIX = 0x03, 216-byte v2 block only).
     Unix,
 }
 
+// Transport protocol carried by a PROXY Protocol header (v2 byte 13 low nibble,
+// or inferred from v1 TCP4/TCP6/UNKNOWN). Default on ProxyHeader is Stream.
+// On v2 encode, encode_proxy_v2_fam_trans forces Unspec whenever family is
+// Unspec. On v2 decode, only exact pairs 0x00, 0x11, 0x12, 0x21, 0x22, 0x31,
+// and 0x32 are accepted.
 enum ProxyTransportProtocol {
+    // Unspecified transport (PP2_TRANS_UNSPEC = 0x00, or v1 UNKNOWN).
     Unspec,
+    // Byte-stream transport such as TCP or AF_UNIX SOCK_STREAM (0x01).
     Stream,
+    // Datagram transport such as UDP or AF_UNIX SOCK_DGRAM (0x02).
     Datagram,
 }
 
@@ -63,9 +91,19 @@ struct ProxySslInfo {
     key_alg:       u8[..32]  = [],
 }
 
+// Streaming parse status returned by parse_proxy_v2_ip.
+// Only Ok populates out and sets consumed > 0; NeedMore and Invalid leave out
+// zeroed and consumed == 0.
 enum ProxyProtoStatus {
+    // Full PROXY v2 header parsed. Runs light TLV/CRC32C validation for PROXY
+    // commands; for LOCAL commands, skips TLV/CRC32C validation once the
+    // declared payload_len bytes arrive.
     Ok,
+    // Input prefix is valid so far, but fewer bytes than the 16-byte header
+    // or declared payload_len arrived. Wait for more data and retry.
     NeedMore,
+    // Signature, version/command, family/transport, payload length, or TLV
+    // framing/CRC32C check failed. Reject the connection.
     Invalid,
 }
 

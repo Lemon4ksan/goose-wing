@@ -87,11 +87,18 @@ const MAX_H3_CONN_CONTROL_CEILING:  u64 = 4194304; // 4 MiB
 const MAX_TLS_CONN_CONTROL_CEILING: u64 = 131072; // 128 KiB
 const MAX_DNS_PACKET_CEILING:       u64 = 16384; // 16 KiB
 
+// Protocol family identified by an IngressRamBudget ceiling entry.
+// Default on IngressRamBudget is Http1. Each variant maps to a dedicated *_ram_budget() builder.
 enum IngressProtocol {
+    // HTTP/1.1 connection using HeaderMap, OverflowArena, and read buffer (RFC 9110, 9112).
     Http1,
+    // HTTP/2 connection with HPACK dynamic table, Huffman cap, and 100 streams (RFC 9113, 7541).
     Http2,
+    // HTTP/3 over QUIC with QPACK dynamic table and 100 bidirectional streams (RFC 9000, 9114, 9204).
     Http3Quic,
+    // TLS 1.3 record working set, QUIC CRYPTO buffer, and handshake scratch (RFC 8446, 9001).
     Tls13,
+    // Single DNS/EDNS0 wire packet, decoded Response, and name decode scratch (RFC 1035, 9460).
     Dns,
 }
 

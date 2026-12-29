@@ -482,18 +482,31 @@ fn http_code_to_webtransport_code(h3_err: u64) -> u32, bool {
 
 const MAX_WEBTRANSPORT_CAPSULE_LEN: u64 = 65536;
 
+// Recognized HTTP Capsule types decoded by `decode_webtransport_capsule` (draft-16 Section 8 and
+// RFC 9297). Defaults to `Unknown` in `WebTransportCapsule`.
 enum WebTransportCapsuleKind {
+    // `CAPSULE_CLOSE_WEBTRANSPORT` (0x2843): carries `error_code` and UTF-8 `reason`.
     CloseSession,
+    // `CAPSULE_DRAIN_WEBTRANSPORT`: graceful session drain signal with empty body.
     DrainSession,
+    // `CAPSULE_WT_RESET_STREAM`: carries `stream_id` and `error_code`.
     ResetStream,
+    // `CAPSULE_WT_STOP_SENDING`: carries `stream_id` and `error_code`.
     StopSending,
+    // `CAPSULE_DATAGRAM`: HTTP datagram capsule; raw bytes remain in `WebTransportCapsule.payload`.
     Datagram,
+    // Any other valid capsule type varint (ignored by session handlers; payload still bounded).
     Unknown,
 }
 
+// Parse outcome returned by `decode_webtransport_capsule`.
+// On `NeedMoreBytes` or `Invalid`, the caller's cursor `idx` is left unchanged.
 enum WebTransportCapsuleStatus {
+    // Complete capsule decoded into `out` and `idx` advanced past the capsule bytes.
     Ok,
+    // Fewer bytes remained than needed for type varint, length varint, or declared payload.
     NeedMoreBytes,
+    // Capsule exceeded `MAX_WEBTRANSPORT_CAPSULE_LEN` or its body failed capsule-specific decoding.
     Invalid,
 }
 
@@ -823,16 +836,29 @@ fn is_webtransport_session_open(session: const WebTransportSession&) -> bool {
 
 // ---- WebTransport Stream Demuxing & Session Routing ---------------------
 
+// Directionality classification of a WebTransport stream routed by `WebTransportDemuxer`.
+// Defaults to `Unknown` in `WebTransportStreamPayload` and `WebTransportStreamRoute`.
 enum WebTransportStreamKind {
+    // Client- or server-initiated bidirectional WebTransport stream (varint value `0x41`,
+    // encoded on the wire as `[0x40, 0x41]` via `write_varint`).
     Bidirectional,
+    // Unidirectional WebTransport stream (stream type prefix `0x54`).
     Unidirectional,
+    // Uninitialized or unrecognized stream kind.
     Unknown,
 }
 
+// Lifecycle state for an entry in `WebTransportDemuxer.sessions`. Defaults to `Closed`.
+// Note: `Connecting` is defined for symmetry but is never assigned by the current demuxer
+// (`register_webtransport_session` transitions directly to `Active`).
 enum WebTransportSessionState {
+    // Session is closed or slot is unused; eligible for slot reuse when registering a new session.
     Closed,
+    // Defined for symmetry/future handshake tracking; not currently emitted by the demuxer.
     Connecting,
+    // Session is open and accepts new streams and datagrams.
     Active,
+    // Session is draining; no new streams/datagrams should be admitted while in-flight work finishes.
     Draining,
 }
 

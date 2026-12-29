@@ -64,13 +64,25 @@ const H3_EDGE_TINY_DATA_THRESHOLD:           u64 = 16;
 const H3_EDGE_TINY_DATA_BURST:               u64 = 2048;
 const H3_EDGE_TINY_DATA_RATE:                u64 = 512;
 
+// Kind tag for events delivered by the HTTP/3 server session queue (`H3EdgeEvent` /
+// `H3EdgeEventView`). Differs from `http2::H2EdgeEventKind` in field semantics: `GoAway` sets
+// `error_code = 0` (HTTP/3 `GOAWAY` carries no error code on the wire), and `StreamReset` sets
+// `end_stream = true` (H2 sets `false`). `ProtocolError` is fatal and bypasses the per-session
+// event queue cap. Defaults to `None` when no event is pending.
 enum H3EdgeEventKind {
+    // No event available (empty poll result or default struct value).
     None,
+    // Request headers decoded for `stream_id`; `end_stream` is true if no body frames follow.
     RequestHead,
+    // Inbound `DATA` chunk queued for `stream_id`; `data` holds the payload slice.
     RequestData,
+    // Stream closed remotely: trailing `HEADERS` (with headers) or FIN after body/trailers.
     RequestEnd,
+    // Stream reset (or rejected locally with stream error); `end_stream` is true, `error_code` set.
     StreamReset,
+    // Peer sent `GOAWAY`; `stream_id` holds the GOAWAY ID and `error_code` is always 0.
     GoAway,
+    // Fatal connection error; `error_code` holds the `H3_ERR_*` code (bypasses queue cap).
     ProtocolError,
 }
 
@@ -102,38 +114,69 @@ struct H3EdgeSession {
     generation: u64 = 0,
 }
 
+// Incremental frame receive stage for an edge HTTP/3 bidirectional stream slot.
+// Mirrors `H3BidiRxStage` in `http3/types.goose` (same four stages; `ReadHeadersPayload` and
+// `ReadDataPayload` appear in swapped declaration order).
 enum H3EdgeBidiStage {
+    // Accumulating `(frame_type, payload_len)` varint bytes in the stream header buffer.
     ReadHeader,
+    // Buffering `HEADERS` QPACK field-section bytes until the full payload arrives.
     ReadHeadersPayload,
+    // Streaming `DATA` frame payload bytes into queued event chunks.
     ReadDataPayload,
+    // Draining and discarding payload bytes of an unrecognized extension frame type.
     SkipUnknownPayload,
 }
 
+// Incremental frame receive stage for the peer HTTP/3 control stream in `http3/server_session.goose`.
+// Mirrors `H3CtrlRxStage` in `http3/types.goose`.
 enum H3EdgeCtrlStage {
+    // Accumulating `(frame_type, payload_len)` varint bytes for the next control frame.
     ReadHeader,
+    // Buffering a known control frame payload (`SETTINGS`, `GOAWAY`, `MAX_PUSH_ID`, `CANCEL_PUSH`).
     ReadPayload,
+    // Draining and discarding payload bytes of an unrecognized control frame type.
     SkipUnknownPayload,
 }
 
+// HTTP message-level phase tracked per bidirectional request stream in `H3EdgeStreamSlot.msg_phase`.
+// Advances monotonically from `ExpectHeaders` to `ReadingBody` to `ExpectEofAfterTrailers`.
 enum H3EdgeMsgPhase {
+    // Initial state: awaiting the request `HEADERS` frame (any `DATA` is unexpected).
     ExpectHeaders,
+    // Request headers received; accepts `DATA` frames or a trailing `HEADERS` frame.
     ReadingBody,
+    // Trailing `HEADERS` frame received; only stream FIN is accepted (further frames fail).
     ExpectEofAfterTrailers,
 }
 
+// Role of a decoded QPACK header section inside `http3/server_session.goose`.
+// Distinct from `h3_internal::H3ExtraHeaderRole` (which tags outbound extra headers).
 enum H3EdgeSectionRole {
+    // Initial request header section (`PseudoHeaders.is_trailer = false`).
     Request,
+    // Trailing header section (`PseudoHeaders.is_trailer = true`; forbids pseudo-headers/CL).
     Trailers,
 }
 
+// Explicit stream-end flag replacing a raw `bool` parameter on internal H3 edge feed helpers
+// (Rule 3: no consecutive `bool` parameters).
 enum H3EdgeEndFlag {
+    // More bytes may still arrive on this QUIC stream (FIN not set).
     Open,
+    // Caller signaled QUIC FIN at the end of this chunk.
     Fin,
 }
 
+// Result of one incremental step reading an HTTP/3 varint frame header in `server_session.goose`.
+// Mirrors `h3_internal::H3VarintHdrReadState` (same states, different declaration order:
+// `Ready, NeedMore, Error` vs `NeedMore, Ready, Error`).
 enum H3HdrReadState {
+    // Complete `(frame_type, payload_len)` varints decoded; `pos` points to payload start.
     Ready,
+    // Partial varint bytes buffered; keep feeding bytes (or fail on FIN).
     NeedMore,
+    // Bounds violation, malformed varint, or header buffer reached 16 B without finishing.
     Error,
 }
 
@@ -2708,8 +2751,12 @@ fn replay_unblocked_stream(slot_idx: i64, blocked_stream_id: u64) -> bool {
     return true;
 }
 
+// Identifies which QPACK unidirectional instruction stream `step_qpack_stream_instr` and
+// `drain_qpack_stream_buf` are draining (RFC 9204 Sections 4.3 and 4.4).
 enum H3QpackStreamKind {
+    // Peer QPACK encoder stream (0x02): feeds `slot.qpack_dec_table`.
     Encoder,
+    // Peer QPACK decoder stream (0x03): feeds `slot.qpack_enc_table`.
     Decoder,
 }
 
@@ -3280,9 +3327,14 @@ inline fn max_h3_resp_section_size(slot: const H3EdgeSlot&) -> u64 {
     };
 }
 
+// Per-header QPACK encoding mode used by `encode_edge_resp_header_entry` when serializing
+// outbound HTTP/3 response headers in `http3/server_session.goose`. Defaults to `AllowDynamic`.
 enum H3EdgeRespIndexMode {
+    // Static table lookup or literal encoding only (no dynamic table insertion).
     StaticOnly,
+    // Permit dynamic table lookup/insertion when `qpack_enc_table.capacity_bytes > 0`.
     AllowDynamic,
+    // Sensitive header: emit literal with never-indexed N-bit set and Huffman disabled.
     NeverIndex,
 }
 

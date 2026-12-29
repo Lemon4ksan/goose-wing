@@ -34,12 +34,21 @@ checkfree inline fn is_uni_stream(id: u64) -> bool { return (id & 0x02) != 0; }
 
 // ---- Packet Header Parsing & Formatting (RFC 9000 Section 17) ------------
 
+// QuicHeaderType classifies the wire packet header format (RFC 9000 Section 17).
+// Unlike PnSpaceId (which has only 3 packet number spaces), this distinguishes all 5 long
+// header types plus the 1-RTT short header. QuicHeader defaults to OneRtt.
 enum QuicHeaderType {
+    // Long header Initial packet (RFC 9000 Section 17.2.2); carries token and Initial keys.
     Initial,
+    // Long header 0-RTT early data packet (RFC 9000 Section 17.2.3); shares AppData PN space.
     ZeroRtt,
+    // Long header Handshake packet (RFC 9000 Section 17.2.4); carries TLS Handshake CRYPTO/ACK.
     Handshake,
+    // Long header Retry packet (RFC 9000 Section 17.2.5); has no packet number or payload length.
     Retry,
+    // Short header 1-RTT protected packet (RFC 9000 Section 17.3); carries spin bit and key phase.
     OneRtt,
+    // Long header Version Negotiation packet (version == 0, RFC 9000 Section 17.2.1); no PN.
     VersionNegotiation,
 }
 
@@ -181,7 +190,9 @@ checkfree fn remove_header_protection(pkt: u8[:], pn_offset: u32, hp_mask: const
 }
 
 // Reconstructs full 62-bit packet number from truncated wire representation (RFC 9000 Appendix A.3).
-// Returns (reconstructed_pn, ok). If reconstructed PN exceeds 2^62 - 1 or pn_len is invalid, ok is false.
+// Returns (reconstructed_pn, ok). Prefer this over decode_packet_number when invalid pn_len
+// or out-of-range inputs must be rejected rather than silently returned.
+// If reconstructed PN exceeds 2^62 - 1 or pn_len is invalid, ok is false.
 //
 // Example:
 //   largest_acked_pn = 100, truncated_pn = 101, pn_len = 1
@@ -221,6 +232,8 @@ checkfree fn decode_packet_number_checked(largest_acked_pn: u64, truncated_pn: u
 }
 
 // Reconstructs full 62-bit packet number from truncated wire representation (RFC 9000 Appendix A.3).
+// Drops the error flag from decode_packet_number_checked and returns `truncated_pn` unchanged
+// when `pn_len` is outside 1..=4.
 //
 // Example:
 //   largest_acked_pn = 100, truncated_pn = 101, pn_len = 1
@@ -248,6 +261,8 @@ checkfree fn new_path_state(ip: const u8[16]&, port: u16, validated: bool = fals
 }
 
 // Validates whether server can send additional bytes on path under 3x Anti-Amplification rule.
+// Always returns true once path.is_validated is set. Distinct from Pacer.can_send (bbr.goose)
+// and QuicConnection.can_send (connection.goose).
 checkfree fn can_send(path: const PathState&, packet_bytes: u64) -> bool {
     if path.is_validated {
         return true;

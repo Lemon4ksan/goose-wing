@@ -113,6 +113,8 @@ fn parse_problem_details(json_src: const u8[:], out: ProblemDetails&) -> bool {
 }
 
 // Creates an RFC 9457 compliant error Response with application/problem+json.
+// Allocates and returns a new `Response`; use `write_problem_response` to reuse an existing one,
+// or `respond_problem` to construct `ProblemDetails` inline from status/title/detail strings.
 fn new_problem_response(problem: const ProblemDetails&) -> Response {
     let eff_status = if problem.status >= 100 && problem.status <= 599 { problem.status } else { 500 };
     var res = Response { status_code: eff_status, .. };
@@ -151,13 +153,23 @@ fn respond_problem(
 
 // ---- RFC 9457 structured field validation problems -------------------------
 
+// Identifies which part of an HTTP message failed validation for RFC 9457 `errors` entries.
+// `location_wire_name` maps each variant to its lowercase JSON `"on"` token (note `PathParam`
+// serializes as `"path"`). Defaults to `Unknown`.
 enum ValidationLocation {
+    // Location was not specified or did not match a known message part; serializes as "unknown".
     Unknown,
+    // URI query parameter; serializes as "query".
     Query,
+    // HTTP request header field; serializes as "header".
     Header,
+    // URI path template parameter; serializes as "path".
     PathParam,
+    // HTTP `Cookie` parameter; serializes as "cookie".
     Cookie,
+    // Request body field (for example JSON member); serializes as "body".
     Body,
+    // Outgoing or upstream HTTP response field; serializes as "response".
     Response,
 }
 
@@ -186,8 +198,13 @@ struct ValidationProblem {
     overflowed:  bool                       = false,
 }
 
+// Controls whether `serialize_validation_problem` and `write_validation_problem_response`
+// expose per-field validation diagnostics. Independent of `ProblemDetails.redact_5xx`, which
+// additionally suppresses `"detail"` and `"instance"` when status is 5xx.
 enum ValidationDetailMode {
+    // Includes `"detail"` (unless `redact_5xx` triggers on 5xx), `"errors"`, and `"overflowed"`.
     Detailed,
+    // Omits `"detail"`, `"errors"`, and `"overflowed"` while keeping type/status/title/instance.
     Redacted,
 }
 

@@ -75,12 +75,22 @@ fn finish_chunk_writer(writer: ChunkWriter&) {
 
 // ---- Incremental Chunked Stream Decoder (RFC 9112) -----------------------
 
+// ChunkedStreamState tracks the incremental RFC 9112 Section 7.1 chunked
+// transfer-decoding state machine inside `ChunkedStreamDecoder`.
+// Default state is `ChunkSizeLine`.
 enum ChunkedStreamState {
+    // Reading the hex chunk-size line and optional chunk extensions through CRLF.
     ChunkSizeLine,
+    // Reading `chunk_bytes_remaining` raw chunk payload octets into `out`.
     ChunkData,
+    // Consuming the trailing CRLF that follows a chunk payload before the next size line.
     ChunkDataCrlf,
+    // Reading optional trailer header lines after the terminating `0`-size chunk.
     Trailers,
+    // Final terminating empty line was parsed; `is_complete` returns true.
     Complete,
+    // Malformed framing, limit violation, or output buffer failure; `has_error` returns
+    // true. `feed_chunked_stream` stops immediately and rolls back `out` on Error.
     Error,
 }
 
@@ -213,9 +223,15 @@ fn feed_chunked_stream<B>(
 
 // ---- Incremental Stream Reader & Progress Tracking -----------------------
 
+// StreamReadStatus reports the outcome of a single `StreamReader.read_chunk` call on
+// an already-buffered `http::Response`. Unlike `ResponseStreamReadStatus`, it has no
+// `Aborted` variant because `StreamReader` does not take an `AbortSignal`.
 enum StreamReadStatus {
+    // One or more decoded body bytes were written into `out`; call `read_chunk` again.
     Data,
+    // The response body ended cleanly; `reader.finished` is now true.
     Eof,
+    // Chunked decoding failed or the output buffer rejected the write.
     Error,
 }
 
@@ -445,25 +461,49 @@ fn reset_abort(signal: AbortSignal&) {
     signal.reason.clear();
 }
 
+// ResponseStreamProto identifies the wire protocol backing a live `ResponseStream`.
+// Default on `ResponseStream` is `Http1`.
 enum ResponseStreamProto {
+    // HTTP/1.1 connection managed through `session.pool`.
     Http1,
+    // HTTP/2 multiplexed stream using `h2_stream_id` and `h2_pending_*_wu` flow control.
     Http2,
+    // HTTP/3 stream over QUIC using `h3_slot_idx`, `h3_slot_gen`, and `h3_stream_id`.
     Http3,
 }
 
+// ResponseBodyFraming selects which body-reading routine `read_response_stream_chunk`
+// dispatches for a live `ResponseStream`. Default is `Empty`.
 enum ResponseBodyFraming {
+    // No response body is expected (e.g., HEAD, 204, 304). `read_response_stream_chunk`
+    // falls through to returning `(0, Eof)` and marks the stream completed.
     Empty,
+    // Fixed-length HTTP/1.1 body bounded by `content_length`.
     ContentLength,
+    // HTTP/1.1 `Transfer-Encoding: chunked` body decoded via `chunk_decoder`.
     Chunked,
+    // HTTP/1.1 body terminated by connection close; connection is not pooled afterward.
     CloseDelimited,
+    // HTTP/2 DATA frames on `h2_stream_id` until `END_STREAM`.
     Http2Stream,
+    // HTTP/3 DATA stream identified by `h3_slot_idx` and `h3_stream_id`.
     Http3Stream,
 }
 
+// ResponseStreamReadStatus reports the result of `read_response_stream_chunk` on a live
+// socket-backed `ResponseStream`. Most non-`Data` statuses call `close_response_stream` before
+// returning; early argument-validation failures (such as an empty `dst` on an active stream)
+// return `Error` while leaving the stream active.
 enum ResponseStreamReadStatus {
+    // One or more body bytes were copied into `dst`; stream stays active.
     Data,
+    // Stream reached clean end-of-body; `stream.completed` is set to true and closed.
     Eof,
+    // Caller's `AbortSignal` fired before or during the read; `stream.aborted` is set to
+    // true and the underlying stream/connection is cancelled and closed.
     Aborted,
+    // Transport, framing, inactive-stream, or argument/buffer error occurred. Stream is closed
+    // except on early argument-validation failures (for example, empty `dst` on an active stream).
     Error,
 }
 

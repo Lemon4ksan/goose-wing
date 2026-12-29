@@ -152,6 +152,10 @@ fn create_dpop_proof_es256<B>(
 }
 
 // RFC 9449 Section 4.3: Verifies a DPoP proof JWT against key/jkt binding, method, normalized URI, nonce, ath, and iat.
+// Verifies a DPoP proof JWT on a resource server (against a known client public key), without
+// replay tracking. Use verify_dpop_proof_with_replay_cache in production to reject replayed jti
+// values, or verify_dpop_token_request* on the AS token endpoint where the proof is self-bound
+// and has no ath claim.
 // Defense(dpop-jti-iat-strict): Rejects missing/empty jti, non-positive iat, symmetric algs, and
 // private-seed keys (RFC 9449 Section 4.3).
 fn verify_dpop_proof(
@@ -185,8 +189,10 @@ fn verify_dpop_proof(
     return auth_internal::verify_dpop_proof_into_claims(ctx, parsed_claims);
 }
 
-// RFC 9449 Section 5: Verifies an initial AS token-endpoint self-bound JWK proof (without `ath`),
-// writing the computed RFC 7638 thumbprint to `out_jkt`.
+// RFC 9449 Section 5: Verifies a self-bound DPoP proof on an authorization server token endpoint
+// (no expected key or ath claim) and writes the RFC 7638 thumbprint to out_jkt.
+// Use verify_dpop_token_request_with_replay_cache in production to reject replayed jti values;
+// use verify_dpop_proof* on resource servers where the client key is already bound to the token.
 fn verify_dpop_token_request<B>(
     jwt:             const u8[:],
     expected_method: const u8[:],
@@ -497,7 +503,8 @@ fn check_and_record_dpop_jti(
     return cache.entries.try_push(entry);
 }
 
-// Verifies a DPoP proof JWT and atomically rejects replayed `jti` values scoped per-`jkt` in `cache` (RFC 9449 §4.3).
+// Same as verify_dpop_proof, plus atomic per-jkt jti replay rejection using cache (RFC 9449 §4.3).
+// Requires now_sec > 0. Prefer this over verify_dpop_proof on resource servers.
 fn verify_dpop_proof_with_replay_cache(
     cache:           DPoPReplayCache&,
     jwt:             const u8[:],
@@ -535,7 +542,8 @@ fn verify_dpop_proof_with_replay_cache(
     );
 }
 
-// Verifies an initial AS token-endpoint self-bound JWK proof (without `ath`) with per-`jkt` replay protection.
+// Same as verify_dpop_token_request, plus atomic per-jkt jti replay rejection using cache.
+// Requires now_sec > 0. Prefer this over verify_dpop_token_request on AS token endpoints.
 fn verify_dpop_token_request_with_replay_cache<B>(
     cache:           DPoPReplayCache&,
     jwt:             const u8[:],

@@ -32,10 +32,24 @@ namespace rfc = wing_rfc;
 
 const DEFAULT_MAX_HTTP_CAPSULE_LEN: u64 = 65536;
 
+// Status code returned by HTTP Capsule header/stream parsers
+// (parse_http_capsule_header, skip_http_capsule, masque_stream_feed_capsule).
+// Distinct from parse_http_capsule, which returns bool and requires the whole
+// capsule in src without enforcing max_capsule_len.
 enum CapsuleParseStatus {
+    // Header (and full capsule payload for skip/feed) parsed and accepted.
     Ok,
+    // More wire bytes are required before the varint header or payload ends.
+    // Callers should keep buffering without discarding rx_buf.
     Incomplete,
+    // Declared payload_len exceeded max_capsule_len (or rx_buf + incoming
+    // exceeded DEFAULT_MAX_HTTP_CAPSULE_LEN + 16). masque_stream_feed_capsule
+    // clears rx_buf on this status.
     TooLarge,
+    // Invalid varint, invalid idx bounds, non-Established tunnel state, or
+    // receive_capsule rejected the completed capsule. masque_stream_feed_capsule
+    // leaves rx_buf unchanged if the tunnel is not Established, clears rx_buf on
+    // header errors, and compacts only the rejected capsule after receive_capsule.
     Malformed,
 }
 
@@ -57,8 +71,10 @@ inline fn varint_wire_len(first_byte: u8) -> u64 {
     return (1 as u64) << (first_byte >> 6);
 }
 
-// Parses only the RFC 9297 §3.2 capsule header (Type || Length) without buffering the payload.
-// Enforces `max_capsule_len` before payload allocation or framing.
+// Parses only the RFC 9297 §3.2 capsule header (Type || Length) without
+// buffering the payload. Enforces max_capsule_len and returns
+// CapsuleParseStatus. Unlike parse_http_capsule (which returns bool and checks
+// neither max_capsule_len nor Incomplete vs Malformed), use this for streaming.
 //
 // Example:
 //   src = "\x00\x05hello", max_capsule_len = 65536
@@ -116,6 +132,9 @@ fn skip_http_capsule(
 
 // Parses an HTTP Capsule header and value from wire stream (RFC 9297 §3.1).
 // Capsule format: Type (VarInt) || Length (VarInt) || Value (bytes)
+// Returns bool without distinguishing Incomplete/TooLarge/Malformed and does
+// not apply DEFAULT_MAX_HTTP_CAPSULE_LEN; use parse_http_capsule_header for
+// bounded streaming.
 //
 // Example:
 //   src = "\x00\x05hello"
@@ -611,16 +630,37 @@ fn decode_route_advertisement_capsule(payload: const u8[:]) -> RouteAdvertisemen
 
 // ---- MASQUE Tunnel Session Manager ---------------------------------------
 
+// Lifecycle state of a MasqueTunnelSession (RFC 9298 CONNECT-UDP / RFC 9484
+// CONNECT-IP). Default value is Idle. Note: net/masque.goose only sets Idle
+// (client constructors), Established (server constructors), and Failed (config
+// overflow or rejected server request); Connecting and Closed are defined for
+// caller-managed handshake and teardown transitions.
 enum MasqueTunnelState {
+    // Newly created client session before Extended CONNECT completes.
+    // send_packet, receive_capsule, and receive_quic_datagram reject this state.
     Idle,
+    // Defined for callers tracking an in-flight Extended CONNECT handshake;
+    // not assigned by helpers in net/masque.goose.
     Connecting,
+    // Active tunnel permitted to send and receive datagrams and capsules.
     Established,
+    // Defined for callers tracking tunnel teardown; not assigned by helpers
+    // in net/masque.goose.
     Closed,
+    // Terminal error state set on proxy_url/target_host overflow or invalid
+    // server CONNECT headers. build_masque_connect_request rejects this state.
     Failed,
 }
 
+// Selects which MASQUE Extended CONNECT protocol a MasqueTunnelSession uses.
+// Default on MasqueTunnelConfig is ConnectUdp.
 enum MasqueProtocolMode {
+    // RFC 9298 CONNECT-UDP (`:protocol = connect-udp`, default path
+    // `/.well-known/masque/udp/<host>/<port>/`). Rejects IP/route capsules.
     ConnectUdp,
+    // RFC 9484 CONNECT-IP (`:protocol = connect-ip`, default path
+    // `/.well-known/masque/ip/`). Accepts ADDRESS_ASSIGN and
+    // ROUTE_ADVERTISEMENT capsules (final and draft type codes).
     ConnectIp,
 }
 

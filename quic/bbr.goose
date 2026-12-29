@@ -45,8 +45,9 @@ fn new_pacer(initial_rate_bps: u64 = 10000000) -> Pacer {
     };
 }
 
-// Queries whether pacer permits transmitting packet_bytes at now_us, updating token bucket.
-// Returns `(delay_us, allowed)`.
+// Queries whether the leaky-bucket pacer permits sending packet_bytes at now_us.
+// Returns (delay_us, allowed) and debits the bucket when allowed. Distinct from the
+// anti-amplification can_send overloads on PathState, QuicPath, and QuicConnection.
 fn can_send(pacer: Pacer&, now_us: u64, packet_bytes: u64) -> u64, bool {
     let rate = max(pacer.pacing_rate_bps, 64000);
     pacer.pacing_rate_bps = rate;
@@ -76,18 +77,33 @@ fn can_send(pacer: Pacer&, now_us: u64, packet_bytes: u64) -> u64, bool {
 
 // ---- bbrv2 / bbrv3 state machine (draft-ietf-ccwg-bbr-06) ----------------
 
+// QuicCcAlgorithm selects the active congestion controller on a QuicConnection.
+// QuicConnection defaults to Bbr; set_congestion_control switches algorithms and syncs cwnd.
 enum QuicCcAlgorithm {
+    // BBRv2/v3-style rate- and RTT-probing controller backed by BbrState.
     Bbr,
+    // RFC 9438 CUBIC window-based controller backed by CubicState.
     Cubic,
 }
 
+// BbrMode represents the state of the BBR state machine in this file
+// (modeled on draft-ietf-ccwg-bbr-06). BbrState defaults to Startup.
+// Note: unlike the full 4-phase gain cycling of draft BBR, this implementation
+// steps linearly ProbeBwDown -> ProbeBwCruise -> ProbeBwRefill -> ProbeBwUp -> ProbeBwDown.
 enum BbrMode {
+    // Initial exponential probing phase (2.885x pacing gain) until bandwidth plateaus for 3 rounds.
     Startup,
+    // Queue-draining phase (1 / 2.885 pacing gain) exited when bytes_in_flight <= BDP.
     Drain,
+    // Slow-down phase (0.75x pacing gain) entered on > 2% loss or after ProbeBwUp.
     ProbeBwDown,
+    // Steady-state cruise phase (1.0x pacing gain) sending near estimated bandwidth.
     ProbeBwCruise,
+    // Refill phase (1.0x pacing gain) rebuilding the pipe before probing higher bandwidth.
     ProbeBwRefill,
+    // Upward probe phase (1.25x pacing gain); grows inflight_hi_bytes by acked bytes.
     ProbeBwUp,
+    // Periodic 200 ms RTT probe (triggered every 5 s without a new min_rtt) at 0.5x BDP cwnd floor.
     ProbeRtt,
 }
 
@@ -152,7 +168,9 @@ fn check_probe_rtt(bbr: BbrState&, now_us: u64, rtt_sample_us: u64) {
     }
 }
 
-// Updates pacing rate and cwnd according to active BBR state, bounding growth by acknowledged bytes.
+// Updates pacing rate and cwnd for the active BBR mode.
+// `acked_bytes` caps per-call cwnd growth; omitting it leaves the default max u64 (uncapped
+// relative to acknowledged bytes, though still clamped by inflight_hi_bytes and BBR_MIN_CWND_BYTES).
 fn update_pacing_and_cwnd(bbr: BbrState&, acked_bytes: u64 = 0xFFFFFFFFFFFFFFFF) {
     let eff_bw = if bbr.bw_hi_bps > 0 { bbr.bw_hi_bps } else { 10000000 };
     let gain_num: u64 = match bbr.mode {
@@ -325,6 +343,8 @@ struct CubicState {
 }
 
 // Updates CUBIC window with app-limited freeze and byte-bounded ACK growth.
+// Use this for CubicState; BBR uses step_bbr_on_ack instead. Passing the default
+// `acked_bytes` skips the byte-credit cap on cwnd growth. Returns cwnd in bytes.
 fn on_ack(
     cubic:           CubicState&,
     now_us:          u64,

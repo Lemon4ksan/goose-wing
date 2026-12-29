@@ -74,33 +74,73 @@ inline fn is_empty(a: Address) -> bool {
     return a.text.len == 0;
 }
 
+// Result of HostLoop.send and HostLoop.send2 calls in the goose-io v0.1 contract.
 enum SendStatus {
+    // Bytes were written immediately or queued in the slot's TX pool span
+    // (also returned for empty writes where total_len <= 0).
     Sent,
+    // Remaining send_room was smaller than total_len (records a writable
+    // episode so Event.Writable fires once room reaches max_refused), or TX
+    // pool allocation failed (returns Full without calling record_refused_send).
     Full,
+    // Combined write length exceeded HOST_LOOP_MAX_SEND (65536 bytes).
     TooLarge,
+    // Slot is still in Connecting or PendingConnectFail; wait for Event.Opened
+    // (or Event.Closed) before sending.
     NotOpen,
+    // Invalid/closed handle, delivering_closed, Closing state, local write
+    // shutdown already called, or the underlying send failed with Closed/
+    // InvalidArgument (triggers teardown to Closing).
     Closed,
 }
 
+// Categorized outbound dial failure carried in CloseReason.ConnectFailed.
+// connect_failure_from_errno maps hardcoded Linux errno values (111, 110, 101,
+// 13, 12, 22); any other errno maps to Other for IPv6 or Refused for IPv4.
 enum ConnectFailure {
+    // Connection refused (errno 111, or default fallback for non-IPv6 errors).
     Refused,
+    // Dial deadline elapsed (connect_ms timer) or errno 110.
     TimedOut,
+    // Network unreachable (errno 101).
     Unreachable,
+    // Permission denied (errno 13).
     Denied,
+    // Out of kernel/socket resources (errno 12).
     NoResources,
+    // Address failed parse_numeric_endpoint or link_connect returned
+    // InvalidArgument (or errno 22).
     BadAddress,
+    // Draining/closed loop, other IPv6 errno, or unmapped dial failure.
     Other,
 }
 
+// Terminal cause reported in Event.Closed.why.
+// Defined by the goose-io v0.1 contract; note that IdleTimeout and
+// HalfCloseTimeout are never emitted by HostLoop in net/goose_io.goose.
 enum CloseReason {
+    // Clean peer EOF teardown (after keep_open_on_eof is false or write_shut_sent).
     PeerClosed,
+    // Abrupt close without prior PeerEof (including ECONNRESET 104 / EPIPE 32
+    // or broken pipe during TX flush).
     PeerReset,
+    // Outbound dial failed before opening; inspect kind for details.
     ConnectFailed { kind: ConnectFailure },
+    // Part of the goose-io v0.1 contract for idle timeouts; not emitted by
+    // HostLoop in this file.
     IdleTimeout,
+    // Part of the goose-io v0.1 contract for half-close timeouts; not emitted
+    // by HostLoop in this file.
     HalfCloseTimeout,
+    // Closed or reset locally via close(io, link) or reset(io, link).
     Local,
+    // Aborted because stop(io, grace_ms) grace deadline expired.
     Shutdown,
+    // Closed because paused RX overflowed HOST_LOOP_MAX_PAUSED_RX (1 MiB) or
+    // paused RX buffer allocation failed.
     Error,
+    // Non-portable OS error code (emitted by record_raw_host_close for
+    // non-zero last_errno values other than 104 and 32).
     LoopSpecific { code: i32 },
 }
 
@@ -118,12 +158,24 @@ inline fn is_portable(r: CloseReason) -> bool {
     };
 }
 
+// Failure classification stored in ListenError.kind returned by listen.
+// Package-local enum; Denied is part of the goose-io v0.1 contract but is not
+// currently returned by classify_listen_failure or listen in this file.
 enum ListenErrorKind {
+    // Listener bound and registered successfully.
     None,
+    // Port conflict detected by has_conflicting_listener_port, or heuristic
+    // match in classify_listen_failure (IPv4 127.0.0.1/0.0.0.0, port >= 1024).
     AddressInUse,
+    // Address failed parse_numeric_endpoint or link_listen returned
+    // InvalidArgument.
     BadAddress,
+    // Part of the goose-io v0.1 contract for permission errors; not emitted
+    // by HostLoop in this file.
     Denied,
+    // link_listen returned BufferFull or LimitExceeded.
     NoResources,
+    // Loop draining/closed or any other bind failure.
     Other,
 }
 
@@ -136,13 +188,30 @@ inline fn failed(e: ListenError) -> bool {
     return e.kind != ListenErrorKind.None;
 }
 
+// Event delivered to the serve callback on each HostLoop pass.
+// Link events carry (link, tag, user); Tick and PassEnd are loop-level events
+// (is_link_event returns false, and tag_of/user_of/link_of return zero values).
 enum Event {
+    // New inbound accepted socket (listener is valid) or completed outbound
+    // dial / virtual pair endpoint (listener is zero).
     Opened { link: Link, tag: u16, user: u32, listener: Listener },
+    // Inbound payload slice valid only until the next poll pass; copy it if
+    // needed past the callback.
     Data { link: Link, tag: u16, user: u32, bytes: const u8[:] },
+    // Previously refused send (SendStatus.Full) now has enough send_room for
+    // the largest refused write in the episode.
     Writable { link: Link, tag: u16, user: u32 },
+    // Peer closed its write side. After this callback, HostLoop closes the
+    // slot unless keep_open_on_eof is true and write_shut_sent is false.
     PeerEof { link: Link, tag: u16, user: u32 },
+    // Final event for link. After this callback, the slot is finalized and
+    // recycled with an incremented generation.
     Closed { link: Link, tag: u16, user: u32, why: CloseReason },
+    // Loop timer event fired when a periodic (100 ms) or tick_by deadline is
+    // due. Suppressed once Draining with zero active slots.
     Tick { now_ms: i64 },
+    // Emitted once at the end of a pass if at least one link event was
+    // delivered during that pass.
     PassEnd,
 }
 
@@ -253,8 +322,12 @@ fn require_inspection<Io>(io: Io&) {
 
 // ---- Strict Numeric Endpoint Parser ----------------------------------------
 
+// Controls whether parse_endpoint_port, parse_bracketed_ipv6_endpoint, and
+// parse_numeric_endpoint accept port 0 (ephemeral bind) or require 1..65535.
 enum EndpointPortRule {
+    // Require port in 1..65535 (used by dial).
     NonZeroOnly,
+    // Permit port 0 in addition to 1..65535 (used by listen and parse_address).
     AllowZero,
 }
 
@@ -369,17 +442,35 @@ fn parse_address(raw: const u8[:]) -> Address, bool {
 
 // ---- HostLoop Internal Slot, Coalescing Byte Pool & Staging State ----------
 
+// Run state of HostLoop in the goose-io adapter.
+// Distinct from LoopState (Created/Running/Stopped) in net/event_loop.goose:
+// HostLoop uses Draining for graceful shutdown until active_slot_count hits 0
+// or grace_deadline_ms expires, and resets back to Idle in reset_loop_session.
 enum LoopRunState {
+    // Initial state before serve starts, or after reset_loop_session completes.
     Idle,
+    // Set when serve begins if previously Idle; accepts new listeners and dials.
     Running,
+    // Set by stop(io, grace_ms); stops listeners, rejects new dials/virtual
+    // pairs, and exits serve once active_slot_count == 0 or grace expires.
     Draining,
 }
 
+// Internal lifecycle state of an AdapterSlot in HostLoop.
+// Distinct from LinkSlotState (in io_host_internal.goose): AdapterSlot has
+// PendingConnectFail for deferred dial errors and no Listening state (listeners
+// live in HostLoop.listeners). Default is Free.
 enum AdapterSlotState {
+    // Unallocated slot sitting on free_slots.
     Free,
+    // Dial failed synchronously; deferred until sweep_pass_deadlines moves it
+    // to Closing so Event.Closed fires on the next pass.
     PendingConnectFail,
+    // Outbound connect or deferred virtual/sync-open handshake awaiting Opened.
     Connecting,
+    // Active connection permitted to exchange data, pause RX, and half-close.
     Open,
+    // Slot draining TX or waiting to emit Event.Closed before recycling.
     Closing,
 }
 
@@ -405,8 +496,13 @@ struct PoolSpan {
     active: bool = false,
 }
 
+// Selects which PoolSpan field (tx or rx) release_slot_span clears and
+// returns to the HostLoop coalescing byte pool.
 enum SpanKind {
+    // Outbound queued write buffer (AdapterSlot.tx).
     Tx,
+    // Stashed inbound bytes buffered while user_rx_paused is true
+    // (AdapterSlot.rx).
     Rx,
 }
 
@@ -1500,18 +1596,34 @@ fn sweep_pass_deadlines(io: HostLoop&, cur_ms: i64) {
     }
 }
 
+// Internal state machine phase walked by step_pass_phase_once inside a single
+// HostLoop serve pass. Default on a fresh PassCursor is DeferredSlots.
 enum PassPhase {
+    // Emit deferred Opened, unpaused RX Data, paused PeerEof, and Writable
+    // events scheduled on adapter slots.
     DeferredSlots,
+    // Drain raw events harvested from net::link_poll_dispatch into PollBatch.
     RawEvents,
+    // Emit Event.Closed for Closing slots whose ready_to_close flag is set.
     ReadyCloses,
+    // Emit Event.PassEnd if any link event was delivered during this pass.
     PassEndPhase,
+    // Emit Event.Tick when a user tick_by or periodic 100 ms deadline is due.
     TickPhase,
+    // End-of-pass sentinel terminating the next_pass_event loop.
     Done,
 }
 
+// Deferred slot mutation executed by after_pass_event immediately after the
+// serve callback returns from an Event.
 enum PostEventHook {
+    // No post-callback action required.
     None,
+    // After Event.PeerEof: start graceful close unless keep_open_on_eof is true
+    // and write_shut_sent is still false.
     AfterPeerEof,
+    // After Event.Closed: call finalize_closed_slot to release buffers and
+    // recycle the slot with an incremented generation.
     AfterClosed,
 }
 

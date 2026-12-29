@@ -288,10 +288,16 @@ inline fn clear_inframe_utf8_state(ws: realtime::WebSocketSession&) {
     ws.inframe_utf8_state = 0;
 }
 
+// Position of a completed WebSocket text frame within a message (used by
+// `validate_complete_frame_text_utf8` to finalize or carry over incremental UTF-8 DFA state).
 enum WsTextFramePhase {
+    // First frame (`FIN = 0`) of a fragmented text message; leaves DFA state open.
     FragStart,
+    // Unfragmented text frame (`FIN = 1`, no active fragment); finalizes UTF-8 check.
     SingleFin,
+    // Middle continuation frame (`FIN = 0`); updates DFA state without requiring codepoint end.
     ContNonFin,
+    // Final continuation frame (`FIN = 1`); finalizes UTF-8 DFA and rejects truncated sequences.
     ContFin,
 }
 

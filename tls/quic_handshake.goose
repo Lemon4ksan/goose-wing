@@ -59,25 +59,47 @@ const QUIC_ED25519_SPKI_PREFIX: const u8[12] = [
     0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
+// Internal stage of a QUIC TLS 1.3 server handshake slot (`QuicTlsServerSlot`).
+// `WaitClientHello1`, `WaitSniCredentials`, and `WaitClientHello2` operate on `Initial` CRYPTO;
+// `WaitClientCert`, `WaitClientCertVerify`, and `WaitClientFinished` operate on `Handshake` CRYPTO.
 enum QuicSrvStage {
+    // Initial state awaiting ClientHello1 on `QuicTlsLevel.Initial`.
     WaitClientHello1,
+    // ClientHello1 SNI parsed with `defer_sni = true`; waiting for caller to supply credentials.
     WaitSniCredentials,
+    // HelloRetryRequest was emitted on `Initial`; awaiting ClientHello2 on `QuicTlsLevel.Initial`.
     WaitClientHello2,
+    // Server requested RawPublicKey client auth and awaits client Certificate on `Handshake`.
     WaitClientCert,
+    // Server received client RPK Certificate and awaits client CertificateVerify on `Handshake`.
     WaitClientCertVerify,
+    // Server awaits client Finished on `Handshake`.
     WaitClientFinished,
+    // Handshake completed; 1-RTT secrets queued for caller installation.
     Established,
+    // Terminal error state; `last_alert` holds the failure alert and secrets were wiped.
     Failed,
 }
 
+// Internal stage of a QUIC TLS 1.3 client handshake slot (`QuicTlsClientSlot`).
+// `WaitServerHello` consumes `Initial` CRYPTO; `WaitEE`, `WaitCert`, `WaitCV`, and
+// `WaitServerFinished` consume `Handshake` CRYPTO; `Established` accepts post-HS tickets on `Application`.
 enum QuicCliStage {
+    // Slot allocated; `quic_tls_client_start` has not emitted ClientHello yet.
     Init,
+    // ClientHello (or ClientHello2 after HRR) emitted; awaiting ServerHello/HRR on `Initial`.
     WaitServerHello,
+    // ServerHello processed; awaiting EncryptedExtensions on `Handshake`.
     WaitEE,
+    // EncryptedExtensions processed (full handshake); awaiting Certificate on `Handshake`.
     WaitCert,
+    // Certificate processed; awaiting CertificateVerify on `Handshake`.
     WaitCV,
+    // Awaiting server Finished on `Handshake` (entered directly after EE in PSK mode).
     WaitServerFinished,
+    // Handshake completed; post-handshake NewSessionTicket messages allowed on `Application`.
     Established,
+    // Terminal error state; `last_alert` holds the failure alert and secrets were wiped.
     Failed,
 }
 
@@ -1609,6 +1631,7 @@ fn drain_quic_tx_buf<B>(buf: B&, out: u8[>..]&) -> i64 {
 }
 
 // Drains outbound server CRYPTO stream bytes at `level` into `out`, returning bytes appended.
+// Serves `Initial`, `Handshake`, and `Application` (returns 0 for `EarlyData` or invalid handle).
 fn quic_tls_server_drain_crypto(
     srv:   QuicTlsServer&,
     level: QuicTlsLevel,
@@ -2554,6 +2577,9 @@ fn is_valid_quic_cli_open_params(
 }
 
 // Opens an RFC 9001 QUIC TLS 1.3 client context from an existing `ClientHandshakeConfig`.
+// Unlike `quic_tls_client_open`, validates `verify_mode` against `server_cert_type` (rejecting RPK
+// verify modes with X.509 or missing/invalid `expected_peer_spki` for `VerifyRawPublicKeyMatch`)
+// and preserves `cfg.use_system_roots` and client credential fields.
 fn quic_tls_client_open_with_config(
     cfg:             const ClientHandshakeConfig&,
     alpn_wire:       const u8[:],
@@ -2630,6 +2656,9 @@ fn quic_tls_client_open_with_config(
 }
 
 // Opens an RFC 9001 QUIC TLS 1.3 client context with SNI, ALPN, `0x0039` parameters, and trust PEM.
+// Sets `use_system_roots = (trust_pem.len == 0)` and leaves `server_cert_type` at `X509`.
+// Unlike `quic_tls_client_open_with_config`, does not reject RPK `verify_mode` values at open time;
+// use `quic_tls_client_open_with_config` for RPK, custom trust stores, CRLs, or client certs.
 fn quic_tls_client_open(
     server_name:     const u8[:],
     alpn_wire:       const u8[:],
@@ -2907,6 +2936,8 @@ fn quic_tls_client_provide_crypto(
 }
 
 // Drains outbound client CRYPTO stream bytes at `level` into `out`, returning bytes appended.
+// Unlike `quic_tls_server_drain_crypto`, only serves `Initial` and `Handshake` (returns 0 for
+// `Application`, `EarlyData`, or an invalid handle).
 fn quic_tls_client_drain_crypto(
     cli:   QuicTlsClient&,
     level: QuicTlsLevel,

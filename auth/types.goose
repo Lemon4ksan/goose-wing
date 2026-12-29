@@ -41,12 +41,22 @@ struct DeviceAuthResponse {
     interval_sec:              i64       = rfc::DEFAULT_DEVICE_POLL_INTERVAL_SEC,
 }
 
+// DevicePollStatus reports the outcome of one OAuth 2.0 Device Authorization Grant poll request
+// (RFC 8628 Section 3.5). Pass it to step_device_poll_interval to compute the next wait time and
+// whether to keep polling.
 enum DevicePollStatus {
+    // User authorized the device; access_token (and optional refresh_token) are populated. Stop polling.
     Granted,
+    // User has not finished approving on the second device yet. Keep polling at the same interval.
     AuthorizationPending,
+    // Server asked the client to back off. step_device_poll_interval adds 5 seconds (capped at max_backoff_sec).
     SlowDown,
+    // User or authorization server denied the request. Stop polling; do not retry the same device_code.
     AccessDenied,
+    // The device_code expired before approval. Stop polling and start a new device authorization request.
     ExpiredToken,
+    // Network error, parse failure, or unrecognized error code (parse_device_poll_error returns
+    // TransportError with ok = false). step_device_poll_interval doubles the interval up to max_backoff_sec.
     TransportError,
 }
 
@@ -114,9 +124,15 @@ struct PkcePair {
 
 // ---- OAuth 2.0 Introspection & Revocation (RFC 7662 / RFC 7009) ----------
 
+// TokenTypeHint tells an OAuth 2.0 introspection (RFC 7662) or revocation (RFC 7009) endpoint
+// which kind of token is being submitted so it can skip searching unrelated token stores.
+// It is only an optimization hint: the server still checks both token types if the hint is wrong.
 enum TokenTypeHint {
+    // Omit token_type_hint from the form body.
     None,
+    // Send token_type_hint=access_token.
     AccessToken,
+    // Send token_type_hint=refresh_token.
     RefreshToken,
 }
 
@@ -142,41 +158,84 @@ const MAX_JWT_TOKEN_LEN:          i64 = 16384;
 const MAX_JWT_HEADER_PART_LEN:    i64 = 1365;
 const MAX_JWT_CLAIMS_PART_LEN:    i64 = 8192;
 
+// JwtAlg names the JWS/JWT signing algorithm declared in the JOSE "alg" header or expected by
+// JwtValidationOptions.expected_alg.
+//
+// In practice, HS* uses a shared secret (symmetric), EdDSA/ES* use small asymmetric elliptic-curve
+// signatures, and RS*/PS* use larger RSA keys (PS* uses randomized PSS padding). Always pin
+// expected_alg to the algorithm your issuer actually signs with to prevent alg-confusion attacks.
 enum JwtAlg {
-    Unspecified, // Omitted in key/options (RFC 7517 §4.4)
-    None,        // Explicit "none" algorithm (RFC 7518 §3.6, disallowed by default per RFC 8725 §3.1)
-    HS256,       // HMAC using SHA-256 (RFC 7518 Section 3.2)
-    HS384,       // HMAC using SHA-384
-    HS512,       // HMAC using SHA-512
-    EdDSA,       // Ed25519 digital signature (RFC 8037 Section 3.1)
-    ES256,       // ECDSA using P-256 and SHA-256 (RFC 7518 Section 3.4)
-    ES384,       // ECDSA using P-384 and SHA-384 (RFC 7518 Section 3.4)
-    RS256,       // RSASSA-PKCS1-v1_5 using SHA-256 (RFC 7518 Section 3.3)
-    RS384,       // RSASSA-PKCS1-v1_5 using SHA-384 (RFC 7518 Section 3.3)
-    RS512,       // RSASSA-PKCS1-v1_5 using SHA-512 (RFC 7518 Section 3.3)
-    PS256,       // RSASSA-PSS using SHA-256 and MGF1 with SHA-256 (RFC 7518 Section 3.5)
-    PS384,       // RSASSA-PSS using SHA-384 and MGF1 with SHA-384 (RFC 7518 Section 3.5)
-    PS512,       // RSASSA-PSS using SHA-512 and MGF1 with SHA-512 (RFC 7518 Section 3.5)
-    Unknown,     // Unsupported or unrecognized algorithm (RFC 7515 §4.1.1)
+    // "alg" was omitted in a JWK or options struct (RFC 7517 Section 4.4).
+    Unspecified,
+    // Explicit "none" (unsigned JWT, RFC 7518 Section 3.6). Rejected unless allow_none_alg is true
+    // (RFC 8725 Section 3.1).
+    None,
+    // Symmetric HMAC with SHA-256 (RFC 7518 Section 3.2). Both signer and verifier hold the secret.
+    HS256,
+    // Symmetric HMAC with SHA-384 (RFC 7518 Section 3.2).
+    HS384,
+    // Symmetric HMAC with SHA-512 (RFC 7518 Section 3.2).
+    HS512,
+    // Asymmetric Ed25519 signature (RFC 8037 Section 3.1). Deterministic; no nonce-reuse risk.
+    EdDSA,
+    // Asymmetric ECDSA over P-256 with SHA-256 (RFC 7518 Section 3.4).
+    ES256,
+    // Asymmetric ECDSA over P-384 with SHA-384 (RFC 7518 Section 3.4).
+    ES384,
+    // Asymmetric RSASSA-PKCS1-v1_5 with SHA-256 (RFC 7518 Section 3.3). Widely supported legacy RSA.
+    RS256,
+    // Asymmetric RSASSA-PKCS1-v1_5 with SHA-384 (RFC 7518 Section 3.3).
+    RS384,
+    // Asymmetric RSASSA-PKCS1-v1_5 with SHA-512 (RFC 7518 Section 3.3).
+    RS512,
+    // Asymmetric RSASSA-PSS with SHA-256 and MGF1-SHA-256 (RFC 7518 Section 3.5).
+    PS256,
+    // Asymmetric RSASSA-PSS with SHA-384 and MGF1-SHA-384 (RFC 7518 Section 3.5).
+    PS384,
+    // Asymmetric RSASSA-PSS with SHA-512 and MGF1-SHA-512 (RFC 7518 Section 3.5).
+    PS512,
+    // Unrecognized or unsupported "alg" string (RFC 7515 Section 4.1.1). Verifiers reject it.
+    Unknown,
 }
 
+// JwtError reports why JWT parsing or verification failed (JwtError.None on success).
+// Return HTTP 401 for token-level failures in web APIs; keep the exact reason in server logs only
+// if you do not want to reveal issuer/audience expectations to callers.
 enum JwtError {
+    // Parsing and all enabled checks passed.
     None,
-    MalformedToken,            // Missing dots, wrong part count (must be exactly 3 parts)
-    InvalidBase64,             // Base64URL decoding failed
-    InvalidHeaderJson,         // Header JSON could not be parsed
-    InvalidClaimsJson,         // Claims JSON could not be parsed
-    UnsupportedAlgorithm,      // Unknown algorithm or 'none' when not explicitly allowed
-    AlgorithmMismatch,         // Token header alg does not match expected verification alg
-    SignatureInvalid,          // Cryptographic signature check failed
-    TokenExpired,              // exp claim is before now - leeway
-    TokenNotYetValid,          // nbf claim is after now + leeway
-    IssuerMismatch,            // iss claim does not match expected issuer
-    AudienceMismatch,          // aud claim does not match expected audience
-    SubjectMismatch,           // sub claim does not match expected subject
-    KeyNotFound,               // kid requested by token not found in JWKS
-    CriticalHeaderUnsupported, // crit header contains unsupported param (RFC 7515 §4.1.11 / RFC 8725 §3.8)
-    TypeMismatch,              // typ header does not match expected type (RFC 8725 §3.11 / RFC 9068)
+    // Wrong dot-separated structure (compact JWS requires exactly 3 parts: header.claims.sig).
+    MalformedToken,
+    // One of the base64url segments failed decoding (or contained invalid characters/padding).
+    InvalidBase64,
+    // The decoded JOSE header is not valid JSON or failed header field checks.
+    InvalidHeaderJson,
+    // The decoded payload is not valid JSON or failed claims field checks.
+    InvalidClaimsJson,
+    // Header "alg" is Unknown/unsupported, or "none" when allow_none_alg is false.
+    UnsupportedAlgorithm,
+    // Header "alg" is valid, but does not match expected_alg or the resolved JWK's key type.
+    AlgorithmMismatch,
+    // Cryptographic signature or HMAC verification failed.
+    SignatureInvalid,
+    // Token is past exp (accounting for leeway_seconds or min_remaining_ttl_seconds), or exp is
+    // missing when require_exp is true.
+    TokenExpired,
+    // nbf is in the future beyond now + leeway_seconds (or missing when require_nbf is true).
+    TokenNotYetValid,
+    // iss claim does not match expected_issuer / allowed_issuers.
+    IssuerMismatch,
+    // aud claim does not match expected_audience / allowed_audiences (or is unexpectedly present).
+    AudienceMismatch,
+    // sub claim does not match expected_subject.
+    SubjectMismatch,
+    // No matching key in JWKS for the token's kid (or anonymous lookup failed because JWKS does
+    // not hold exactly one valid key overall, or that key has a non-empty kid).
+    KeyNotFound,
+    // Header "crit" lists an extension not present in supported_crit (or uses unsupported b64=false).
+    CriticalHeaderUnsupported,
+    // Header "typ" does not match expected_typ (RFC 8725 Section 3.11 / RFC 9068).
+    TypeMismatch,
 }
 
 struct CritParam {
@@ -250,12 +309,19 @@ struct JweHeader {
 
 // ---- JSON Web Keys & Key Sets (RFC 7517 / RFC 7518 / RFC 8037) -----------
 
+// JwkKeyType identifies the key family ("kty") stored in a JwksKey (RFC 7517 / RFC 7518 / RFC 8037).
+// It tells verifiers which public/symmetric fields of JwksKey are populated.
 enum JwkKeyType {
+    // Missing or unsupported "kty"; verify_jwt will not accept this key.
     Unknown,
-    OKP,    // Octet Key Pair (RFC 8037: Ed25519)
-    Oct,    // Symmetric Octet Sequence (RFC 7518: HMAC)
-    EC,     // Elliptic Curve (RFC 7518: ECDSA P-256)
-    RSA,    // RSA Key (RFC 7518: RSASSA-PKCS1-v1_5 / RSASSA-PSS)
+    // Octet Key Pair (RFC 8037): uses public_key for Ed25519 (EdDSA).
+    OKP,
+    // Symmetric octet sequence (RFC 7518): uses symmetric_key for HMAC (HS256/HS384/HS512).
+    Oct,
+    // Elliptic Curve (RFC 7518): uses crv, ec_x, and ec_y for ECDSA (ES256/ES384).
+    EC,
+    // RSA key (RFC 7518): uses rsa_n and rsa_e for RS* and PS* algorithms.
+    RSA,
 }
 
 const JWK_OP_SIGN:    u8 = 1;

@@ -191,7 +191,12 @@ fn canonicalize_route_path<B>(raw_path: const u8[:], out: B&) -> bool {
     return true;
 }
 
+// RouteMatchResult is the tagged lookup result returned by `RadixTree` and
+// `PackedRoute` matchers.
 enum RouteMatchResult {
+    // Path matched a registered route; carries handler ID and stage masks.
+    // `match_route` checks the method (falling back from HEAD to GET when no HEAD route is
+    // registered); `match_packed_route` takes no method and matches path only.
     Found {
         handler_id:   i32,
         entries_mask: u32,
@@ -199,8 +204,11 @@ enum RouteMatchResult {
         ingress_mask: u64,
         egress_mask:  u64,
     },
+    // No route matched the canonicalized path.
     NotFound,
+    // Path matched one or more routes under other methods; emit HTTP 405 with `Allow`.
     MethodNotAllowed { allow_header: u8[..64] },
+    // `OPTIONS *` matched global registered methods; emit HTTP 200/204 with `Allow`.
     OptionsStar { allow_header: u8[..64] },
 }
 

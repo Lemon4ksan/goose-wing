@@ -182,9 +182,14 @@ fn read_plaintext_handshake_record(
     return out_payload.try_set(raw_msg[..]);
 }
 
+// Dispatch action returned by `prepare_encrypted_fatal_alert_locked` so socket I/O runs after
+// releasing `TLS_LOCK_CIPHER_SLOTS`.
 enum AlertSendAction {
+    // Slot was invalid/stale, hard AEAD limit was reached, or sealing failed; send nothing.
     None,
+    // Slot uses Linux kTLS TX; send the 2-byte fatal alert via `smartnic_send_record`.
     SendKtls,
+    // Fatal alert ciphertext was sealed into `rec_buf` and `tx_seq` advanced; transmit it on the FD.
     SendCiphertext,
 }
 
@@ -257,9 +262,14 @@ fn send_encrypted_fatal_alert(
     }
 }
 
+// Dispatch action returned by `prepare_encrypted_record_locked` so socket writes run outside
+// `TLS_LOCK_CIPHER_SLOTS`.
 enum RecordSendPrep {
+    // Slot invalid/stale, payload too large, AEAD hard limit hit, or sealing failed; abort send.
     Invalid,
+    // Slot uses Linux kTLS TX; transmit plaintext via `write_all_transport` with `inner_type`.
     SendKtls,
+    // Record was sealed into `ct_buf` and `tx_seq` advanced; write `ct_buf[..sealed_len]` to the FD.
     SendCiphertext,
 }
 
@@ -653,10 +663,16 @@ fn fetch_and_unseal_rx_record(
     return dec_len;
 }
 
+// Action returned by `apply_rx_alert_locked` after updating cipher-slot state for an incoming
+// decrypted TLS 1.3 alert record.
 enum RxAlertAction {
+    // Non-fatal warning `user_canceled` within the 4-alert cap; keep reading records.
     Continue,
+    // Valid `close_notify` received; slot marked `peer_closed` for clean EOF return (0).
     CloseClean,
+    // Terminate read with -1 without sending a return alert (stale slot or peer-sent fatal alert).
     FatalLocal,
+    // Terminate read with -1 after sending the returned fatal alert (malformed/unexpected alert).
     FatalSend,
 }
 

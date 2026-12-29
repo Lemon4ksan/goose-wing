@@ -273,35 +273,137 @@ const HPACK_STATIC_VALS: const u8[:][62] = [
 ];
 
 // Protocol, framing, limit, and lifecycle errors returned by spar codecs.
+// Distinct from `core::IoError`: represents HTTP/1.1, HTTP/2, and HPACK rules rather than socket
+// errors. Mapped to HTTP/2 wire codes and HTTP/1.1 statuses in `spar/effect.goose`.
 enum ProtoError {
+    // No error occurred. Non-fatal (`is_fatal_proto_err` returns false).
     None,
+    // More wire bytes are required to complete the current line or frame. Non-fatal.
     Incomplete,
+    // Malformed chunk framing or syntax error emitted by `spar/h1.goose`. Maps to H2
+    // `PROTOCOL_ERROR` (0x01) and HTTP 400.
     BadFrame,
+    // Invalid HTTP/2 frame length or payload exceeding `H2_DEFAULT_MAX_FRAME`. Maps to
+    // `FRAME_SIZE_ERROR` (0x06) and HTTP 400.
     FrameSize,
+    // Flow-control window underflow or overflow (RFC 9113 Section 6.9). Maps to
+    // `FLOW_CONTROL_ERROR` (0x03) and HTTP 400.
     FlowControl,
+    // General HTTP/1.1 or HTTP/2 protocol violation (unexpected frame, pseudo-header order, etc.).
+    // Maps to `PROTOCOL_ERROR` (0x01) and HTTP 400.
     ProtocolError,
+    // HPACK decoding failure (bad index, Huffman EOS/padding, late table-size update, etc.).
+    // Maps to `COMPRESSION_ERROR` (0x09) and HTTP 400.
     CompressionError,
+    // Conflicting `Content-Length` and `Transfer-Encoding` headers (request smuggling defense).
+    // Maps to `PROTOCOL_ERROR` (0x01) and HTTP 400.
     SmuggleClTe,
+    // Duplicate `Host` header detected by `quill_push_validated`. Maps to `PROTOCOL_ERROR` and 400.
     DuplicateHost,
+    // Invalid header name, value, target, status, or missing required `Host` header.
     InvalidHeader,
+    // Header count, wire/scratch size, or HPACK list size exceeded configured cap.
+    // Maps to `ENHANCE_YOUR_CALM` (0x0B) and HTTP 431.
     HeadersTooLarge,
+    // Send-side only in `spar/h1.goose`: `h1_on_send_data` received more bytes than the declared
+    // outbound `Content-Length` (`tx_body_rem`). Maps to `ENHANCE_YOUR_CALM` (0x0B) and HTTP 413.
     BodyTooLarge,
+    // Inbound RST_STREAM or forced stream-reject flood exceeded the GCRA budget (CVE-2023-44487 /
+    // CVE-2025-8671). Maps to `ENHANCE_YOUR_CALM` (0x0B) and HTTP 429.
     RapidReset,
+    // Consecutive CONTINUATION frames exceeded `max_cont_frames`. Maps to `ENHANCE_YOUR_CALM` / 431.
     ContinuationFlood,
+    // Header (H1 Slowloris) or CONTINUATION (H2) deadline expired. Maps to `SETTINGS_TIMEOUT`
+    // (0x04) in H2 and HTTP 408 in H1.
     Timeout,
+    // Peer closed the transport cleanly or sent GOAWAY. Maps to `NO_ERROR` (0x00) and status 0.
     PeerClosed,
+    // Caller-supplied `out` slice could not hold the full outbound frame or head without truncating.
+    // Maps to `INTERNAL_ERROR` (0x02) and HTTP 500.
     OutputFull,
 }
 
+// Well-known HTTP/1.1 and HTTP/2 header names recognized by Quill's 64-slot minimal perfect hash.
+// Slots 0..37 correspond to bits in `Quill.known_mask`; `Unknown` maps to sentinel `63`.
 enum KnownId {
-    Method, Scheme, Authority, Path, Status, Protocol, // 0..5 pseudo
-    Host, ContentLength, TransferEncoding, Connection, KeepAlive,
-    Upgrade, ProxyConnection, TE, Trailer, Expect,     // 6..15 framing/hop
-    ContentType, Accept, AcceptEncoding, Authorization, ProxyAuthorization,
-    Cookie, SetCookie, UserAgent, Server, Date, CacheControl, ETag,
-    Location, Origin, Referer, Vary, Range, ContentEncoding,
-    ContentRange, LastModified, IfNoneMatch, Via,      // 16..37 common
-    Unknown,                                           // sentinel (63 in u8)
+    // Pseudo-header `:method` (slot 0).
+    Method,
+    // Pseudo-header `:scheme` (slot 1).
+    Scheme,
+    // Pseudo-header `:authority` (slot 2).
+    Authority,
+    // Pseudo-header `:path` (slot 3).
+    Path,
+    // Pseudo-header `:status` (slot 4).
+    Status,
+    // Pseudo-header `:protocol` (slot 5, RFC 8441 extended CONNECT).
+    Protocol,
+    // Header `host` (slot 6).
+    Host,
+    // Header `content-length` (slot 7).
+    ContentLength,
+    // Header `transfer-encoding` (slot 8, hop-by-hop).
+    TransferEncoding,
+    // Header `connection` (slot 9, hop-by-hop).
+    Connection,
+    // Header `keep-alive` (slot 10, hop-by-hop).
+    KeepAlive,
+    // Header `upgrade` (slot 11, hop-by-hop).
+    Upgrade,
+    // Header `proxy-connection` (slot 12, hop-by-hop).
+    ProxyConnection,
+    // Header `te` (slot 13, hop-by-hop; H2 allows only `trailers` in requests).
+    TE,
+    // Header `trailer` (slot 14).
+    Trailer,
+    // Header `expect` (slot 15).
+    Expect,
+    // Header `content-type` (slot 16).
+    ContentType,
+    // Header `accept` (slot 17).
+    Accept,
+    // Header `accept-encoding` (slot 18).
+    AcceptEncoding,
+    // Header `authorization` (slot 19, marked `QUILL_FLAG_NEVER_INDEX`).
+    Authorization,
+    // Header `proxy-authorization` (slot 20, marked `QUILL_FLAG_NEVER_INDEX`).
+    ProxyAuthorization,
+    // Header `cookie` (slot 21, marked `QUILL_FLAG_NEVER_INDEX`).
+    Cookie,
+    // Header `set-cookie` (slot 22, marked `QUILL_FLAG_NEVER_INDEX`).
+    SetCookie,
+    // Header `user-agent` (slot 23).
+    UserAgent,
+    // Header `server` (slot 24).
+    Server,
+    // Header `date` (slot 25).
+    Date,
+    // Header `cache-control` (slot 26).
+    CacheControl,
+    // Header `etag` (slot 27).
+    ETag,
+    // Header `location` (slot 28).
+    Location,
+    // Header `origin` (slot 29).
+    Origin,
+    // Header `referer` (slot 30).
+    Referer,
+    // Header `vary` (slot 31).
+    Vary,
+    // Header `range` (slot 32).
+    Range,
+    // Header `content-encoding` (slot 33).
+    ContentEncoding,
+    // Header `content-range` (slot 34).
+    ContentRange,
+    // Header `last-modified` (slot 35).
+    LastModified,
+    // Header `if-none-match` (slot 36).
+    IfNoneMatch,
+    // Header `via` (slot 37).
+    Via,
+    // Header name not in the 38-entry MPH table. Encoded as `KNOWN_ID_UNKNOWN` (63) in `u8`.
+    Unknown,
 }
 
 // 12 B packed entry (128 entries = 1,536 B).

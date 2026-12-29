@@ -1105,8 +1105,12 @@ inline fn h3_release_tx_slot(state: H3EdgeServerState&, idx: i64) {
     tx = H3PendingTxStream { .. };
 }
 
+// H3EdgeWriteMode controls whether bytes written or queued on an HTTP/3 server QUIC
+// stream represent non-final control data or a final response carrying QUIC `FIN`.
 enum H3EdgeWriteMode {
+    // Emit control stream bytes without setting `FIN` or incrementing `served`.
     ControlNoFin,
+    // Emit response bytes with `FIN = true` and increment `served` once fully flushed.
     ResponseFin,
 }
 
@@ -1260,8 +1264,12 @@ inline fn h3_cleanup_edge_state(state: H3EdgeServerState&) {
     }
 }
 
+// H3QpackStreamKind selects which unidirectional HTTP/3 QPACK stream is peeked or
+// consumed by `h3_peek_qpack_kind` and `h3_consume_qpack_kind` (RFC 9204).
 enum H3QpackStreamKind {
+    // QPACK encoder instruction stream (`h3_edge_peek/consume_qpack_encoder`).
     Encoder,
+    // QPACK decoder instruction stream (`h3_edge_peek/consume_qpack_decoder`).
     Decoder,
 }
 

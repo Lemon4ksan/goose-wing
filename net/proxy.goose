@@ -21,13 +21,26 @@ import core;
 
 namespace core = wing_core;
 
+// Protocol scheme of a single proxy hop in ProxyServer and ProxyChain.
+// Unlike PoolScheme (which identifies origin URL schemes) or Transport (which
+// describes direct/tunneled wire framing), ProxyScheme names the client-to-proxy
+// protocol configured on a forwarding route. Default value on ProxyServer is
+// Direct. In net/proxy.goose, only Direct is inspected directly (by
+// new_single_proxy_chain to set is_direct); callers handle hop dialing.
 enum ProxyScheme {
+    // No proxy hop; connect directly to the origin host.
     Direct,
+    // Plaintext HTTP proxy (CONNECT tunnel for TLS or absolute-form request).
     Http,
+    // HTTP proxy reached over TLS (HTTPS proxy tunnel).
     Https,
+    // SOCKS4 proxy with client-side DNS resolution.
     Socks4,
+    // SOCKS4a proxy forwarding domain names for proxy-side DNS resolution.
     Socks4a,
+    // SOCKS5 proxy (RFC 1928) with client-side DNS or IP target addressing.
     Socks5,
+    // SOCKS5 proxy forwarding domain names for proxy-side DNS resolution.
     Socks5h,
 }
 

@@ -353,9 +353,14 @@ fn try_serialize_response_headers_list<B>(
     return true;
 }
 
+// FastCtSerializeResult reports whether `try_serialize_http1_fast_single_ct` handled
+// a 200 OK single-`Content-Type` HTTP/1.1 header block using pre-baked prefix buffers.
 enum FastCtSerializeResult {
+    // Request did not match fast-path preconditions; fall back to full serializer.
     NotHandled,
+    // Pre-baked status line and headers were written completely into `out_wire`.
     Ok,
+    // Output buffer lacked space; `out_wire` was rolled back to `saved_len`.
     Overflow,
 }
 

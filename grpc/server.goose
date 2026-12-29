@@ -133,16 +133,27 @@ fn is_deadline_exceeded(ctx: const ServerContext&, now_mono_ns: u64) -> bool {
 
 // ---- Service & Method Registry ------------------------------------------
 
+// gRPC method cardinality registered in ServerDispatcher.methods. Default is Unary.
+// Used during dispatch to reject mismatched dispatcher entrypoints.
 enum MethodType {
+    // Single request message, single response message.
     Unary,
+    // Stream of request messages, single response message.
     ClientStreaming,
+    // Single request message, stream of response messages.
     ServerStreaming,
+    // Independent streams of request and response messages.
     BidiStreaming,
 }
 
+// Idempotency level of a registered gRPC method (protobuf idempotency_level).
+// Default on MethodEntry is Default. Connect unary GET requests are only permitted for NoSideEffects.
 enum Idempotency {
+    // Side effects unknown. Connect unary GET returns HTTP 405 (POST required).
     Default,
+    // Safe to retry without extra side effects. Connect unary GET still returns HTTP 405 here.
     Idempotent,
+    // Read-only / no side effects. Required to allow Connect unary GET requests.
     NoSideEffects,
 }
 
@@ -1230,13 +1241,26 @@ fn dispatch_client_streaming_stage<Stage>(
 
 // ---- Bidirectional Streaming LPM Coordinator -----------------------------
 
+// HTTP/2 stream lifecycle state tracked on grpc::H2Stream (RFC 9113 Section 5.1).
+// Distinct from spar/h2.goose H2StreamState. Default on H2Stream is Open.
+// In grpc/server.goose, bidi dispatchers only check Open and HalfClosedRemote; the other
+// variants are defined for RFC 9113 state-table symmetry and are not transitioned here.
 enum H2StreamState {
+    // Initial state before any headers are sent or received.
     Idle,
+    // Reserved locally via PUSH_PROMISE. Not used by gRPC server dispatch.
     ReservedLocal,
+    // Reserved remotely via PUSH_PROMISE. Not used by gRPC server dispatch.
     ReservedRemote,
+    // Both directions open. Bidi dispatchers accept inbound messages without invoking on_bidi_end.
     Open,
+    // Local side sent END_STREAM; remote may still send. Rejected by bidi dispatchers.
     HalfClosedLocal,
+    // Remote side sent END_STREAM. dispatch_bidi_streaming_stage drains messages and invokes
+    // on_bidi_end; the function-based dispatch_bidi_streaming accepts HalfClosedRemote without
+    // invoking on_bidi_end.
     HalfClosedRemote,
+    // Stream terminated in both directions. Rejected by bidi dispatchers.
     Closed,
 }
 

@@ -88,9 +88,14 @@ const QUIC_EP_RETRY_MAX_AGE_NS:     u64 = 10000000000;   // RFC 9000 §8.1.3 bou
 const QUIC_EP_NEW_TOKEN_MAX_AGE_NS: u64 = 86400000000000; // 24h NEW_TOKEN lifetime
 const QUIC_EP_CLOSE_MIN_RETRY_NS:   u64 = 5000000;    // Min Closing CONNECTION_CLOSE retransmit interval (5ms)
 
+// QuicEndpointCredsKind selects the default server TLS credential format configured on
+// QuicEndpointCreds. Default is None (no preconfigured credentials; per-SNI callback required).
 enum QuicEndpointCredsKind {
+    // No default credentials; incoming connections emit NeedCredentials for per-SNI setup.
     None,
+    // PEM-encoded X.509 certificate chain and private key (cert_pem / key_pem).
     X509Pem,
+    // Raw Public Key (Ed25519 SPKI DER + 32-byte priv_seed + optional client_auth policy).
     Rpk,
 }
 
@@ -119,21 +124,41 @@ struct QuicEndpointConfig {
     default_creds:             QuicEndpointCreds = QuicEndpointCreds { .. },
 }
 
+// QuicEndpointEventKind classifies events delivered by quic_endpoint_poll_event for the
+// bidirectional QuicEndpoint (client and server). Superset of QuicServerEventKind adding
+// QAD, NAT traversal, migration, datagram, and multipath events. Default is None.
+// Note: NeedCredentials, HandshakeComplete, StreamReadable, StreamReset, and ConnectionClosed
+// are non-reclaimable under pool pressure; the remaining event kinds may be reclaimed.
 enum QuicEndpointEventKind {
+    // Empty/no-event sentinel value (default in QuicEndpointEvent).
     None,
+    // Server TLS needs credentials for `sni` via quic_endpoint_set_credentials_{pem,rpk}.
     NeedCredentials,
+    // Handshake reached Established state (emitted once per connection).
     HandshakeComplete,
+    // Unread stream data or FIN is available on `stream_id`.
     StreamReadable,
+    // Peer sent either RESET_STREAM or STOP_SENDING on `stream_id`; poll advances ResetRead.
     StreamReset,
+    // Connection entered closing/draining/closed with `error_code` (and optional `tls_alert`).
     ConnectionClosed,
+    // Peer sent QAD OBSERVED_ADDRESS; tail-coalesced per conn_id when consecutive.
     ObservedAddress,
+    // Peer sent n0 ADD_ADDRESS advertising a candidate `(peer_ip, peer_port)` (seq in stream_id).
     NatAddAddress,
+    // Peer sent n0 REACH_OUT requesting a hole-punch probe toward `(peer_ip, peer_port)`.
     NatReachOut,
+    // Peer sent n0 REMOVE_ADDRESS withdrawing the sequence ID carried in `stream_id`.
     NatRemoveAddress,
+    // Path 0 completed migration to `(peer_ip, peer_port)`; not counted in pending_addr_events.
     PathMigrated,
+    // Peer sent an RFC 9221 DATAGRAM frame on `path_id` with bytes in `data`.
     DatagramReceived,
+    // Multipath path_id > 0 completed PATH_CHALLENGE/RESPONSE validation and became Active.
     PathOpened,
+    // Peer changed remote path status on `path_id` (new value in `path_status`).
     PathStatusChanged,
+    // Peer sent PATH_ABANDON on `path_id` (error code in `error_code`).
     PathAbandoned,
 }
 
@@ -251,46 +276,86 @@ struct QuicEpEndpointSlot {
 // Quirk(quic-bool-collapse-map): Resolved - 23 bool fields collapsed into 8 enum/mask fields
 // (creds_state, hs_phase, close_state+close_kind, key_discard_mask, ack_pending_mask,
 // path_probe_state, dplpmtud_state, flow_tx_mask); 13 orthogonal bool fields remain.
+// QuicEpCredsState tracks per-connection server TLS credential provisioning inside QuicEpConnSlot.
+// Collapsed from bool flags (see Quirk above). Default is None.
 enum QuicEpCredsState {
+    // TLS has not requested per-SNI credentials yet.
     None,
+    // TLS returned NeedSniCredentials; NeedCredentials event still needs to be queued.
     Needed,
+    // NeedCredentials event was queued; waiting for app to call set_credentials_{pem,rpk}.
     Emitted,
+    // App supplied credentials (or alert error path triggered); no longer pending.
     Ready,
 }
 
+// QuicEpHandshakePhase encodes the combined state of handshake confirmation,
+// HandshakeComplete event delivery, and server HANDSHAKE_DONE queueing.
+// Default in QuicEpConnSlot is InProgress.
 enum QuicEpHandshakePhase {
+    // Handshake not yet confirmed; HandshakeComplete not emitted; HANDSHAKE_DONE not queued.
     InProgress,
+    // HandshakeComplete emitted, but handshake is not yet marked confirmed.
     CompleteEmitted,
+    // Confirmed; HandshakeComplete event pending emit; no HANDSHAKE_DONE queued.
     ConfirmedPendingEmit,
+    // Server confirmed with HANDSHAKE_DONE queued; HandshakeComplete event pending emit.
     ConfirmedQueuedDone,
+    // Confirmed and HandshakeComplete emitted; no HANDSHAKE_DONE currently queued.
     ConfirmedEmitted,
+    // Server confirmed, HandshakeComplete emitted, and HANDSHAKE_DONE queued.
     ConfirmedEmittedDone,
 }
 
+// QuicEpCloseState tracks local close initiation, CONNECTION_CLOSE TX queueing,
+// and ConnectionClosed event emission for a QuicEpConnSlot. Default is Open.
 enum QuicEpCloseState {
+    // Connection is not closing yet.
     Open,
+    // Close initiated; neither CONNECTION_CLOSE TX nor ConnectionClosed event is pending.
     Initiated,
+    // CONNECTION_CLOSE TX is pending; ConnectionClosed event has not been emitted yet.
     PendingTx,
+    // ConnectionClosed event was emitted; no CONNECTION_CLOSE TX is currently pending.
     EventEmitted,
+    // Both CONNECTION_CLOSE TX and ConnectionClosed event emission have occurred/are active.
     PendingTxAndEventEmitted,
 }
 
+// QuicEpCloseKind records whether a locally queued CONNECTION_CLOSE carries a transport
+// error code (0x1c) or an application error code (0x1d). Default is Transport.
 enum QuicEpCloseKind {
+    // Transport error frame (0x1c, RFC 9000 Section 19.19).
     Transport,
+    // Application error frame (0x1d); downgraded to QUIC_ERR_APPLICATION_ERROR pre-1-RTT.
     App,
 }
 
+// QuicEpPathProbeState tracks active path validation probe state for a QuicEpConnSlot.
+// Default is Idle. Note: ChallengeActive is checked in encode_ep_path_frames and tests,
+// but current production code only assigns ChallengeProbing, OverrideProbing, and Idle.
 enum QuicEpPathProbeState {
+    // No path probe is active or overriding the next TX target.
     Idle,
+    // Legacy/guarded state for sending a PATH_CHALLENGE inside encode_ep_path_frames.
     ChallengeActive,
+    // Probe packet needs to be built by try_emit_ep_probe_packet.
     ChallengeProbing,
+    // Sealed probe packet is ready; directs try_poll_ep_conn_tx to use ProbePath target once.
     OverrideProbing,
 }
 
+// QuicEpDplpmtudState tracks endpoint-level scheduling of DPLPMTUD probe packets for a
+// QuicEpConnSlot. Distinct from DplpmtudState (dplpmtud.goose), which models RFC 8899
+// MTU discovery states (Base/Search/SearchComplete/Error). Default is Idle.
 enum QuicEpDplpmtudState {
+    // No DPLPMTUD probe is queued or awaiting ACK/loss.
     Idle,
+    // A new probe should be emitted when a 1-RTT builder slot is free.
     ProbePending,
+    // A DPLPMTUD probe packet is currently in flight.
     ProbeInFlight,
+    // A probe is already in flight and another probe is queued behind it.
     PendingAndInFlight,
 }
 
@@ -1050,10 +1115,16 @@ fn zeroize_and_free_ep_conn_slot(c_idx: i64) {
 }
 // ---- Single-Namespace CID Demultiplexing & Connection Slot Init ----------
 
+// QuicEpCidLookup controls which connection IDs ep_cid_matches_conn accepts during
+// connection demultiplexing in find_ep_conn_by_dcid.
 enum QuicEpCidLookup {
+    // Initial long-header lookup: matches active scid, alt_scids, and server original_dcid.
     Initial,
+    // Non-Initial long-header lookup (Handshake/0-RTT): matches scid and alt_scids only.
     LongOther,
+    // Short-header (1-RTT) lookup: matches scid, alt_scids, and multipath path_id > 0 local_cid.
     Short,
+    // Unfiltered lookup: matches scid, alt_scids, multipath local_cid, and server original_dcid.
     Any,
 }
 
@@ -5415,9 +5486,14 @@ fn poll_ep_stateless_tx(
     return true;
 }
 
+// QuicEpTxTargetMode tells select_ep_conn_tx_target which destination address to emit
+// for an already-built datagram in try_poll_ep_conn_tx.
 enum QuicEpTxTargetMode {
+    // Default path destination (tx_override_path_id if set, otherwise connection peer_ip/port).
     Primary,
+    // Candidate migration probing_path remote_addr (used when OverrideProbing is active).
     ProbePath,
+    // Source address of the pending PATH_CHALLENGE whose PATH_RESPONSE was just serialized.
     PathResp,
 }
 

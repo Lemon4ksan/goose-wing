@@ -312,9 +312,14 @@ fn process_akamai_wire_frame(
     return true;
 }
 
+// Per-frame outcome returned by step_akamai_wire_frame while scanning HTTP/2 client preface frames.
+// Signals whether to keep reading setup frames, stop at the first request frame, or abort.
 enum AkamaiWireStep {
+    // Valid setup frame (SETTINGS, WINDOW_UPDATE, PRIORITY, or ignored frame) was consumed. Keep stepping.
     Continue,
+    // Encountered HEADERS or DATA frame. Cursor stays positioned at the frame header so callers can proceed.
     StopAtRequest,
+    // Frame header was invalid, truncated in cur.buf, or failed Akamai/RFC 9113 payload validation.
     Invalid,
 }
 

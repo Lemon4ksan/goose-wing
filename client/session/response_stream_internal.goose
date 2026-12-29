@@ -741,9 +741,17 @@ fn try_pop_buffered_h2_frame<B>(
     return true, true;
 }
 
+// H2FrameReadMode controls which buffer/queue sources `read_h2_frame_abortable` checks
+// before reading more bytes from the socket. Default is `MuxWithQueued`.
 enum H2FrameReadMode {
+    // Checks `stream.rx_buf` first, then the per-stream mux queue, then the shared raw
+    // mux RX buffer (falling back to `stream.rx_buf` if no valid HPACK/mux slot exists).
     MuxWithQueued,
+    // Skips `stream.rx_buf` and the per-stream mux queue so `CONTINUATION` frames are
+    // read directly from the shared raw mux RX buffer in wire order.
     MuxRawOnly,
+    // Forces reading solely through `stream.rx_buf`, bypassing mux buffers even when
+    // `conn.hpack_slot` is valid (currently no internal call site passes this mode).
     PrivateBufOnly,
 }
 

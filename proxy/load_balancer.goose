@@ -45,11 +45,19 @@ struct UpstreamTlsConfig {
 
 const DEFAULT_UPSTREAM_TLS: UpstreamTlsConfig = UpstreamTlsConfig { .. };
 
+// LbPolicy selects the backend selection algorithm used by `select_upstream_with_key`
+// on an `UpstreamCluster`. Default is `RoundRobin`.
 enum LbPolicy {
+    // Cycles sequentially across selectable healthy targets.
     RoundRobin,
+    // Power-of-two-random-choices weighted by `active_conns` vs `weight`.
     RandomTwoChoice,
+    // Picks the selectable target with the lowest active connection load.
     LeastConnections,
+    // Ketama CRC32 consistent hashing over `hash_key` (falls back to RoundRobin if
+    // `hash_key` is empty). Rebuilds `ketama_ring` automatically on target mutations.
     ConsistentHash,
+    // Dynamic GCD weighted round-robin backed by `cluster.dyn_balancer`.
     WeightedRoundRobin,
 }
 
@@ -62,9 +70,17 @@ struct KetamaRing {
     points: KetamaPoint[..1024] = [],
 }
 
+// UpstreamHealthState tracks the load-balancer circuit state on each `UpstreamTarget`.
+// Separate from `HealthState` in `proxy/health_check.goose`; synced by the health checker.
+// Default is `Up`.
 enum UpstreamHealthState {
+    // Target is healthy and eligible for dispatch (unless `draining` or ejected).
     Up,
+    // Circuit is open after failures; excluded until transitioned to `Probing` or `Up`.
     Down,
+    // Half-open recovery probe state: one failure trips back to `Down`, while consecutive
+    // successes return to `Up` at `target.healthy_threshold` (default 2; overridden to 1 in
+    // `record_upstream_success` when `!has_explicit_thresholds && cluster.max_fails > 0`).
     Probing,
 }
 
@@ -113,7 +129,8 @@ fn new_upstream_cluster(policy: LbPolicy = LbPolicy.RoundRobin, max_fails: i32 =
     };
 }
 
-// Registers an upstream backend target with optional TLS, SNI override, and HTTP/2 preference.
+// Registers an upstream backend target with optional TLS, SNI override, and HTTP/2
+// preference. Use `add_upstream_target` as the plaintext HTTP/1.1 shorthand.
 // Defense(upstream-host-nonempty): Rejects empty or delimiter-bearing hosts and port 0 before
 // registration; otherwise targets serialize invalid empty upstream authorities.
 fn add_upstream_target_tls(
@@ -194,7 +211,9 @@ inline fn evaluate_two_choice(
     return if load1 <= load2 { r1 } else { r2 };
 }
 
-// Selects next healthy upstream target index according to configured LbPolicy and optional routing key.
+// Selects next healthy upstream target index according to configured LbPolicy and optional
+// routing key. `select_upstream` calls this with `""` (which turns `ConsistentHash` into
+// `RoundRobin`).
 fn select_upstream_with_key(cluster: UpstreamCluster&, hash_key: const u8[:]) -> i32, bool {
     guard !cluster.circuit_open else { return proxy_internal::NO_UPSTREAM_TARGET, false; }
     let n = cluster.targets.len as i32;
@@ -352,7 +371,9 @@ fn release_upstream_connection(cluster: UpstreamCluster&, target_idx: i32) {
     }
 }
 
-// Records an active or passive health probe result on `target` and evaluates flapping hysteresis.
+// Records an active or passive health probe result on a standalone `UpstreamTarget`
+// without updating `cluster.circuit_open` or `cluster.dyn_balancer`. Use
+// `record_upstream_success` / `record_upstream_failure` when updating cluster-level state.
 // Requires `unhealthy_threshold` consecutive failures to trip Down, and `healthy_threshold`
 // consecutive successes in Half-Open (`Probing`) state to close the circuit back to Up.
 fn record_probe_result(target: UpstreamTarget&, probe_ok: bool) -> UpstreamHealthState {

@@ -1126,9 +1126,14 @@ inline fn drain_pipelined_pipe_http1<Stage, B>(
     return true;
 }
 
+// ProxyPrefaceStatus reports whether a connection's optional PROXY protocol preface
+// has been consumed in `resolve_pipe_proxy_preface`.
 enum ProxyPrefaceStatus {
+    // Preface is disabled, already parsed, or parsed with unread HTTP bytes remaining.
     Ready,
+    // Preface bytes are incomplete or no HTTP bytes follow yet; wait for more socket data.
     NeedMore,
+    // Malformed or disallowed PROXY protocol preface; caller should reject/close.
     Error,
 }
 
@@ -2123,9 +2128,16 @@ fn compute_static_file_etag(mf: core::MmapFile&, out_etag: u8[..64]&) -> bool {
     return out_etag.try_push('"');
 }
 
+// StaticRangeEmitKind selects the HTTP status line and body emission mode used by
+// `emit_static_wire_range` when serving memory-mapped static files.
 enum StaticRangeEmitKind {
+    // Emit `200 OK` with the full file contents.
     FullGet,
+    // Emit `206 Partial Content` with a `Content-Range` header and inclusive byte range
+    // `[start_off..end_inc + 1]` (`(end_inc - start_off) + 1` bytes when non-empty;
+    // e.g. `start_off = 0, end_inc = 0` emits 1 byte).
     PartialGet,
+    // Emit `200 OK` with `Content-Length` and headers only (no body bytes written).
     FullHead,
 }
 

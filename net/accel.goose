@@ -29,11 +29,28 @@ import .poller_internal;
 namespace core = wing_core;
 namespace net_internal = wing_net_internal;
 
+// Backend selection mode for ReactorAccelRuntime (net/accel.goose).
+// Auto picks the first supported native backend for the detected host OS in
+// order: IoUring (Linux), Rio (Windows), Kqueue (Darwin), else PollFallback.
+// Unlike TransportDriverKind (driver/types.goose), this enum only selects the
+// share-nothing reactor accelerator backend.
+// Default field value on ReactorAccelRuntime.mode is PollFallback until
+// reactor_init_accel succeeds.
 enum ReactorAccelMode {
+    // Picks the platform's preferred backend (IoUring, Rio, or Kqueue) and
+    // falls back to PollFallback (epoll/WSAPoll) if unavailable or open fails.
     Auto,
+    // Linux io_uring multishot accept/recv and slab-backed async send. Falls
+    // back to PollFallback if not on Linux or reactor_try_open_uring fails.
     IoUring,
+    // Windows Registered I/O (RIO) completion queues and registered buffer
+    // slab. Falls back to PollFallback if unavailable or open fails.
     Rio,
+    // Darwin kqueue readiness loop with batched EV_ADD/EV_DELETE changes.
+    // Falls back to PollFallback if not on Darwin or open fails.
     Kqueue,
+    // Portable readiness fallback using epoll_create/epoll_add/epoll_wait_direct
+    // (WSAPoll-backed on Windows). Used when native backends are skipped or fail.
     PollFallback,
 }
 
@@ -342,6 +359,10 @@ inline fn reactor_accel_slot_token(accel: const ReactorAccelRuntime&, slot: i64)
     return goose_core::shl_sat_u64(accel.slot_gen[slot], REACTOR_ACCEL_GEN_SHIFT) | (slot as u64);
 }
 
+// Resolves a packed (gen << 16 | slot) token against both active and
+// quarantined slots. Returns (slot, matched, is_quarantined). Use this when
+// draining async completions (such as RIO TX CQEs) that may arrive after a
+// slot was quarantined; use reactor_accel_match_token for live dispatch only.
 fn reactor_accel_match_any_token(
     accel: const ReactorAccelRuntime&,
     token: u64,
@@ -356,6 +377,10 @@ fn reactor_accel_match_any_token(
     return slot, true, is_quarantined;
 }
 
+// Resolves a packed (gen << 16 | slot) token only when slot_accel[slot] is
+// true and generation matches. Quarantined or inactive slots return (-1, false).
+// Call reactor_accel_match_any_token instead when draining completions for
+// slots that may already be in quarantine.
 fn reactor_accel_match_token(accel: const ReactorAccelRuntime&, token: u64) -> i64, bool {
     let slot = (token & REACTOR_ACCEL_SLOT_MASK) as i64;
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && accel.slot_accel[slot] else { return -1, false; }
@@ -611,6 +636,10 @@ inline fn reactor_clear_accel_slot_fields(accel: ReactorAccelRuntime&, slot: i64
     accel.slot_gen[slot] = next_reactor_slot_gen(accel.slot_gen[slot]);
 }
 
+// Clears a slot immediately when safe, or marks it quarantined and cancels
+// pending io_uring ops when IoUring/Rio still have inflight RX/TX work.
+// Returns true if the slot was cleared (or was an external slot >=
+// REACTOR_ACCEL_SLOTS whose gen table was bumped), or false if quarantined.
 fn reactor_quarantine_or_reset_slot(accel: ReactorAccelRuntime&, slot: i64) -> bool {
     if slot >= REACTOR_ACCEL_SLOTS {
         bump_ext_slot_gen(accel, slot);
@@ -962,6 +991,10 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
 
 // Attempts non-blocking async submission via RIO or io_uring without synchronous send fallback.
 // Returns true only when `wire` was accepted asynchronously into the driver ring.
+// Attempts non-blocking async submission via RIO or io_uring without
+// synchronous send fallback. Returns true only when wire was accepted
+// asynchronously into the driver ring; call reactor_submit_accel_tx if
+// synchronous fallback is desired when no async TX is already inflight.
 fn reactor_submit_accel_async_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && !accel.slot_quarantined[slot] else { return false; }
     if accel.mode == ReactorAccelMode.Rio && accel.slot_rio_rq[slot] != 0 {
@@ -971,6 +1004,10 @@ fn reactor_submit_accel_async_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i
     return can_uring && try_submit_uring_tx(accel, slot, conn, wire);
 }
 
+// Submits wire via RIO or io_uring when available, otherwise flushes staged
+// io_uring SQEs and falls back to bounded non-blocking tcp_send. Returns false
+// (without out-of-order send) if an io_uring SEND or notification is already
+// inflight on slot.
 fn reactor_submit_accel_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64, wire: const u8[:]) -> bool {
     guard slot >= 0 && slot < REACTOR_ACCEL_SLOTS && !accel.slot_quarantined[slot] else { return false; }
     if accel.mode == ReactorAccelMode.Rio && accel.slot_rio_rq[slot] != 0 {

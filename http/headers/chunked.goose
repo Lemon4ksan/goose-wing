@@ -25,20 +25,37 @@ namespace core = wing_core;
 namespace http_internal = wing_http_internal;
 namespace rfc = wing_rfc;
 
-// RFC 9112 Section 7.1: Chunked Transfer Coding & Smuggling Defense Diagnostics
+// RFC 9112 Section 7.1: Chunked Transfer Coding & Smuggling Defense Diagnostics.
+// Package-local error enum returned by the buffered chunked decoder (`decode_chunked_body*`)
+// and line/extension/trailer parsers; it differs from the streaming `ChunkFsmStatus` enum in
+// `http/headers/chunked_fsm.goose`, which reports coarse progress states instead of causes.
+// `None` indicates success; all other variants reject the message or signal truncation.
 enum ChunkedDecodeError {
+    // Decoding or validation succeeded with no error.
     None,
+    // Input slice was empty (`raw.len == 0`) when at least a terminating chunk was expected.
     EmptyInput,
+    // Chunk size line had no hex digits, an invalid character, or bad syntax before `;`.
     InvalidChunkSizeHex,
+    // Chunk size line ended with LF without a preceding CR (RFC 9112 Section 7.1).
     BareLfInChunkSize,
+    // Chunk payload terminator had a bare LF instead of CRLF; reject to stop framing desync.
     BareLfInChunkData,
+    // Trailer field line ended with a bare LF instead of CRLF (RFC 9112 Section 7.1.2).
     BareLfInTrailer,
+    // Chunk extension syntax was invalid or exceeded the 1024-byte extension line cap.
     InvalidChunkExtension,
+    // Hex chunk size exceeded 16 significant digits or overflowed 64 bits.
     ChunkSizeOverflow,
+    // Decoded chunked body exceeded `MAX_CHUNKED_BODY_BYTES` (10 MiB).
     BodyTooLarge,
+    // Input ended before the terminating `0\r\n...\r\n` sequence or chunk payload completed.
     UnexpectedEof,
+    // Bytes immediately following chunk payload were not CRLF (and not a bare LF).
     MalformedChunkEnding,
+    // Trailer failed name/value syntax, exceeded 16 fields or 4096 B, or named a forbidden field.
     DisallowedTrailer,
+    // Framing overhead reached >= 100 KiB and > 75% of wire bytes (micro-chunk DoS guard).
     ExcessiveFramingOverhead,
 }
 
@@ -245,6 +262,7 @@ fn parse_chunked_trailers_with_out(
 }
 
 // Parses chunked trailers discarding output fields.
+// Call `parse_chunked_trailers_with_out` instead when the caller needs decoded trailer entries.
 //
 // Example:
 //   raw = "\r\n", cursor = 0
@@ -338,6 +356,8 @@ fn decode_chunked_body_with_trailers(
 
 // Decodes a chunked transfer-encoded payload into out_body (RFC 9112 Section 7.1).
 // Chunk size lines and data chunks must end with CRLF; bare LF returns an error.
+// Call `decode_chunked_body_with_trailers` when the caller needs decoded trailers or the
+// consumed byte count from `raw`.
 //
 // Example:
 //   raw = "4\r\nWiki\r\n0\r\n\r\n"

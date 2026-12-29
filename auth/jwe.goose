@@ -752,9 +752,15 @@ inline fn jwe_ecdh_agree_open_p384(
     return ok_ss && z_out.try_set(ss[..]);
 }
 
+// JweEcdhCurve selects the elliptic curve allowed when opening an ECDH-ES JWE header
+// (RFC 7518 Section 4.6 / RFC 8037). jwe_ecdh_agree_open rejects tokens whose epk.kty/epk.crv do
+// not match expected_crv.
 enum JweEcdhCurve {
+    // NIST P-256 (kty="EC", crv="P-256"); 32-byte recipient private key.
     P256,
+    // NIST P-384 (kty="EC", crv="P-384"); 48-byte recipient private key.
     P384,
+    // Curve25519 key agreement (kty="OKP", crv="X25519"); 32-byte recipient private key, no epk.y.
     X25519,
 }
 

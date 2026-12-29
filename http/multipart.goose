@@ -29,16 +29,29 @@ var g_multipart_boundary_counter: i64 = 0;
 
 // ---- multipart errors & options --------------------------------------------
 
+// Package-local error enum returned by buffered (`parse_multipart`) and streaming
+// (`init_multipart_stream_parser`, `feed_multipart_stream`, `finish_multipart_stream`)
+// multipart/form-data parsers (RFC 7578, RFC 2046). `None` indicates success.
 enum MultipartError {
+    // Operation succeeded with no error.
     None,
+    // Body slice was empty when parsing a buffered multipart message.
     EmptyInput,
+    // Unquoted boundary length was outside 1..70 characters (RFC 2046 Section 5.1.1).
     InvalidBoundaryLength,      // outside 1..70 characters (RFC 2046 Section 5.1.1)
+    // Boundary failed quoting rules or contained disallowed boundary characters.
     InvalidBoundaryCharacters,
+    // Initial `--<boundary>` delimiter was not found within `max_preamble_bytes`.
     MissingBoundaryDelimiter,
+    // Input ended before the closing `--<boundary>--` delimiter or valid EOL arrived.
     PrematureEOF,
+    // Part count exceeded `MultipartOptions.max_parts`.
     ExceededMaxParts,
+    // Buffered memory or non-file part size exceeded `max_memory_bytes` / `max_non_file_field_bytes`.
     ExceededMaxMemory,
+    // Total payload or epilogue exceeded `max_payload_bytes` / `max_epilogue_bytes`.
     ExceededMaxPayload,
+    // Part headers failed HTTP syntax checks, exceeded caps, or used `Content-Transfer-Encoding`.
     InvalidPartHeaders,
 }
 
@@ -484,20 +497,38 @@ fn stream_multipart_finish<B>(sw: MultipartStreamWriter&, out: B&) -> bool {
     return true;
 }
 
+// Internal phase of the pull-based `MultipartStreamParser` state machine (RFC 7578).
+// Starts at `Preamble` and progresses through `PartHeaders` <-> `PartBody` until `Done` or
+// sticky `Failed` (where `last_error` records the `MultipartError`).
 enum MultipartStreamState {
+    // Searching for the initial `--<boundary>` delimiter inside `max_preamble_bytes`.
     Preamble,
+    // Checking for closing `--` or parsing the next part's header block.
     PartHeaders,
+    // Streaming body bytes until the next `\n--<boundary>` delimiter is matched.
     PartBody,
+    // Closing delimiter was reached cleanly; no more parts follow.
     Done,
+    // Terminal error state; subsequent feed/finish calls return `last_error`.
     Failed,
 }
 
+// Event returned by each pull step of `MultipartStreamParser`.
+// Unlike `MultipartStreamState` (stored parser phase), this enum tells the caller what to do
+// with the output parameters right now.
 enum MultipartStreamEvent {
+    // Need more input via `feed_multipart_stream` (or `finish_multipart_stream` at EOF).
     NeedMore,
+    // A new part's metadata and headers were populated in `out_part`; expect `PartData` next.
     PartHeader,
+    // `out_data` was cleared and replaced with the current chunk of the part body. Copy each chunk
+    // out before the next step if you need to accumulate the full body.
     PartData,
+    // The current part ended at its boundary delimiter; continue pulling for the next part or EOF.
     PartEnd,
+    // Closing `--<boundary>--` delimiter completed; stop polling.
     Complete,
+    // Parse or limit failure; inspect `parser.last_error` for the `MultipartError` cause.
     Error,
 }
 
@@ -956,13 +987,22 @@ fn parse_multipart(
 
 // ---- range requests and coalescing -----------------------------------------
 
+// Package-local error enum returned by `parse_range_header` (RFC 9110 Section 14.1.2).
+// `None` indicates success; callers typically map `Unsatisfiable` to HTTP 416.
 enum RangeError {
+    // Range header parsed and normalized successfully.
     None,
+    // Trimmed header value or range-spec list was empty.
     EmptyRange,
+    // Range unit prefix was not case-insensitive `bytes=` (only `bytes` is supported).
     InvalidUnit,                // Only 'bytes' is supported
+    // Range syntax or start/end ordering was invalid.
     MalformedRange,
+    // No requested interval overlapped `[0, resource_length - 1]` (respond 416).
     Unsatisfiable,              // 416 Range Not Satisfiable
+    // Header exceeded 1024 B or had more intervals than `max_ranges` (default 16).
     ExceededMaxRanges,          // > 16 ranges
+    // Empty comma-separated elements exceeded the DoS ceiling.
     TooManyEmptyElements,       // Ceiling on empty commas
 }
 
@@ -970,9 +1010,14 @@ fn is_ok(err: RangeError) -> bool {
     return err == RangeError.None;
 }
 
+// Syntactic shape of a single RFC 9110 Section 14.1.2 byte-range-spec before normalization.
+// Defaults to `Explicit` in `RangeSpec`.
 enum RangeForm {
+    // Closed byte interval `first-last` (e.g. `bytes=0-999`).
     Explicit,                   // bytes=0-999
+    // Open-ended interval `first-` through EOF (e.g. `bytes=5000-`).
     OpenPrefix,                 // bytes=5000-
+    // Suffix-length interval `-suffix-length` from EOF (e.g. `bytes=-500`).
     Suffix,                     // bytes=-500
 }
 

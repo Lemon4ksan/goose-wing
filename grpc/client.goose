@@ -577,9 +577,18 @@ fn read_stream_message<B>(stream: ClientStream&, out: B&, out_compressed: bool&)
 
 // ---- Live HTTP/2 Streaming Session Helpers -------------------------------
 
+// Result of a single non-fatal-capable HTTP/2 read poll inside read_client_h2_step.
+// Callers continue polling on IdleTimeout (preserving streams with no deadline) and abort on Error.
 enum ClientReadStepStatus {
+    // Bytes were received, appended to stream.rx_buf, and drained through HTTP/2 framing.
     Ok,
+    // recv_slice timed out before deadline_mono_ns elapsed; keepalive PING may have been sent.
+    // Long-lived streams should continue polling rather than closing.
     IdleTimeout,
+    // Deadline exceeded, transport/EOF error, keepalive PING send failure, or H2 framing error.
+    // Some H2 framing paths (for example, unexpected CONTINUATION) return Error while leaving
+    // stream.status as Ok; receive callers must finalize failure status (mark_client_stream_recv_failed
+    // maps Ok to Internal, not Unavailable).
     Error,
 }
 

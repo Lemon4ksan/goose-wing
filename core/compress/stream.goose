@@ -24,20 +24,44 @@ import core.compress.brotli;
 
 // ---- flush modes & container formats ---------------------------------------
 
+// Controls how much buffered state `ZStreamCompressor` emits during a `zstream_write` call.
+// Codec support differs: Brotli accepts only `NoFlush` and `Finish` (other modes return false),
+// and Zstd treats every mode other than `NoFlush` as a frame-emission trigger.
 enum FlushMode {
+    // Buffers or encodes incrementally without emitting a flush marker or finishing the stream.
     NoFlush,
+    // DEFLATE: treated identically to `SyncFlush` (emits 00 00 FF FF sync marker).
+    // Zstd: emits pending bytes as a frame. Brotli: rejected (returns false).
     PartialFlush,
+    // DEFLATE: byte-aligns and emits the 4-byte sync flush marker (00 00 FF FF).
+    // Zstd: emits pending bytes as a frame. Brotli: rejected (returns false).
     SyncFlush,
+    // Emits a sync marker (DEFLATE) or pending frame (Zstd) and resets history/dictionary state
+    // (`window_len = 0` and clears `dict`). Brotli: rejected (returns false).
     FullFlush,
+    // Emits final block/frame and container trailer, then marks `is_finished = true`.
+    // Subsequent writes fail until a new compressor is constructed.
     Finish,
 }
 
+// Identifies the compression framing container for `ZStreamCompressor` and `ZStreamDecompressor`.
+// Default varies by type: `new_zstream_compressor` defaults to `Raw` (and maps `Auto` to `Zstd`),
+// while `new_zstream_decompressor` defaults to `Auto`.
 enum ContainerFormat {
+    // Unframed DEFLATE bitstream (RFC 1951) with no header or trailer checksum.
+    // Also returned by `detect_container_format` as the fallback when no magic matches.
     Raw,
+    // Zlib wrapper (RFC 1950) with 2-byte CMF/FLG header, optional FDICT, and Adler-32 trailer.
     Zlib,
+    // Gzip wrapper (RFC 1952) with 10+ byte header, CRC32/ISIZE trailer, and multi-member support.
     Gzip,
+    // Zstandard frame format (magic 0xFD2FB528 LE). Default compressor choice for `Auto`.
     Zstd,
+    // Brotli compressed format. Never returned by `detect_container_format` because Brotli has
+    // no fixed magic prefix; callers must specify `Brotli` explicitly when decompressing.
     Brotli,
+    // Sentinel asking the API to select a format automatically: compressor resolves to `Zstd`,
+    // decompressor sniffs magic bytes in `in_buf` once enough bytes arrive.
     Auto,
 }
 
@@ -49,7 +73,8 @@ const ZSTREAM_MAX_IN_BUF_BYTES:        i64 = 16777216;
 const ZSTREAM_MAX_PENDING_BYTES:       i64 = 4194304;
 const ZSTREAM_MAX_BROTLI_SOURCE_BYTES: i64 = 15728640;
 
-// Auto-detects the container format of a compressed byte stream.
+// Auto-detects Zstd, Gzip, or Zlib from leading magic bytes; falls back to `ContainerFormat.Raw`.
+// Never returns `Brotli` (no fixed magic bytes) or `Auto`. Requires >= 6 bytes to recognize Zlib.
 fn detect_container_format(src: const u8[:]) -> ContainerFormat {
     if src.len >= 4 {
         let magic = goose_core::read_le_u32(src, 0);
@@ -90,6 +115,8 @@ struct ZStreamCompressor {
     pending:        u8[>..]         = [],
 }
 
+// Creates a streaming compressor. Unlike `new_zstream_decompressor` (which defaults to `Auto`),
+// this defaults to `Raw` and rewrites `ContainerFormat.Auto` to `ContainerFormat.Zstd`.
 fn new_zstream_compressor(format: ContainerFormat = ContainerFormat.Raw, level: i32 = 6) -> ZStreamCompressor {
     let eff_fmt = if format == ContainerFormat.Auto { ContainerFormat.Zstd } else { format };
     return ZStreamCompressor { format: eff_fmt, level: level, .. };
@@ -335,6 +362,9 @@ fn zstream_write_deflate<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, 
     return true;
 }
 
+// Compresses `chunk` into `out` according to `s.format` and `flush`.
+// Returns false if `s.is_finished` is already true, if `flush` is unsupported for Brotli, or on
+// output/buffer failure (rolling back compressor state and `out` to their pre-call lengths).
 fn zstream_write<B>(s: ZStreamCompressor&, chunk: const u8[:], out: B&, flush: FlushMode = FlushMode.NoFlush) -> bool {
     guard !s.is_finished else { return false; }
     if s.format == ContainerFormat.Zstd || s.format == ContainerFormat.Auto {
@@ -721,6 +751,8 @@ fn zstream_step_decompress_loop<B>(
 
 // Resumable streaming decompression feeding arbitrary byte chunks (from 1 byte to multi-KB TCP slices).
 // Buffers incoming data, rolls back partial blocks on truncation, and enforces output quota guard.
+// Pass `max_output_bytes = -1` to disable the explicit quota; fixed `out` capacity still applies.
+// After `is_finished` is true, non-empty writes resume only for Gzip and Zstd (others error).
 fn zstream_decompress_write_limit<B>(
     d:                ZStreamDecompressor&,
     chunk:            const u8[:],

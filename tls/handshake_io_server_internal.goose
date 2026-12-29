@@ -97,14 +97,24 @@ fn verify_client_cert_and_signature(
     return verify_cv_sig_with_min_rsa(sig_scheme, sig_bytes, leaf_pub, cv_msg_buf[..cv_len]);
 }
 
+// Controls whether `parse_server_client_hello` may request a HelloRetryRequest (RFC 8446 Section 4.1.4)
+// when ClientHello carries no supported `key_share` entry.
 enum ServerHrrMode {
+    // Select a mutually supported group from `supported_groups` and set `needs_hrr = true`.
     Allow,
+    // Fail negotiation instead of selecting an HRR group when no offered `key_share` matches.
     Reject,
 }
 
+// Controls how `parse_server_client_hello` evaluates a ClientHello `pre_shared_key` extension
+// (RFC 8446 Section 4.2.11). Unlike `ServerPskLookupMode`, this also includes a `DisableResumption`
+// mode that still enforces extension positioning and syntax without matching tickets.
 enum ServerPskPolicy {
+    // Look up offered tickets in both the stateful cache and stateless STEK decryption path.
     AllowResumption,
+    // Decrypt offered tickets via stateless STEK keys only (skip stateful cache lookup).
     AllowStatelessOnly,
+    // Never resume via PSK, but still validate `pre_shared_key` is last and well-formed.
     DisableResumption,
 }
 
@@ -389,6 +399,8 @@ fn parse_server_client_hello(
 }
 
 // Parses a TLS 1.3 ClientHello message for server-side negotiation (RFC 8446 Section 4.1.2).
+// Narrower than `parse_server_client_hello`: rejects HRR and non-X25519 key shares. Supports
+// SHA-256 and SHA-384 PSKs (unlike `parse_client_hello_for_server_sni` / `_for_server`).
 //
 // Example:
 //   payload = [0x01, 0x00, 0x00, 0x46, 0x03, 0x03, ...0x13, 0x01...]
@@ -466,6 +478,10 @@ fn tls_setup_server_cipher_slot(
     tls_populate_cipher_slot_keys(slot, true, cipher_suite, key_len_u16, ks, s_ap_key, s_ap_iv, c_ap_key, c_ap_iv);
 }
 
+// Narrower wrapper over `parse_client_hello_for_server_full` that also extracts SNI.
+// Unlike `parse_server_client_hello`, it rejects HRR and non-X25519 key shares, and restricts
+// resumed PSKs to SHA-256 (32-byte secret). Call `parse_client_hello_for_server_full` for SHA-384
+// suites or `parse_server_client_hello` for P-256/P-384/PQ/HRR negotiation.
 //
 // Example:
 //   payload = [0x01, 0x00, 0x00, 0x46, 0x03, 0x03, 0x00, 0x13, 0x01]

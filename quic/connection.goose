@@ -40,12 +40,21 @@ namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
+// QuicConnState tracks the high-level lifecycle of a QuicConnection (RFC 9000 Section 10).
+// QuicConnection defaults to Initial. Closing, Draining, and Closed are all treated as
+// closing/closed by quic_conn_is_closing_or_closed.
 enum QuicConnState {
+    // Initial handshake phase before TLS Handshake keys/frames advance the connection.
     Initial,
+    // TLS handshake is in progress; Handshake keys may be installed.
     Handshake,
+    // Handshake completed; 1-RTT application data and key updates are permitted.
     Established,
+    // Local close() or error triggered; endpoint may still retransmit CONNECTION_CLOSE.
     Closing,
+    // Peer CONNECTION_CLOSE received; silently absorbs late packets until drain timeout.
     Draining,
+    // Connection fully terminated and ready for slot reclamation.
     Closed,
 }
 
@@ -55,25 +64,47 @@ struct ProcessResult {
     needs_ack: bool = false,
 }
 
+// QuicSentChunkKind classifies a tracked outbound frame inside QuicSentChunk so ACK
+// retirement and loss retransmission know how to match sibling chunks and requeue state
+// in endpoint.goose and server_endpoint.goose. QuicSentChunk defaults to CryptoInitial.
 enum QuicSentChunkKind {
+    // Initial-space CRYPTO frame bytes (offset, length).
     CryptoInitial,
+    // Handshake-space CRYPTO frame bytes (offset, length).
     CryptoHandshake,
+    // Server HANDSHAKE_DONE frame (RFC 9000 Section 19.20).
     HandshakeDone,
+    // NEW_CONNECTION_ID frame (RFC 9000 Section 19.15).
     NewConnectionId,
+    // RETIRE_CONNECTION_ID frame (RFC 9000 Section 19.16).
     RetireConnectionId,
+    // STREAM frame range (stream_id, offset, length, fin).
     StreamData,
+    // Connection-level MAX_DATA update (val = new limit).
     MaxData,
+    // Per-stream MAX_STREAM_DATA update (stream_id, val = new limit).
     MaxStreamData,
+    // MAX_STREAMS bidirectional limit update (val = new limit).
     MaxStreamsBidi,
+    // MAX_STREAMS unidirectional limit update (val = new limit).
     MaxStreamsUni,
+    // RESET_STREAM frame (stream_id, val = error_code / final_size tracking).
     ResetStream,
+    // STOP_SENDING frame (stream_id).
     StopSending,
+    // Server NEW_TOKEN frame (stream_id = token id, val = sequence/match key).
     NewToken,
+    // Pending QAD OBSERVED_ADDRESS or n0 NAT traversal frame (stream_id = queue index, val = seq).
     NatFrame,
+    // Multipath PATH_ABANDON frame (stream_id = path_id, val = error_code).
     PathAbandon,
+    // Multipath PATH_STATUS_AVAILABLE / BACKUP frame (stream_id = path_id, val = status seq).
     PathStatus,
+    // Multipath PATH_NEW_CONNECTION_ID frame (stream_id = path_id, val = CID seq).
     PathNewConnectionId,
+    // Multipath PATH_RETIRE_CONNECTION_ID frame (stream_id = path_id, val = CID seq).
     PathRetireConnectionId,
+    // Multipath MAX_PATH_ID frame (val = max path_id).
     MaxPathId,
 }
 
@@ -198,7 +229,9 @@ fn new_client_connection(server_dcid: const u8[:], client_scid: const u8[:]) -> 
     return conn;
 }
 
-// RFC 9000 §8.1: Server anti-amplification limit (3x bytes received) and path capacity
+// RFC 9000 §8.1: Server anti-amplification limit (3x bytes received) and path capacity.
+// Enforces the connection-level server limit while !validated_address, otherwise delegates to
+// migration.active_path.can_send. Distinct from Pacer.can_send (bbr.goose).
 fn can_send(conn: const QuicConnection&, bytes: u64) -> bool {
     guard !conn.validated_address && conn.role == QuicRole.Server else {
         return can_send(conn.migration.active_path, bytes);
@@ -616,6 +649,9 @@ fn discard_expired_prev_keys(conn: QuicConnection&, now_us: u64) {
 }
 
 // Advances a 1-RTT packet number space to the next RFC 9001 Section 6 Key Update phase.
+// Low-level space helper; callers on a QuicConnection should prefer
+// initiate_connection_key_update, which also checks Established state, key_phase parity,
+// and peer ACK confirmation before ratcheting.
 fn initiate_key_update(space: PnSpaceState&, version: u32 = rfc::QUIC_VERSION_1) -> bool {
     guard space.keys_installed && space.has_app_secret else { return false; }
     // RFC 9001 Section 6.1: Receiving a Key Update - Wait for ACK of current phase before updating again.
@@ -673,6 +709,8 @@ inline fn build_sealed_packet_bytes(
 }
 
 // Seals and applies RFC 9001 Header Protection to a QUIC packet payload in `space`.
+// Does NOT increment `space.aead_encrypted_packets`; use seal_packet_tracked if you are not
+// separately calling record_sent to track AEAD confidentiality limits.
 fn seal_packet<B>(
     space:     const PnSpaceState&,
     hdr:       const QuicHeader&,
@@ -729,6 +767,8 @@ fn seal_packet_tracked<B>(
 }
 
 // Processes a single QUIC packet slice inside a coalesced datagram, also returning the matched path ID.
+// Same as process_coalesced_packet, except callers handling multipath packets also receive
+// `out_path_id` for per-path PN/ACK/migration routing.
 fn process_coalesced_packet_on_path(
     conn:        QuicConnection&,
     pkt_slice:   const u8[:],

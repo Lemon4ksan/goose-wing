@@ -29,9 +29,19 @@ namespace net_internal = wing_net_internal;
 const EVENT_LOOP_MAX_BUFFERS: i64 = 64;
 const CONNECTION_BUFFER_CAP:  i64 = 4096;
 
+// Lifecycle state of the buffered EventLoop (net/event_loop.goose).
+// Unlike LoopRunState in goose_io.goose (which also distinguishes Paused),
+// LoopState tracks only initial creation, active polling, and terminal stop.
+// Default value on EventLoop.state is Created.
 enum LoopState {
+    // Initial state returned by new_event_loop before run_loop_once or
+    // poll_events has been called. Registration and task deferral are allowed.
     Created,
+    // Set on the first call to run_loop_once or poll_events and kept while
+    // the loop remains active.
     Running,
+    // Terminal state set by close_event_loop. Registration, timer, poll, and
+    // deferred-task calls become no-ops returning false or 0.
     Stopped,
 }
 
@@ -223,7 +233,10 @@ inline fn flush_ready_write_connection(ev_loop: EventLoop&, tag: u64) {
     }
 }
 
-// Runs a single non-blocking event loop iteration, dispatching harvested events to handler
+// Runs a single poll iteration, flushes ready writes on live OS sockets, and
+// invokes HandlerFn for each ready event (stopping early if the handler closes
+// the loop). Sets state to Running. Unlike poll_events, this owns write
+// flushing and callback dispatch; poll_events only fills out_events.
 fn run_loop_once<HandlerFn: fn(u64, const core::PollReadyEvent&, EventLoop&)>(
     ev_loop:    EventLoop&,
     timeout_ms: i64,
@@ -305,6 +318,9 @@ fn cancel_timer(ev_loop: EventLoop&, timer_id: u64) -> bool {
     return cancel_timer(ev_loop.poller, timer_id);
 }
 
+// Fills out_events from the underlying Poller and advances state to Running.
+// Does not auto-flush write_buf or invoke callbacks; use run_loop_once for
+// integrated write flushing and HandlerFn dispatch.
 fn poll_events(
     ev_loop:    EventLoop&,
     timeout_ms: i64,

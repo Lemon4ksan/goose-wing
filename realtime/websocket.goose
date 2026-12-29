@@ -329,12 +329,19 @@ fn parse_close_payload(payload: const u8[:]) -> u16, const u8[:], bool {
 
 // ---- High-Level Ergonomic WebSocket Client Session -----------------------
 
-// Backpressure and Send Status Codes (uWebSockets pattern)
+// Backpressure and send outcome codes returned by `WebSocketSession` send helpers (uWebSockets
+// pattern). Callers should check for `Dropped` or `Closed` to stop sending or tear down the link.
 enum WsSendStatus {
-    Success,      // Sent immediately or queued below backpressure threshold
-    Backpressure, // Queued successfully, but socket has active backpressure (buffered_amount > 0)
-    Dropped,      // Message dropped because max_backpressure limit was exceeded
-    Closed,       // Socket was closed or aborted due to backpressure overflow
+    // Frame was accepted and `buffered_amount` remained 0 after send accounting.
+    Success,
+    // Frame was accepted below `max_backpressure`, but `buffered_amount > 0` (backpressure active).
+    Backpressure,
+    // Message was rejected without closing the session (e.g., `max_backpressure` exceeded with
+    // `close_on_backpressure_limit == false`, active `tx_fragmented` state, or RNG mask failure).
+    Dropped,
+    // Session was already closed/closing, or `max_backpressure` triggered close
+    // (`close_on_backpressure_limit == true`).
+    Closed,
 }
 
 // Declarative WebSocket Endpoint Behavior Specification (uWebSockets App::ws pattern)
@@ -417,11 +424,16 @@ fn set_max_payload_length(ws: WebSocketSession&, max_len: u64) {
     ws.max_payload_length = max_len;
 }
 
-// Heartbeat action result for WebSocket keep-alive / auto-ping daemon
+// Heartbeat action returned by `check_heartbeat` for keep-alive / auto-ping scheduling.
 enum WsHeartbeatAction {
+    // Session is closed or no timer deadline has elapsed yet; take no action.
     None,
+    // `ping_slot` expired while `send_pings_automatically` is true and no Close is in progress.
+    // Callers should send a WebSocket Ping frame.
     SendPing,
+    // `timeout_slot` expired before activity reset it. Close the session for inactivity.
     CloseIdle,
+    // `max_lifetime_s > 0` and `elapsed_lifetime_s >= max_lifetime_s`. Close the session.
     CloseMaxLifetime,
 }
 
@@ -908,8 +920,12 @@ struct WsMessageView {
     is_compressed: bool        = false,
 }
 
+// Local endpoint role passed to `is_ws_masking_valid` to validate the MASK bit of an *incoming*
+// WebSocket frame (RFC 6455 Section 5.1).
 enum WsRole {
+    // Local endpoint is a WebSocket client: incoming frames from the server must be unmasked.
     Client,
+    // Local endpoint is a WebSocket server: incoming frames from the client must be masked.
     Server,
 }
 
@@ -926,6 +942,8 @@ fn is_ws_masking_valid(role: WsRole, masked: bool) -> bool {
 // Dispatches incoming raw frame wire bytes using zero-copy non-owning payload views:
 // unmasks payload in-place, handles Ping/Pong and Close echoes, validates strict UTF-8,
 // and yields a direct slice of the wire ingress buffer into out_view without copying.
+// Use `consume_frame_view` for streaming buffers that need exact consumed byte counts, or
+// `receive` when you need an owning `WsMessage` copy.
 fn receive_view<B>(ws: WebSocketSession&, wire: u8[:], out_view: WsMessageView&, out_reply: B&) -> bool {
     let view, handled = realtime_internal::receive_view_into(ws, wire, ws.frag_buffer, ws.frag_buffer.cap, out_reply);
     out_view = view;

@@ -446,7 +446,9 @@ fn decode_jwt_claims(clm_b64: const u8[:], out_claims: JwtClaims&) -> JwtError {
     return JwtError.None;
 }
 
-// Parses only the JOSE header of a compact JWT (for key-id `kid` lookup prior to signature verification).
+// Parses only the JOSE header of a compact JWT (for example, to read "kid" before fetching a key).
+// Does NOT decode claims or check the signature; use verify_jwt (jwks.goose) or verify_jwt_* to
+// trust any token data.
 //
 // Example:
 //   token = "eyJhbGciOiJIUzI1NiIsImtpZCI6ImsxIn0.eyJzdWIiOiIxIn0.sig"
@@ -460,7 +462,10 @@ fn parse_jwt_header_only(token: const u8[:], out_header: JwtHeader&) -> JwtError
     return decode_jwt_header(token[..dot1], out_header);
 }
 
-// Parses header and claims of a compact JWT WITHOUT signature verification.
+// Parses header and claims of a compact JWT WITHOUT verifying the signature or issuer/exp rules.
+// Use only for inspection or logging before verification; never authorize a request from its
+// output. Use parse_jwt_header_only when you only need "kid", or verify_jwt (jwks.goose) /
+// verify_jwt_* for real validation.
 //
 // Example:
 //   token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig"

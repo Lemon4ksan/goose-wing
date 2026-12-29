@@ -38,11 +38,19 @@ extern fn native_page_ring_recv(
     timeout_ms:  u32,
 ) -> i32 = "wing_page_ring_recv";
 
-// Outcome of an absolute-offset read in 1-writer / N-readers DVR mode.
+// Outcome of an absolute-offset read (`page_ring_peek_at`) in 1-writer / N-readers DVR mode.
+// Distinct from `IoError`: describes ring-buffer cursor position rather than socket failures.
 enum PageRingReadStatus {
+    // Requested bytes were copied into `dst` (up to remaining unread bytes available).
     Ok,
+    // `abs_offset` equals `total_written`; no newer bytes have been written yet. Callers should
+    // retry after the writer appends more data.
     Empty,
+    // Writer lapped `abs_offset` by more than `capacity` so bytes were overwritten. Callers
+    // should resynchronize to `page_ring_oldest_offset(pr)` or higher.
     Overrun,
+    // Ring is closed or uninitialized, `dst.len == 0`, `abs_offset > total_written`, or the
+    // native peek shim returned a negative error code.
     Invalid,
 }
 
@@ -133,7 +141,9 @@ fn page_ring_write(pr: PageRingBuffer&, data: const u8[:]) -> i64 {
     return written;
 }
 
-// Inspects bytes without advancing read cursor.
+// Inspects bytes starting at the single-consumer `head` without advancing it.
+// Returns 0 if closed/empty; does not detect writer overruns. For independent readers tracking
+// monotonic offsets in DVR mode, use `page_ring_peek_at`.
 checkfree fn page_ring_peek(pr: const PageRingBuffer&, dst: u8[:]) -> i64 {
     guard pr.is_open && pr.count > 0 && dst.len > 0 else { return 0; }
     let to_read = min(dst.len as u64, pr.count) as i64;
