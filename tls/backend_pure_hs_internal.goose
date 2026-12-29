@@ -1278,6 +1278,10 @@ fn extract_ch_sni_fast(ch_msg: const u8[:], out_sni: u8[..255]&) -> tls::Alert, 
         let ext_type, ok_et = ext_cur.read_u16();
         let ext_data, ok_ed = ext_cur.read_u16_sub_cursor();
         guard ok_et && ok_ed else { return tls::Alert.DecodeError, false; }
+        if ext_type == rfc::TLS_EXT_QUIC_TRANSPORT_PARAMETERS {
+            // RFC 9001 Section 8.2: reject QUIC transport_parameters (0x0039) on TCP before NeedSniCredentials.
+            return tls::Alert.UnsupportedExtension, false;
+        }
         if ext_type == rfc::TLS_EXT_SERVER_NAME {
             guard !seen_sni else { return tls::Alert.IllegalParameter, false; }
             seen_sni = true;
