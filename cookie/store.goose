@@ -96,8 +96,13 @@ fn generate_sqlite_delete_sql<B>(cookie_val: const CanonicalCookie&, out: B&) ->
 
 // ---- write-back mutation batcher -------------------------------------------
 
+// StoreOpType selects the SQLite statement WriteBackBatcher emits when flushed.
 enum StoreOpType {
+    // Queues INSERT OR REPLACE for a newly created or updated cookie. If a Delete for the same
+    // store key is later queued, both operations cancel each other out.
     InsertOrUpdate,
+    // Queues DELETE for a cookie that must be erased from persistent storage. If an InsertOrUpdate
+    // for the same key is queued afterward, it replaces the Delete while keeping the Delete out.
     Delete,
 }
 
@@ -106,9 +111,11 @@ struct PendingStoreOp {
     cookie:  CanonicalCookie = CanonicalCookie { .. },
 }
 
-// Asynchronous mutation batcher with queue coalescing and commit thresholds.
+// Asynchronous mutation batcher that coalesces pending cookie writes by store key before
+// flushing SQLite V24 statements. Use flush to emit SQL text, or drain to hand PendingStoreOp
+// records to a custom storage backend.
 struct WriteBackBatcher {
-    max_batch_size:      i64 = cookie_internal::K_COMMIT_AFTER_BATCH_SIZE, // 512
+    max_batch_size:      i64 = cookie_internal::K_COMMIT_AFTER_BATCH_SIZE, // 256
     commit_interval_ms:  i64 = cookie_internal::K_COMMIT_INTERVAL_MS,      // 30000
     last_commit_ms:      i64 = 0,
     total_committed_ops: i64 = 0,
@@ -254,8 +261,11 @@ fn format_cookie_header_value<B>(cookies: const CanonicalCookie[:], out: B&) {
     }
 }
 
-// Parses an incoming Cookie header on the server side into distinct name-value pairs.
-// Preserves the first occurrence on duplicate names (RFC 6265bis Section 5.4) and caps at max_cookies.
+// Parses an incoming server-side Cookie request header ("a=1; b=2") into CanonicalCookie structs.
+// Unlike parse_canonical_set_cookie (for client Set-Cookie response headers), Cookie headers carry
+// no attributes (Domain/Path/Secure/Expires). Keeps the first occurrence on duplicate names and
+// stops at max_cookies (default 100). For zero-copy scanning without building CanonicalCookie
+// structs, use next_span or find_cookie_value (parser.goose).
 //
 // Example:
 //   raw_header = "a=1; b=2", now_us = 1000
@@ -367,8 +377,12 @@ fn wing_cookie_internal::try_append_netscape_cookie_line<B>(c: const cookie::Can
     return true;
 }
 
-// Exports cookies formatted as a standard Netscape cookies.txt file.
-// Rolls back `out` and returns false if buffer capacity is exceeded.
+// Exports cookies as Netscape cookies.txt (curl/wget compatible).
+// Netscape format cannot represent SameSite, Priority, SourceScheme, or CHIPS partition keys.
+// export_json keeps those attributes, though import_json revalidates entries and replaces
+// creation_utc == 0 with now_us. WriteBackBatcher drops a queued InsertOrUpdate+Delete pair without
+// emitting a DELETE for rows already stored in SQLite.
+// Rolls back out and returns false if buffer capacity is exceeded.
 fn export_netscape<B>(jar: const CanonicalCookieJar&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;
@@ -597,8 +611,13 @@ fn wing_cookie_internal::format_json_cookie_object<B>(cookie_val: const cookie::
     return true;
 }
 
-// Exports the CanonicalCookieJar to structured Chromium V24 JSON format.
-// Rolls back `out` and returns false if buffer capacity is exceeded.
+// Exports CanonicalCookieJar as structured Chromium V24 JSON, including SameSite, Priority,
+// SourceScheme, source_port, partition_key, and encrypted_value_b64.
+// Prefer this over export_netscape when modern security attributes matter. Note that round-trips
+// are not strictly lossless: import_json revalidates via set_canonical_cookie (so cookies added
+// via jar.add may be rejected) and replaces creation_utc == 0 with now_us, which can alter
+// SameSite Default 2-minute window sendability.
+// Rolls back out and returns false if buffer capacity is exceeded.
 fn export_json<B>(jar: const CanonicalCookieJar&, out: B&) -> bool {
     let saved_len = out.len;
     var committed = false;

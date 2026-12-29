@@ -33,6 +33,8 @@ namespace http = wing_http;
 // ---- http method & origin trust --------------------------------------------
 
 // Whether host is a local loopback origin (localhost, 127.0.0.1, ::1, [::1]).
+// Browsers treat loopback origins as potentially trustworthy even over plain http://, so Secure
+// cookies and __Host-/__Secure- prefixes are allowed during local development.
 fn is_trustworthy_non_crypto_host(host: const u8[:]) -> bool {
     let clean_host = host.trim_byte('.').trim_byte('[').trim_byte(']');
     return clean_host.eq_ascii_fold("localhost") || clean_host == "127.0.0.1" || clean_host == "::1";
@@ -73,8 +75,11 @@ fn wing_cookie_internal::validate_script_cookie_name(name: const u8[:]) -> bool 
     return true;
 }
 
-// Validates cookie security invariants for prefixes (__Secure-, __Host-,
-// __Http-, __Host-Http-), Partitioned attributes, and SameSite=None (RFC 6265bis Section 5.6).
+// Checks whether cookie_val satisfies browser insertion rules for prefixes (__Secure-, __Host-,
+// __Http-, __Host-Http-), public-suffix domain rejection, HttpOnly script isolation, Partitioned
+// (CHIPS), and SameSite=None requiring Secure (RFC 6265bis Section 5.6).
+// Call this before accepting a cookie in isolation; jar.set_canonical_cookie calls it alongside
+// can_set_for_context and overwrite protection.
 fn validate_security(cookie_val: const CanonicalCookie&, opts: SourceOptions = SourceOptions { .. }) -> bool {
     let cookie_name = cookie_val.name[..];
     guard cookie_internal::is_valid_cookie_pair(cookie_name, cookie_val.value[..]) else {
@@ -133,8 +138,11 @@ fn wing_cookie_internal::extract_site_domain<B>(host: const u8[:], out: B&) -> b
     return out.try_set(tmp[..]);
 }
 
-// Schemeful Same-Site: compares two origins by (scheme, eTLD+1).
-// Transition between http://example.com and https://example.com is cross-site!
+// Checks whether two URLs are schemefully same-site: both scheme and registrable domain (eTLD+1)
+// must match. Unlike legacy schemeless same-site checks, http://example.com and https://example.com
+// are cross-site. For checking a request URL against a whole frame-tree context, use
+// is_first_party / is_request_same_site instead.
+// Rejects bare public suffixes (for example, co.uk) so unrelated tenants are never grouped.
 fn is_schemeful_same_site(scheme1: const u8[:], host1: const u8[:], scheme2: const u8[:], host2: const u8[:]) -> bool {
     guard scheme1.len > 0 && scheme1.eq_ascii_fold(scheme2) else { return false; }
 
@@ -148,7 +156,11 @@ fn is_schemeful_same_site(scheme1: const u8[:], host1: const u8[:], scheme2: con
 
 // ---- request sendability evaluation ----------------------------------------
 
-// Whether a cookie is sendable in the given request context (RFC 6265bis).
+// Evaluates whether cookie_val may be sent on a request described by access (RFC 6265bis).
+// Cross-site subresources (fetch, img, iframe) only send SameSite=None. Cross-site top-level
+// navigations allow Lax on safe methods (GET/HEAD), block Strict, and grant Default/Unknown a
+// 2-minute window for unsafe methods only when !access.had_cross_site_hop.
+// Use can_set_for_context when deciding whether a Set-Cookie response may be stored.
 // Defense(samesite-default-redirect): Requires !access.had_cross_site_hop before granting the
 // 2-minute Lax-allowing-unsafe window to Default cookies; removing enables CSRF across cross-site
 // 307/308 POST chains.
@@ -239,6 +251,9 @@ fn wing_cookie_internal::build_site_for_cookies(
     return site;
 }
 
+// Builds a SiteForCookies from a raw URL string for first-party checks.
+// Returns null_site_for_cookies() for non-HTTP(S) schemes, invalid hosts, or bare public suffixes.
+// Use site_for_cookies_from_parsed_url if you already have a url::Url.
 // Defense(cookie-psl-party): Rejects empty/dot/bare-PSL hosts and uppercase opaque schemes in
 // first-party checks.
 fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
@@ -250,6 +265,7 @@ fn site_for_cookies_from_url(url: const u8[:]) -> http::SiteForCookies {
     );
 }
 
+// Builds a SiteForCookies from an already parsed url::Url (avoids reparsing the raw string).
 fn site_for_cookies_from_parsed_url(url_val: const url::Url&) -> http::SiteForCookies {
     return cookie_internal::build_site_for_cookies(
         url_val.is_http_or_https(),
@@ -258,6 +274,8 @@ fn site_for_cookies_from_parsed_url(url_val: const url::Url&) -> http::SiteForCo
     );
 }
 
+// Returns the empty ("null") SiteForCookies representing a cross-site, sandboxed, or opaque context.
+// Always fails is_first_party checks.
 fn null_site_for_cookies() -> http::SiteForCookies {
     return http::SiteForCookies { is_null: true, schemefully_same: false };
 }
@@ -283,6 +301,9 @@ fn format_site_for_cookies<B>(site: const http::SiteForCookies&, out: B&) -> boo
     return true;
 }
 
+// Narrows site against an ancestor frame URL: turns site null if the frame uses a different
+// registrable domain (or non-HTTP scheme), or sets schemefully_same = false on an http/https
+// mismatch on the same eTLD+1.
 fn compare_with_frame_tree_site_and_revise(site: http::SiteForCookies&, frame_url: const u8[:]) {
     guard !site.is_null else { return; }
     let frame_site = site_for_cookies_from_url(frame_url);
@@ -299,7 +320,11 @@ fn compare_with_frame_tree_site_and_revise(site: http::SiteForCookies&, frame_ur
     }
 }
 
-// Computes SiteForCookies evaluating the full ancestor chain (RFC 6265bis Section 5.2.1 / CTX-01, CTX-02)
+// Computes SiteForCookies for a nested frame tree (RFC 6265bis Section 5.2.1).
+// Returns null when is_sandboxed is true, or when any ancestor frame is invalid, non-HTTP(S), or
+// on a different registrable domain (for example, an iframe from A inside B inside A).
+// A same-domain http/https mismatch returns a non-null SiteForCookies with schemefully_same = false,
+// so do not rely on is_null alone to detect schemefully cross-site ancestors.
 fn compute_site_for_cookies_with_ancestors(
     top_url:       const u8[:],
     ancestor_urls: const u8[:][:],
@@ -320,6 +345,9 @@ fn compute_site_for_cookies_with_ancestors(
     return top_site;
 }
 
+// Checks whether req_url is first-party to site. When compute_schemefully is true (default),
+// schemes must match (http != https) and site.schemefully_same must be true. Pass false only for
+// legacy host-only comparisons.
 fn is_first_party(site: const http::SiteForCookies&, req_url: const u8[:], compute_schemefully: bool = true) -> bool {
     guard !site.is_null && cookie_internal::is_http_cookie_scheme(site.scheme[..]) else { return false; }
     if compute_schemefully && !site.schemefully_same { return false; }
@@ -335,6 +363,7 @@ fn is_first_party(site: const http::SiteForCookies&, req_url: const u8[:], compu
     return true;
 }
 
+// Convenience wrapper calling is_first_party(site, req_url, true) for schemeful same-site checks.
 fn is_request_same_site(site: const http::SiteForCookies&, req_url: const u8[:]) -> bool {
     return is_first_party(site, req_url, true);
 }
@@ -347,15 +376,27 @@ const wing_cookie_internal::EXCLUDE_SAMESITE_LAX: i64 = 2;
 const wing_cookie_internal::EXCLUDE_SAMESITE_UNSPECIFIED_TREATED_AS_LAX: i64 = 3;
 const wing_cookie_internal::EXCLUDE_SAMESITE_NONE_INSECURE: i64 = 4;
 
-// ---- SameSiteContextType and IsolationInfo ---------------------------------
-
+// SameSiteContextType classifies the relationship between the initiator/top-level site and the
+// request or response URL.
+// Compare with SameSite (constants.goose), which is the attribute declared on the cookie itself.
 enum SameSiteContextType {
+    // Request comes from a different site (or sandboxed/cross-site ancestor chain). Only
+    // SameSite=None cookies may be sent or set in this context.
     CrossSite,
+    // Same-site request arrived after an unsafe cross-site top-level navigation (for example, a
+    // cross-site POST form submission). Lax and Strict are normally withheld on send, while
+    // Default may still pass during its 2-minute window without cross-site redirect hops.
     SameSiteLaxMethodUnsafe,
+    // Same-site request or safe top-level navigation (GET/HEAD) from another site. Withholds Strict
+    // cookies on outgoing requests (allowing Lax and Default), while can_set_for_context still
+    // permits Strict cookies when processing Set-Cookie responses.
     SameSiteLax,
+    // Fully same-site context. All SameSite modes (Strict, Lax, Default, None) are permitted.
     SameSiteStrict,
 }
 
+// SameSiteCookieContext bundles SameSiteContextType with redirect and scheme flags for
+// can_set_for_context and set_cookie_header.
 struct SameSiteCookieContext {
     context_type:       SameSiteContextType = SameSiteContextType.CrossSite,
     schemefully_same:   bool                = true,
@@ -363,6 +404,13 @@ struct SameSiteCookieContext {
     had_cross_site_hop: bool                = false,
 }
 
+// Checks whether a Set-Cookie response may be stored in context (RFC 6265bis Section 5.5).
+// Returns (exclusion_code, ok). On rejection, exclusion_code uses package-local constants
+// (1=Strict, 2=Lax, 3=Default/unspecified treated as Lax, 4=SameSite=None over insecure channel),
+// which do not match Chromium's CookieInclusionStatus::ExclusionReason numbers (5..8).
+// On success it returns (0, true). Note that for SameSite.None this checks opts.is_secure_channel,
+// not cookie_val.secure; pair it with validate_security for full attribute validation.
+// Use is_sendable_for_samesite for outgoing requests instead of responses.
 fn can_set_for_context(
     cookie_val: const CanonicalCookie&,
     context:    const SameSiteCookieContext&,

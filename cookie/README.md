@@ -21,6 +21,46 @@ var hdr: u8[..256] = [];
 jar.build_cookie_header("https://app.example.com/dashboard", 1700000000000000, hdr);
 ```
 
+## Choosing the right enum or function
+
+Full per-variant behavior and edge cases live next to each declaration in
+`cookie/*.goose`. Use the tables below when picking between similar types or
+helpers.
+
+### Enums
+
+| Enum | What it describes | Key distinction |
+| :--- | :--- | :--- |
+| `SameSite` | Attribute stored on the cookie | `Default` (omitted) allows a 2-minute unsafe top-level window without cross-site hops; `Lax` does not; `None` requires `Secure`; `Unknown` marks unrecognized wire values |
+| `SameSiteContextType` | Relationship between the page and the request/response | Describes the request context, not the cookie attribute (`CrossSite`, `SameSiteLaxMethodUnsafe`, `SameSiteLax`, `SameSiteStrict`) |
+| `Priority` | Non-standard Chromium eviction tier | Only affects GC order above 180 domain / 3300 global cookies; ignored on the wire order |
+| `SourceScheme` | Scheme that originally set the cookie | Separate from `Secure`; prevents `http://` from overwriting an `https://` cookie |
+| `DeleteCause` | Removal or rejection reason | `cookie/parser.goose` now emits only `CONTROL_CHAR` and `UNKNOWN` (including on success); check the returned `bool` |
+| `PslRuleType` | Mozilla PSL rule kind | `Exception` (`!www.ck`) overrides `Wildcard` (`*.ck`) and `Normal` (`co.uk`) |
+| `PslSection` | Mozilla PSL authority | `Icann` (`.com`, `.co.uk`) vs `Private` (`github.io`); both block `Domain=` supercookies |
+| `StoreOpType` | Queued DB write-back op | `Delete` cancels a queued `InsertOrUpdate` for the same key |
+| `CookieSortOrder` | Internal index sort key | `RequestOrder` (RFC 6265 §5.4) vs `ChipsLra` vs `DomainGc` vs `GlobalGc` |
+
+### Common tasks
+
+| Task | Use | Instead of |
+| :--- | :--- | :--- |
+| Client cookie jar (PSL, SameSite, GC, CHIPS) | `CanonicalCookieJar` | `ServerCookieDeltaJar` (single HTTP exchange only) |
+| Server response emitting `ADDED`/`REMOVED` `Set-Cookie` headers | `ServerCookieDeltaJar` + `flush_deltas` (tracks state flags, not value diffs; `add` then `remove` drops the entry without a `Max-Age=0` header) | `CanonicalCookieJar` |
+| Parse client `Set-Cookie:` response header | `parse_canonical_set_cookie` (or `_into` to reuse a struct) | `parse_server_cookie_header` |
+| Read one cookie from server `Cookie:` request header | `find_cookie_value` (zero-alloc) | `parse_server_cookie_header` |
+| Scan all cookies from server `Cookie:` request header | `next_span` (zero-alloc) or `parse_server_cookie_header` (`CanonicalCookie`) | `parse_canonical_set_cookie` |
+| Insert a cookie into `CanonicalCookieJar` | `set_cookie_header` (raw wire), `set_canonical_cookie` (explicit context), or `set` | `add` (skips SameSite, prefixes, overwrite checks, domain GC) |
+| Look up a cookie for an outgoing request | `get(jar, req_url, name, now_us, ...)` or `build_cookie_header` / `encode_cookie_header_to_map` | `get(jar, name)` (ignores URL, expiry, SameSite, partition) |
+| Bind a cookie to one exact host vs subdomains | `with_host` (`host_only = true`) | `with_domain` (defaults to `host_only = false`) |
+| Set relative TTL vs absolute timestamp | `with_max_age_seconds` (capped at 400 days) | `with_expires_utc` |
+| Serialize `Set-Cookie` with `Max-Age=` | `format_with_now` | `format` (emits `Expires=` only for persistent cookies) |
+| Check public suffix or `eTLD+1` without custom rules | `is_public_suffix_domain` / `extract_etld_plus_one(host, out)` | `PslDatabase` overloads |
+| Check `is_public_suffix` excluding unknown TLD fallback | `is_known_public_suffix(db, domain)` | `is_public_suffix(db, domain)` |
+| Reject untrusted public-suffix `cookie_domain` on match | `domain_match(db, host, cookie_domain)` with `db = new_psl_database()` or `use_dafsa = true` | `domain_match(host, cookie_domain)` (or default `PslDatabase { .. }` with custom rules) |
+| Check cookie sendability vs setability | `is_sendable_for_samesite` (requests) / `can_set_for_context` (responses) | Mixing the two |
+| Attribute-preserving persistence across restarts | `export_json` / `import_json` (revalidates on import; replaces `creation_utc == 0` with `now_us`) or `WriteBackBatcher` (SQLite v24; `InsertOrUpdate`+`Delete` cancels without a DB `DELETE`) | `export_netscape` (drops `SameSite`, `Priority`, `SourceScheme`, CHIPS) |
+
 ## Public API
 
 ### Canonical cookie model & constants (`cookie/canonical.goose`, `cookie/constants.goose`, RFC 6265bis)
@@ -220,7 +260,6 @@ zero-copy `Span` offsets for `span_name` and `span_value`.
 ### Policy & SameSite evaluation (`cookie/policy.goose`, RFC 6265bis)
 
 ```goose
-enum FirstPartyURLPolicy { NEVER_CHANGE_FIRST_PARTY_URL, UPDATE_FIRST_PARTY_URL_ON_REDIRECT }
 enum SameSiteContextType { CrossSite, SameSiteLaxMethodUnsafe, SameSiteLax, SameSiteStrict }
 
 struct SameSiteCookieContext {
@@ -265,11 +304,10 @@ struct PslRule {
 }
 
 struct PslDatabase {
-    use_dafsa: bool          = false,
-    rules:     PslRule[..64] = [],
+    use_dafsa: bool         = false,
+    rules:     PslRule[>..] = [],
 }
 
-fn is_public_suffix(domain: const u8[:]) -> bool
 fn new_psl_database() -> PslDatabase
 fn add_rule(db: PslDatabase&, pattern: const u8[:], rule_type: PslRuleType, section: PslSection)
 fn update_with_list(db: PslDatabase&, psl_text: const u8[:])
@@ -287,10 +325,9 @@ fn compute_default_path<B>(uri_path: const u8[:], out: B&)
 fn path_match(req_path: const u8[:], cookie_path: const u8[:]) -> bool
 ```
 
-`PslDatabase` combines a compiled 920-byte DAFSA
-(`cookie_internal::PSL_DAFSA_GRAPH`) with dynamic `PslRule` entries loaded via
-`add_rule` or `update_with_list`. `core::punycode_encode_label` and
-`core::punycode_encode_domain` normalize UTF-8 labels to `xn--` ASCII per RFC
+`PslDatabase` combines the compiled DAFSA (`url::dafsa_find_public_suffix`) with
+dynamic `PslRule` entries loaded via `add_rule` or `update_with_list`.
+`url::punycode_encode_domain` normalizes UTF-8 labels to `xn--` ASCII per RFC
 3492 before suffix lookup. `domain_match` enforces RFC 6265 §5.1.3 domain suffix
 matching on DNS names and exact byte matching on IPv4/IPv6 literals per
 RFC 6055.
@@ -306,7 +343,7 @@ struct PendingStoreOp {
 }
 
 struct WriteBackBatcher {
-    max_batch_size:      i64                   = 512,
+    max_batch_size:      i64                   = 256,
     commit_interval_ms:  i64                   = 30000,
     last_commit_ms:      i64                   = 0,
     total_committed_ops: i64                   = 0,
