@@ -1,9 +1,9 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 471 251486 176989 2035417 26404 -1 1
+TOTAL 471 251538 177021 2035790 26406 -1 1
 DIR . 31 1067 1072 5355 153 0
 DIR auth 24 8339 6575 68737 1244 0
 DIR cli 9 6653 5032 53938 342 0
-DIR client 30 21055 13695 164448 1318 0
+DIR client 30 21107 13727 164821 1320 0
 DIR cookie 8 4543 3194 36259 755 0
 DIR core 58 21540 14702 200566 2108 1
 DIR dns 6 2580 1981 19807 406 0
@@ -415,7 +415,7 @@ FILE client/session/hop_context_internal.goose 743 427 5446 46 57 -1 0
 FILE client/session/hop_dispatch_internal.goose 696 423 5391 15 61 -1 0
 FILE client/session/mock.goose 31 19 271 14 61 -1 0
 FILE client/session/pipeline_internal.goose 808 374 5237 19 46 -1 0
-FILE client/session/realtime_internal.goose 1829 1281 14990 35 70 -1 0
+FILE client/session/realtime_internal.goose 1881 1313 15363 37 70 -1 0
 FILE client/session/response_stream_internal.goose 2354 1667 19764 54 71 -1 0
 FILE client/session/ssrf.goose 36 30 244 11 83 -1 0
 FILE client/session/stage_bricks_internal.goose 620 320 4353 33 52 -1 0
