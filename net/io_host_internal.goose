@@ -327,12 +327,12 @@ inline fn init_uring_tx_pool(host: net::Host&) {
     }
 }
 
-inline fn alloc_uring_tx_buf(host: net::Host&) -> i16 {
+inline fn alloc_host_uring_tx_buf(host: net::Host&) -> i16 {
     guard host.uring_tx_free.len > 0 else { return -1; }
     return host.uring_tx_free.pop() as i16;
 }
 
-inline fn release_uring_tx_buf(host: net::Host&, slot: i64) {
+inline fn release_host_uring_tx_buf(host: net::Host&, slot: i64) {
     guard slot >= 0 && slot < host.links.len else { return; }
     let bid = host.links[slot].uring_tx_buf;
     host.links[slot].uring_tx_buf = -1;
@@ -751,7 +751,7 @@ inline fn virt_link_remove(host: net::Host&, slot: i64) {
 // CQEs fail generation checks.
 inline fn finalize_host_slot(host: net::Host&, slot: i64) {
     guard slot >= 0 && slot < host.links.len else { return; }
-    release_uring_tx_buf(host, slot);
+    release_host_uring_tx_buf(host, slot);
     let next_gen = next_link_gen(host.links[slot].gen);
     host.links[slot] = IoLinkSlot {
         next_free: host.free_link_head,
@@ -887,7 +887,7 @@ fn send_accel_slab_tx(host: net::Host&, slot: i64, data: const u8[:]) -> i32, co
     if is_rio {
         tx_off_u32 = host_rio_tx_offset(slot);
     } else {
-        tx_bid = alloc_uring_tx_buf(host);
+        tx_bid = alloc_host_uring_tx_buf(host);
         if tx_bid < 0 {
             let rc = net::tcp_send(host.links[slot].fd, data);
             let n, err = core::translate_send_result(rc, data.len);

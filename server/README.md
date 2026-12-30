@@ -863,3 +863,9 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `stream_write_http1` | `server/stream_internal.goose` | `wing_server_internal` | Writes one HTTP/1.1 streaming body chunk |
 | `stream_write_http2` | `server/stream_internal.goose` | `wing_server_internal` | Writes one HTTP/2 DATA chunk under window |
 | `stream_write_http3` | `server/stream_internal.goose` | `wing_server_internal` | Writes one HTTP/3 DATA chunk under credit |
+| `inspect_h1_wire_header_end` | `server/h1_codec_internal.goose` | `wing_server_internal` | Scans wire prefix for `\r\n\r\n` and enforces HTTP/1.1 header limits |
+| `parse_http1_request_headers_at` | `server/h1_codec_internal.goose` | `wing_server_internal` | Parses HTTP/1.1 request line and headers from a pre-scanned offset |
+| `copy_items_span` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Copies a byte span inside a pooled reactor buffer slice |
+| `try_fast_server_req_turn` | `server/server_fast_l0_internal.goose` | `wing_server_internal` | Runs one zero-HeaderMap HTTP/1.1 fast-path request/response turn |
+| `try_serialize_fast_200_hdr_block` | `server/h1_serialize_internal.goose` | `wing_server_internal` | Packs a 200 OK header block into a single 112-byte tail append |
+| `async_reactor_listen_tls` | `server/async_reactor.goose` | `wing_server` | Opens a TLS listener managed by `AsyncServerReactor` |

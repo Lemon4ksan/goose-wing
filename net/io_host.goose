@@ -360,7 +360,7 @@ fn send_accel_slab_tx2(
     if is_rio {
         tx_off_u32 = net_internal::host_rio_tx_offset(slot);
     } else {
-        tx_bid = net_internal::alloc_uring_tx_buf(host);
+        tx_bid = net_internal::alloc_host_uring_tx_buf(host);
         if tx_bid < 0 {
             let rc = tcp_send2(host.links[slot].fd, head, tail);
             let n, err = core::translate_send_result(rc, total_len);

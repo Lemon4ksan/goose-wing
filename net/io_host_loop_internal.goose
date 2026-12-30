@@ -849,7 +849,7 @@ inline fn handle_closing_uring_cqe(host: net::Host&, op: u64, slot: i64, cqe: co
             }
         }
         if !host.links[slot].tx_inflight && !host.links[slot].tx_notif_pending {
-            release_uring_tx_buf(host, slot);
+            release_host_uring_tx_buf(host, slot);
         }
     } else if op == HOST_URING_OP_ACCEPT {
         if (cqe.flags & URING_CQE_F_MORE) == 0 {
@@ -926,12 +926,12 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
         guard !host.links[slot].tx_inflight else { return; }
         if host.links[slot].tx_pending_len > 0 {
             if rearm_uring_partial_tx(host, slot) < 0 {
-                release_uring_tx_buf(host, slot);
+                release_host_uring_tx_buf(host, slot);
                 close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
             }
             return;
         }
-        release_uring_tx_buf(host, slot);
+        release_host_uring_tx_buf(host, slot);
         emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
         return;
     }
@@ -941,7 +941,7 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
     }
     if cqe.res <= 0 {
         if !host.links[slot].tx_notif_pending {
-            release_uring_tx_buf(host, slot);
+            release_host_uring_tx_buf(host, slot);
         }
         close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
         return;
@@ -953,7 +953,7 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
         host.links[slot].tx_sent_off = ((host.links[slot].tx_sent_off as i64) + sent) as u16;
         host.links[slot].tx_pending_len = rem as u16;
         if !host.links[slot].tx_notif_pending && rearm_uring_partial_tx(host, slot) < 0 {
-            release_uring_tx_buf(host, slot);
+            release_host_uring_tx_buf(host, slot);
             close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
         }
         return;
@@ -961,7 +961,7 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
     host.links[slot].tx_sent_off = 0;
     host.links[slot].tx_pending_len = 0;
     if !host.links[slot].tx_notif_pending {
-        release_uring_tx_buf(host, slot);
+        release_host_uring_tx_buf(host, slot);
         emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
     }
 }
