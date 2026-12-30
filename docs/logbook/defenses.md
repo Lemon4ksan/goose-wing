@@ -113,12 +113,12 @@ manually.
 
 ## FastHookJwtGate
 
-- [server/server_fast_l0_internal.goose:883](../../server/server_fast_l0_internal.goose#L883):
+- [server/server_fast_l0_internal.goose:884](../../server/server_fast_l0_internal.goose#L884):
   Fall back to the full pipeline when the route requires JWT auth.
 
 ## FastReplyPrevalidate
 
-- [server/server_fast_l0_internal.goose:681](../../server/server_fast_l0_internal.goose#L681):
+- [server/server_fast_l0_internal.goose:682](../../server/server_fast_l0_internal.goose#L682):
   Validate fallible reply fields before emitting any bytes, because
   wire_buf_rollback is a no-op for grow-only `u8[>..]` output buffers.
 
@@ -269,7 +269,7 @@ manually.
 
 ## async-tx-stall
 
-- [server/reactor_async_internal.goose:1799](../../server/reactor_async_internal.goose#L1799):
+- [server/reactor_async_internal.goose:1842](../../server/reactor_async_internal.goose#L1842):
   Enforces TX-stall deadlines even when Slowloris phase limits are disabled.
 
 ## auth-retry-cookie-refresh
@@ -949,7 +949,7 @@ manually.
 
 ## expect-100-no-dup
 
-- [server/reactor_async_internal.goose:1337](../../server/reactor_async_internal.goose#L1337):
+- [server/reactor_async_internal.goose:1333](../../server/reactor_async_internal.goose#L1333):
   Keep sent_100_continue latched until emit_h1_response_and_check_close consumes
   it (or WS upgrade clears it) so split header/body requests never emit 100
   Continue twice.
@@ -2939,7 +2939,7 @@ manually.
 
 ## slowloris-spill-slab
 
-- [server/reactor_async_internal.goose:1699](../../server/reactor_async_internal.goose#L1699) (`evict_expired_h2_slab_stream`):
+- [server/reactor_async_internal.goose:1742](../../server/reactor_async_internal.goose#L1742) (`evict_expired_h2_slab_stream`):
   Emits RST_STREAM CANCEL (H2_ERR_CANCEL), reclaims parked slots for sid, and
   terminates streams whose spill slab exceeds slab_lease_deadline_ns so stalled
   peers cannot pin pooled spill slabs.
@@ -2986,7 +2986,7 @@ manually.
 
 ## stale-wake-cleanup
 
-- [server/reactor_async_internal.goose:1928](../../server/reactor_async_internal.goose#L1928) (`handle_http_wake_event`):
+- [server/reactor_async_internal.goose:1971](../../server/reactor_async_internal.goose#L1971) (`handle_http_wake_event`):
   Validates (parked.in_use, parked.gen == token.gen) and (conn.in_use,
   conn.link.raw == parked.link.raw, conn.req_seq == parked.conn_seq). Stale
   wakes still invoke ResumeHandler via dispatch_stale_resume so callers can
@@ -3239,7 +3239,7 @@ manually.
 
 ## upgrade-smuggling
 
-- [server/reactor_async_internal.goose:1141](../../server/reactor_async_internal.goose#L1141) (`try_upgrade_async_h1_conn`):
+- [server/reactor_async_internal.goose:1135](../../server/reactor_async_internal.goose#L1135) (`try_upgrade_async_h1_conn`):
   Blocks h2c upgrades on HTTP/1.0 and CONNECT, requires Upgrade: h2c,
   Connection: upgrade, and non-empty HTTP2-Settings, and releases the temporary
   H2 session slot if try_upgrade_h1_to_h2c fails before WS fallback.
@@ -3318,13 +3318,13 @@ manually.
 
 ## ws-async-oversize
 
-- [server/reactor_async_internal.goose:950](../../server/reactor_async_internal.goose#L950):
+- [server/reactor_async_internal.goose:944](../../server/reactor_async_internal.goose#L944):
   Detects frames exceeding rx_copy.cap via header peek and emits Close 1009,
   deferring teardown until queued close bytes drain.
 
 ## ws-callback-reentrancy
 
-- [server/reactor_async_internal.goose:922](../../server/reactor_async_internal.goose#L922) (`process_async_ws_conn`):
+- [server/reactor_async_internal.goose:916](../../server/reactor_async_internal.goose#L916) (`process_async_ws_conn`):
   Copies up to 65600 RX bytes onto the stack before calling
   consume_frame_view_into and on_ws_message so pooled buffer growth or
   consumption inside callbacks cannot invalidate the active frame slice. Yields

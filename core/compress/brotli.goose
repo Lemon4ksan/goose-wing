@@ -1507,9 +1507,11 @@ fn probe_dict_bucket(
     best_out: i64&,
 ) {
     let p = pos + lead;
-    guard p >= 0 && p + 4 <= limit && limit <= src.len else { return; }
+    guard p >= 0 && p < src.len && p + 4 <= limit && limit <= src.len else { return; }
     let c0 = src[p];
-    if ((G_BROTLI_DICT_IDX.first_mask[(c0 >> 6) as i64] >> (c0 & 63)) & 1) == 0 {
+    let mask_idx = (c0 >> 6) as i64;
+    guard mask_idx >= 0 && mask_idx < G_BROTLI_DICT_IDX.first_mask.len else { return; }
+    if ((G_BROTLI_DICT_IDX.first_mask[mask_idx] >> (c0 & 63)) & 1) == 0 {
         return;
     }
     let v4 = lower4_le(src, p);

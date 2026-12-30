@@ -426,8 +426,8 @@ fn release_parked_http_slot(reactor: server::AsyncServerReactor&, slot: i64) {
     reactor.free_parked.push(slot as i32);
 }
 
-// O(1) RX consume for live keep-alive connections: resets len to 0 without freeing
-// or reallocating the pooled span when the span fits within ASYNC_REACTOR_MIN_RX_CAP.
+// Frees idle RX spans back to the pool so idle connections hold zero pooled buffer memory
+// (while single-packet keep-alive fast paths bypass buf_items entirely via ev.data).
 inline fn async_rx_consume(
     items:      u8[>..]&,
     free_spans: PooledBufSpan[>..<]&,
@@ -436,18 +436,7 @@ inline fn async_rx_consume(
     len:        i32&,
     consumed:   i64,
 ) {
-    guard consumed > 0 else { return; }
-    if consumed >= len {
-        if cap <= ASYNC_REACTOR_MIN_RX_CAP {
-            len = 0;
-            return;
-        }
-        pooled_buf_free(items, free_spans, off, cap, len);
-        return;
-    }
-    let rem = len - consumed;
-    copy_items_span(items, off, off + consumed, rem);
-    len = rem as i32;
+    pooled_buf_consume(items, free_spans, off, cap, len, consumed);
 }
 
 fn alloc_async_tls_session(
@@ -476,6 +465,8 @@ fn free_async_tls_session(reactor: server::AsyncServerReactor&, tls_idx: i32) {
     reactor.tls_in_use[idx] = false;
     if idx < reactor.tls_sessions.len {
         tls::tls_endpoint_close(reactor.tls_sessions[idx]);
+    }
+    if idx < reactor.tls_sessions.len {
         reactor.tls_sessions[idx] = tls::TlsEndpoint { .. };
     }
     reactor.free_tls.push(tls_idx);
@@ -559,7 +550,7 @@ fn send_async_tls_app_bytes<H>(
     var off:                i64 = 0;
     var want_write_retries: i32 = 0;
     while off < bytes.len {
-        guard tls_idx >= 0 && tls_idx < reactor.tls_sessions.len else { return false; }
+        guard off >= 0 && tls_idx >= 0 && tls_idx < reactor.tls_sessions.len else { return false; }
         let wrote, st = tls::tls_endpoint_write_app(reactor.tls_sessions[tls_idx], bytes[off..]);
         if !drain_async_tls_wire(host, server, reactor, conn_idx, tls_idx) {
             return false;
@@ -1615,6 +1606,7 @@ fn handle_http_plain_data_event<H, App>(
                 return;
             }
             let c .= reactor.conns[conn_idx];
+            guard consumed_n >= 0 && consumed_n < data.len else { return; }
             guard pooled_buf_append(
                 reactor.buf_items, reactor.buf_free, c.rx_off, c.rx_cap, c.rx_len,
                 data[consumed_n..], ASYNC_REACTOR_MIN_RX_CAP, ASYNC_REACTOR_MAX_RX_CAP) else {
@@ -1699,10 +1691,12 @@ fn handle_tls_data_event<H, App>(
     reactor.conns[conn_idx].last_active_ns = reactor.cur_now_ns;
     var off: i64 = 0;
     while off < data.len {
+        guard off >= 0 && tls_idx >= 0 && tls_idx < reactor.tls_sessions.len else { return; }
         let fed, fst = tls::tls_endpoint_feed_wire(reactor.tls_sessions[tls_idx], data[off..]);
         if fed > 0 {
             off = goose_core::add_sat_i64(off, fed);
         }
+        guard tls_idx < reactor.tls_sessions.len else { return; }
         if !reactor.tls_sessions[tls_idx].established {
             let hs_st = tls::tls_endpoint_step_handshake(reactor.tls_sessions[tls_idx]);
             guard drain_async_tls_wire(host, server, reactor, conn_idx, tls_idx) else { return; }
@@ -1716,6 +1710,7 @@ fn handle_tls_data_event<H, App>(
             close_async_http_conn(host, server, reactor, conn_idx);
             return;
         }
+        guard tls_idx < reactor.tls_sessions.len else { return; }
         if reactor.tls_sessions[tls_idx].established {
             drain_tls_app_records(host, server, reactor, app, conn_idx, tls_idx);
             guard conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use &&

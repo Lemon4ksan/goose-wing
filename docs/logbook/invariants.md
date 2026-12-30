@@ -81,7 +81,7 @@ manually.
 
 ## async-clock-consistency
 
-- [server/reactor_async_internal.goose:516](../../server/reactor_async_internal.goose#L516):
+- [server/reactor_async_internal.goose:507](../../server/reactor_async_internal.goose#L507):
   Uses reactor.cur_now_ns (not monotonic_now) so tx_stall_deadline_ns shares one
   clock with header/body/idle deadlines and sweep_async_reactor_timeouts.
 
@@ -91,11 +91,11 @@ manually.
   close_after_tx defers teardown while tx_len > 0, pending_h1_sync is true, or
   parked_count > 0. req_seq distinguishes recycled connection slots when
   matching delayed WakeToken deliveries.
-- [server/reactor_async_internal.goose:802](../../server/reactor_async_internal.goose#L802) (`mark_async_conn_close_after_tx`):
+- [server/reactor_async_internal.goose:796](../../server/reactor_async_internal.goose#L796) (`mark_async_conn_close_after_tx`):
   Sets close_after_tx and calls close_async_http_conn immediately only when
   tx_len == 0 && !pending_h1_sync && parked_count == 0, letting queued replies
   and parked handlers finish cleanly.
-- [server/reactor_async_internal.goose:1967](../../server/reactor_async_internal.goose#L1967) (`handle_http_eof_event`):
+- [server/reactor_async_internal.goose:2010](../../server/reactor_async_internal.goose#L2010) (`handle_http_eof_event`):
   Sets close_after_tx on EOF while pending_h1_sync || tx_len > 0 || parked_count
   > 0, closing immediately only when no response bytes or parked async work
   remain.
@@ -194,7 +194,7 @@ manually.
 
 ## expect-100-dedup
 
-- [server/reactor_async_internal.goose:1073](../../server/reactor_async_internal.goose#L1073) (`acquire_ready_async_h1_slot`):
+- [server/reactor_async_internal.goose:1067](../../server/reactor_async_internal.goose#L1067) (`acquire_ready_async_h1_slot`):
   Sends HTTP/1.1 100 Continue at most once per request via sent_100_continue,
   skips emission if the full request is already buffered, and returns 417
   Expectation Failed when inspect_h1_expect_100_prebody rejects headers.
@@ -287,7 +287,7 @@ manually.
 
 ## h1-deadline-split
 
-- [server/reactor_async_internal.goose:1070](../../server/reactor_async_internal.goose#L1070) (`acquire_ready_async_h1_slot`):
+- [server/reactor_async_internal.goose:1064](../../server/reactor_async_internal.goose#L1064) (`acquire_ready_async_h1_slot`):
   Leaves header framing under header_deadline_ns until CRLFCRLF arrives (sending
   431 on oversize headers), then switches to body_deadline_ns once headers
   complete while request body bytes are still missing.
@@ -301,7 +301,7 @@ manually.
 
 ## h1-hol-rx-pause
 
-- [server/reactor_async_internal.goose:1228](../../server/reactor_async_internal.goose#L1228) (`try_step_async_h1_fast_slice`):
+- [server/reactor_async_internal.goose:1222](../../server/reactor_async_internal.goose#L1222) (`try_step_async_h1_fast_slice`):
   Sets pending_h1_sync and pauses socket RX via host_set_rx_paused when an H1
   request parks, preserving head-of-line order until run_h1_wake_egress clears
   pending_h1_sync and resumes RX.
@@ -369,7 +369,7 @@ manually.
 
 ## h2-preface-latch
 
-- [server/reactor_async_internal.goose:1438](../../server/reactor_async_internal.goose#L1438) (`detect_h2_preface_pending`):
+- [server/reactor_async_internal.goose:1434](../../server/reactor_async_internal.goose#L1434) (`detect_h2_preface_pending`):
   Arms header_deadline_ns during a partial 24-byte H2 client preface, promotes
   is_h2 and clears H1 deadlines on an exact match, and latches h2_init once
   CRLFCRLF confirms HTTP/1.1 traffic.
@@ -567,7 +567,7 @@ manually.
 
 ## idle-skip-parked
 
-- [server/reactor_async_internal.goose:1748](../../server/reactor_async_internal.goose#L1748) (`is_async_conn_idle_expired`):
+- [server/reactor_async_internal.goose:1791](../../server/reactor_async_internal.goose#L1791) (`is_async_conn_idle_expired`):
   Skips idle eviction while pending_h1_sync is true or parked_count > 0 so
   timeout sweeps do not close connections awaiting async wakes.
 

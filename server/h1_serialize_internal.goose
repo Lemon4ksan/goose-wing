@@ -381,7 +381,7 @@ inline fn try_serialize_fast_200_hdr_block<B>(
         tail[..16].copy_from(CL_HEADER_PREFIX);
         pos = 16;
         let n = goose_core::fast_u64toa(body_len as u64, tail[pos..]);
-        guard n > 0 && n <= 20 else { return false; }
+        guard n > 0 && n <= 20 && pos >= 0 && pos + n + 1 < 112 else { return false; }
         pos += n;
         tail[pos] = '\r';
         tail[pos + 1] = '\n';
