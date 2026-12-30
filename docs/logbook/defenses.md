@@ -3181,7 +3181,7 @@ manually.
 
 ## upload-location-origin
 
-- [http/resumable_upload.goose:170](../../http/resumable_upload.goose#L170) (`resolve_and_validate_upload_location`):
+- [http/resumable_upload.goose:180](../../http/resumable_upload.goose#L180) (`resolve_and_validate_upload_location`):
   Resolves relative Location URIs against base_url, rejects
   credentials/CTLs/non-http(s) schemes, forbids https->http downgrade, and
   enforces same-origin.
