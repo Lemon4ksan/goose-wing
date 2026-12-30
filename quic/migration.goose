@@ -19,6 +19,7 @@
 namespace wing_quic;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .internal;
@@ -186,9 +187,12 @@ fn generate_path_challenge_token() -> u8[8], bool {
 }
 
 // RFC 9000 Section 8.2.2: Path Validation Responses - Constant-time PATH_RESPONSE verification
+// Invariant(hiss-pure-kernel): Single-word 64-bit XOR has no loop or byte-by-byte short-circuit
+// and keeps `WingProofs.Gen.QuicMigration` free of extern FFI barriers for hiss v0.7.0.
 fn verify_path_response_token(expected: const u8[8]&, received: const u8[:]) -> bool {
     guard received.len == 8 else { return false; }
-    return core::ct_eq_bytes(expected[..], received);
+    let d = goose_core::read_le_u64(expected[..], 0) ^ goose_core::read_le_u64(received, 0);
+    return ((d | (0 - d)) >> 63) == 0;
 }
 
 // ---- Migration State Machine Transitions (RFC 9000 Section 9) -----------

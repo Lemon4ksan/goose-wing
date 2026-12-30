@@ -25,6 +25,7 @@ import http.request;
 import http.response;
 import http.headers;
 import http.cache.engine;
+import net.retry;
 import wire.pipeline;
 import client.client;
 import client.internal;
@@ -39,6 +40,7 @@ namespace client = wing_client;
 namespace cookie = wing_cookie;
 namespace core = wing_core;
 namespace http = wing_http;
+namespace net = wing_net;
 namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
@@ -773,6 +775,17 @@ fn execute_single_client_hop_iteration<UserStage>(
     }
     let last_idx = chain_len - 1;
     var current_url = ctx.url_chain[last_idx];
+    if ctx.redirect_count > 0 {
+        let now_ns = goose_core::mul_sat_i64(client::effective_clock_us(session), 1000);
+        let redir_host = current_url.host();
+        if redir_host.len > 0 && net::is_host_circuit_broken(session.circuit_breaker, redir_host, now_ns) {
+            resp = http::Response { status_code: rfc::STATUS_SERVICE_UNAVAILABLE, .. };
+            hop_err = http::make_error(
+                rfc::STATUS_SERVICE_UNAVAILABLE, "circuit_breaker", "host circuit broken by Retry-After",
+            );
+            return true;
+        }
+    }
     let safe_method = rfc::is_safe_http_method(ctx.current_method[..]);
     var samesite_eval = compute_hop_samesite_context(ctx, current_url, safe_method);
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);

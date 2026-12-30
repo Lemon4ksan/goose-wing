@@ -547,8 +547,7 @@ fn prepare_hop_cookie_header(
     var part_key: u8[..256] = [];
     compute_hop_partition_key(ctx, current_url, part_key);
     let allow_lax = ctx.is_main_frame &&
-        samesite_eval.context_type != cookie::SameSiteContextType.CrossSite &&
-        samesite_eval.context_type != cookie::SameSiteContextType.SameSiteLaxMethodUnsafe;
+        samesite_eval.context_type != cookie::SameSiteContextType.CrossSite;
     let _ = cookie::encode_cookie_header_to_map(
         session.jar,
         current_url.hostname(),

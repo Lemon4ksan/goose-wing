@@ -56,55 +56,16 @@ def can_send__QuicPath__u64 (path : QuicPath) (bytes_to_send : UInt64) : Res Boo
   let limit := (← path_amplification_limit path.bytes_received)
   return (path.bytes_sent + bytes_to_send) <= limit
 
-def ct_eq_diff_simd (bytes_a : Array UInt8) (bytes_b : Array UInt8) : Res (Int64 × UInt8) := do
-  let n := Hiss.len bytes_a
-  if !((n == (Hiss.len bytes_b)) && (n >= 64)) then
-    return (0, 0)
-  let mut diff : UInt8 := 0
-  let mut i : Int64 := 0
-  while (i >= 0) && (i <= (n - 32)) do
-    let a_blk := (← Hiss.slice bytes_a i (i + 32))
-    let b_blk := (← Hiss.slice bytes_b i (i + 32))
-    for _h0 in [0 : Hiss.rangeCount (0) (32)] do
-      let j : Int64 := (0) + Int64.ofNat _h0
-      diff := diff ||| ((← Hiss.get a_blk j) ^^^ (← Hiss.get b_blk j))
-    i := i + (32)
-  return (i, diff)
-
-def read_le_u32 (data : Array UInt8) (offset : Int64) : Res UInt32 := do
-  if !((offset >= 0) && (offset <= ((Hiss.len data) - 4))) then
+def read_le_u64 (data : Array UInt8) (offset : Int64) : Res UInt64 := do
+  if !((offset >= 0) && (offset <= ((Hiss.len data) - 8))) then
     return 0
-  let s := (← Hiss.slice data offset (offset + 4))
-  return (((Hiss.cast (← Hiss.get s 0) : UInt32) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 1) : UInt32) 8)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 2) : UInt32) 16)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 3) : UInt32) 24)
-
-def ct_eq_bytes_bit (bytes_a : Array UInt8) (bytes_b : Array UInt8) : Res UInt8 := do
-  if !((Hiss.len bytes_a) == (Hiss.len bytes_b)) then
-    return 0
-  let mut off : Int64 := 0
-  let mut tail_accum : UInt8 := 0
-  if (Hiss.len bytes_a) >= 64 then
-    let (next_off, diff_simd) := (← ct_eq_diff_simd bytes_a bytes_b)
-    off := next_off
-    tail_accum := diff_simd
-  let mut diff_accum : UInt32 := 0
-  while ((off >= 0) && (off <= ((Hiss.len bytes_a) - 4))) && ((Hiss.len bytes_a) == (Hiss.len bytes_b)) do
-    diff_accum := diff_accum ||| ((← read_le_u32 bytes_a off) ^^^ (← read_le_u32 bytes_b off))
-    off := off + (4)
-  if !((off >= 0) && ((Hiss.len bytes_a) == (Hiss.len bytes_b))) then
-    return 0
-  for _h0 in [0 : Hiss.rangeCount (off) (Hiss.len bytes_a)] do
-    let i : Int64 := (off) + Int64.ofNat _h0
-    tail_accum := tail_accum ||| ((← Hiss.get bytes_a i) ^^^ (← Hiss.get bytes_b i))
-  let total_diff := diff_accum ||| (Hiss.cast tail_accum : UInt32)
-  let non_zero := Hiss.shr (total_diff ||| (0 - total_diff)) 31
-  return (Hiss.cast (1 - non_zero) : UInt8)
-
-def ct_eq_bytes (bytes_a : Array UInt8) (bytes_b : Array UInt8) : Res Bool := do
-  return (← ct_eq_bytes_bit bytes_a bytes_b) == 1
+  let s := (← Hiss.slice data offset (offset + 8))
+  return (((((((Hiss.cast (← Hiss.get s 0) : UInt64) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 1) : UInt64) 8)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 2) : UInt64) 16)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 3) : UInt64) 24)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 4) : UInt64) 32)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 5) : UInt64) 40)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 6) : UInt64) 48)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 7) : UInt64) 56)
 
 def verify_path_response_token (expected : Array UInt8) (received : Array UInt8) : Res Bool := do
   if !((Hiss.len received) == 8) then
     return false
-  return (← ct_eq_bytes (← Hiss.slice expected 0 (Hiss.len expected)) received)
+  let d := (← read_le_u64 (← Hiss.slice expected 0 (Hiss.len expected)) 0) ^^^ (← read_le_u64 received 0)
+  return (Hiss.shr (d ||| (0 - d)) 63) == 0
 
 end WingProofs.Gen.QuicMigration

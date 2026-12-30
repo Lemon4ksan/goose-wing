@@ -135,17 +135,13 @@ def read_le_u64 (data : Array UInt8) (offset : Int64) : Res UInt64 := do
   let s := (← Hiss.slice data offset (offset + 8))
   return (((((((Hiss.cast (← Hiss.get s 0) : UInt64) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 1) : UInt64) 8)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 2) : UInt64) 16)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 3) : UInt64) 24)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 4) : UInt64) 32)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 5) : UInt64) 40)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 6) : UInt64) 48)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 7) : UInt64) 56)
 
-def ct_eq_tag32 (tag_a : Array UInt8) (tag_b : Array UInt8) : Res Bool := do
-  let diff0 := (← read_le_u64 (← Hiss.slice tag_a 0 (Hiss.len tag_a)) 0) ^^^ (← read_le_u64 (← Hiss.slice tag_b 0 (Hiss.len tag_b)) 0)
-  let diff1 := (← read_le_u64 (← Hiss.slice tag_a 0 (Hiss.len tag_a)) 8) ^^^ (← read_le_u64 (← Hiss.slice tag_b 0 (Hiss.len tag_b)) 8)
-  let diff2 := (← read_le_u64 (← Hiss.slice tag_a 0 (Hiss.len tag_a)) 16) ^^^ (← read_le_u64 (← Hiss.slice tag_b 0 (Hiss.len tag_b)) 16)
-  let diff3 := (← read_le_u64 (← Hiss.slice tag_a 0 (Hiss.len tag_a)) 24) ^^^ (← read_le_u64 (← Hiss.slice tag_b 0 (Hiss.len tag_b)) 24)
-  let diff := ((diff0 ||| diff1) ||| diff2) ||| diff3
-  let non_zero := Hiss.shr (diff ||| (0 - diff)) 63
-  return non_zero == 0
-
 def is_hello_retry_request (server_random : Array UInt8) : Res Bool := do
-  return (← ct_eq_tag32 server_random HRR_RANDOM)
+  let d0 := (← read_le_u64 (← Hiss.slice server_random 0 (Hiss.len server_random)) 0) ^^^ (← read_le_u64 (← Hiss.slice HRR_RANDOM 0 (Hiss.len HRR_RANDOM)) 0)
+  let d1 := (← read_le_u64 (← Hiss.slice server_random 0 (Hiss.len server_random)) 8) ^^^ (← read_le_u64 (← Hiss.slice HRR_RANDOM 0 (Hiss.len HRR_RANDOM)) 8)
+  let d2 := (← read_le_u64 (← Hiss.slice server_random 0 (Hiss.len server_random)) 16) ^^^ (← read_le_u64 (← Hiss.slice HRR_RANDOM 0 (Hiss.len HRR_RANDOM)) 16)
+  let d3 := (← read_le_u64 (← Hiss.slice server_random 0 (Hiss.len server_random)) 24) ^^^ (← read_le_u64 (← Hiss.slice HRR_RANDOM 0 (Hiss.len HRR_RANDOM)) 24)
+  let diff := ((d0 ||| d1) ||| d2) ||| d3
+  return (Hiss.shr (diff ||| (0 - diff)) 63) == 0
 
 def read_le_u32 (data : Array UInt8) (offset : Int64) : Res UInt32 := do
   if !((offset >= 0) && (offset <= ((Hiss.len data) - 4))) then

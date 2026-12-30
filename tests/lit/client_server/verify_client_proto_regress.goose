@@ -76,6 +76,28 @@ fn test_1437_fc_early_end_and_rx_order() {
     assert(state.resp_complete);
     assert(resp.status_code == 200);
 
+    // Pre-buffered early END_STREAM in rx_accum returns immediately without blocking on recv_slice.
+    http2::reset_hpack_slot(0);
+    client_internal::mux_reset_slot(0);
+    conn.h2_peer_conn_send_window = 0;
+    var rx_pre: u8[>..] = [];
+    append_h2_frame(rx_pre, rfc::H2_FRAME_HEADERS, rfc::H2_FLAG_END_HEADERS | rfc::H2_FLAG_END_STREAM, 3, status_200[..]);
+    var resp_pre = http::Response { .. };
+    var arena_pre = http::OverflowArena { .. };
+    var state_pre = client_internal::H2RecvState { hpack_idx: 0, .. };
+    var swin_pre: i64 = 0;
+    let tx_pre = client_internal::H2StreamTxCtx {
+        hpack_idx:   0,
+        stream_id:   3,
+        eff_timeout: 50,
+        deadline_ns: wing::calc_body_deadline_ns(50),
+        ..
+    };
+    assert(client_internal::pump_h2_flow_control_wait(
+        conn, tx_pre, rx_pre, enc, dec, resp_pre, arena_pre, state_pre, swin_pre,
+    ));
+    assert(state_pre.resp_complete && resp_pre.status_code == 200);
+
     // Verify prepend_h2_buffered_rx keeps queued -> raw -> conn.rx_buf ahead of existing rx_accum.
     client_internal::mux_reset_slot(0);
     let q_hdr = http2::FrameHeader {
@@ -255,6 +277,22 @@ fn test_1441_1442_h3_bounded_drain() {
     assert(!client_internal::h3_ep_feed_chunk_bounded(
         slot, rsid2, true, stream_bytes[..], true, rsid2, true, out_body, 32768,
     ));
+
+    // Unidirectional stream (> 16 KiB) is passed un-sliced to http3::handle_stream_data.
+    slot.h3_conn = http3::new_client_connection(h3_settings);
+    slot.h3_conn.state = http3::ConnState.Active;
+    var uni_big: u8[>..] = [];
+    uni_big.push(0x02); // QPACK encoder stream type
+    uni_big.resize(1 + 17000, 0xFF);
+    out_body.clear();
+    // An invalid/oversized un-sliced QPACK encoder payload fails directly inside QPACK decoder
+    // without being artificially split at 16384 B; verify non-bidi unknown uni stream passes intact.
+    var uni_unknown: u8[>..] = [];
+    uni_unknown.push(0x21); // unknown non-critical uni stream type
+    uni_unknown.resize(1 + 20000, 0x55);
+    assert(client_internal::h3_ep_feed_chunk_bounded(
+        slot, 3, false, uni_unknown[..], true, 0, false, out_body, 100000,
+    ));
     print("regress_1441_1442_h3_bounded_drain: ok\n");
 }
 
@@ -400,6 +438,28 @@ fn test_1445_rt_goaway_and_release() {
     client_internal::release_h2_realtime_stream(sess, 42, 1, false, "", 0, 0);
     assert(sess.pool.find_connection_index(42) < 0);
 
+    // release_h2_realtime_stream keeps a retired connection alive while sibling streams drain,
+    // then closes it when the final allocation releases.
+    let a_sib, b_sib, ok_sib = net::open_virtual_pipe_pair();
+    assert(ok_sib);
+    defer b_sib.close();
+    sess.pool.conns.push(net::PooledConnection {
+        conn_id:            44,
+        transport:          a_sib,
+        protocol:           net::NegotiatedProtocol.Http2,
+        hpack_slot:         0,
+        active_allocations: 2,
+        no_new_exchanges:   true,
+        ..
+    });
+    client_internal::release_h2_realtime_stream(sess, 44, 1, false, "", 0, 0);
+    let sib_idx = sess.pool.find_connection_index(44);
+    assert(sib_idx >= 0);
+    assert(sess.pool.conns[sib_idx].no_new_exchanges);
+    assert(sess.pool.conns[sib_idx].active_allocations == 1);
+    client_internal::release_h2_realtime_stream(sess, 44, 3, false, "", 0, 0);
+    assert(sess.pool.find_connection_index(44) < 0);
+
     // Healthy connection flushes pending_conn_wu on release.
     let a2, b2, ok_p2 = net::open_virtual_pipe_pair();
     assert(ok_p2);
@@ -460,6 +520,17 @@ fn test_1446_ws_live_drain() {
         assert(ws.buffered_amount == 0);
         let _ = b.recv_slice(drain_buf[..], 100);
     }
+
+    // Failed send restores buffered_amount and is_backpressured verbatim (no leak or spurious flag).
+    a.close();
+    assert(!client_internal::ws_live_send_op(sess, ws, rfc::WS_OPCODE_TEXT, "fail-after-close"));
+    assert(ws.buffered_amount == 0);
+    assert(!ws.is_backpressured);
+    client_internal::g_live_ws_slots[idx].value.ws.buffered_amount = 16;
+    client_internal::g_live_ws_slots[idx].value.ws.is_backpressured = false;
+    assert(!client_internal::ws_live_send_op(sess, ws, rfc::WS_OPCODE_TEXT, "fail-nonzero"));
+    assert(ws.buffered_amount == 16);
+    assert(!ws.is_backpressured);
     print("regress_1446_ws_live_drain: ok\n");
 }
 
@@ -501,6 +572,7 @@ fn test_1448_h2_rt_window_and_frag() {
     defer srv.close();
 
     var conn = net::PooledConnection {
+        conn_id:                  77,
         transport:                a,
         protocol:                 net::NegotiatedProtocol.Http2,
         hpack_slot:               0,
@@ -511,62 +583,112 @@ fn test_1448_h2_rt_window_and_frag() {
     client_internal::mux_reset_slot(0);
     client_internal::g_h2_mux_peer_max_frame[0] = 16384;
 
-    var strm_win: i64       = 1000;
-    var payload:  u8[40000] = [0x42; 40000];
-    // Window too small -> fails atomically without debiting either window.
-    assert(!client_internal::send_h2_realtime_data_frames(conn, 1, strm_win, payload[..]));
-    assert(conn.h2_peer_conn_send_window == 50000);
-    assert(strm_win == 1000);
+    var strm_win: i64         = 1000;
+    var payload:  u8[40000]   = [0x42; 40000];
+    var h2_rx:    u8[..65536] = [];
+    var rx_out:   u8[..65536] = [];
+    var p_conn:   u32         = 0;
+    var p_strm:   u32         = 0;
+    var eof = false;
 
-    // Raise stream window via step_h2_realtime_frame WINDOW_UPDATE (+49000 -> 50000).
-    let wu_pay: u8[4] = [0x00, 0x00, 0xBF, 0x68];
-    let wu_hdr = http2::FrameHeader {
-        length:     4,
-        frame_type: rfc::H2_FRAME_WINDOW_UPDATE,
+    // SETTINGS_INITIAL_WINDOW_SIZE delta updates active stream once AND sibling WS/MASQUE slots.
+    let ws_sib_h, ok_ws_sib = client_internal::alloc_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs,
+    );
+    assert(ok_ws_sib);
+    defer client_internal::release_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs, ws_sib_h,
+    );
+    let m_sib_h, ok_m_sib = client_internal::alloc_live_rt_slot(
+        client_internal::g_live_masque_slots, client_internal::g_live_masque_fs,
+    );
+    assert(ok_m_sib);
+    defer client_internal::release_live_rt_slot(
+        client_internal::g_live_masque_slots, client_internal::g_live_masque_fs, m_sib_h,
+    );
+    let ws_sib_i = core::nest_lookup(client_internal::g_live_ws_slots[..], ws_sib_h);
+    let m_sib_i = core::nest_lookup(client_internal::g_live_masque_slots[..], m_sib_h);
+    assert(ws_sib_i >= 0 && m_sib_i >= 0);
+    client_internal::g_live_ws_slots[ws_sib_i].value = client_internal::LiveWsSlot {
+        mode:               client_internal::LIVE_MODE_H2,
+        conn_id:            77,
+        h2_stream_id:       3,
+        h2_peer_stream_win: 1000,
+        ..
+    };
+    client_internal::g_live_masque_slots[m_sib_i].value = client_internal::LiveMasqueSlot {
+        mode:               client_internal::LIVE_MODE_H2,
+        conn_id:            77,
+        h2_stream_id:       5,
+        h2_peer_stream_win: 2000,
+        ..
+    };
+    // SETTINGS: INITIAL_WINDOW_SIZE (0x0004) = 66535 (+1000 over default 65535).
+    let set_pay: u8[6] = [0x00, 0x04, 0x00, 0x01, 0x03, 0xE7];
+    let set_hdr = http2::FrameHeader {
+        length:     6,
+        frame_type: rfc::H2_FRAME_SETTINGS,
         flags:      0,
-        stream_id:  1,
+        stream_id:  0,
     };
     let enc .= http2::hpack_enc_slot(0);
     var tmp_s = client::ResponseStream { h2_stream_id: 1, .. };
-    var p_conn: u32 = 0;
-    var p_strm: u32 = 0;
-    var eof = false;
-    var out_d: u8[>..] = [];
+    var set_out_d: u8[>..] = [];
     assert(client_internal::step_h2_realtime_frame(
-        conn, 0, enc, 1, wu_hdr, wu_pay[..], tmp_s, p_conn, p_strm, strm_win, eof, out_d,
+        conn, 0, enc, 1, set_hdr, set_pay[..], tmp_s, p_conn, p_strm, strm_win, eof, set_out_d,
     ) == 0);
-    assert(strm_win == 50000);
+    assert(strm_win == 2000);
+    assert(client_internal::g_live_ws_slots[ws_sib_i].value.h2_peer_stream_win == 2000);
+    assert(client_internal::g_live_masque_slots[m_sib_i].value.h2_peer_stream_win == 3000);
 
-    // Now send 40000 B -> fragmented into 16384 + 16384 + 7232 DATA frames.
-    assert(client_internal::send_h2_realtime_data_frames(conn, 1, strm_win, payload[..]));
+    // Pre-queue peer DATA ("PEER") + stream WINDOW_UPDATE (+48000 -> 50000) so sending 40000 B
+    // pumps through flow control, preserves peer DATA in rx_out, and fragments into 2000 + 16384 + 16384 + 5232.
+    var peer_frames: u8[..128] = [];
+    append_h2_frame(peer_frames, rfc::H2_FRAME_DATA, 0, 1, "PEER");
+    let wu_pay: u8[4] = [0x00, 0x00, 0xBB, 0x80]; // 48000
+    append_h2_frame(peer_frames, rfc::H2_FRAME_WINDOW_UPDATE, 0, 1, wu_pay[..]);
+    assert(h2_rx.try_set(peer_frames[..]));
+    // First send drains initial 2000 B window, then pumps h2_rx ("PEER" + WU +48000), then sends remaining 38000 B.
+    assert(client_internal::send_h2_realtime_data_frames(
+        conn, 1, 500, h2_rx, p_conn, p_strm, strm_win, eof, rx_out, payload[..],
+    ));
+    assert(rx_out[..] == "PEER");
     assert(conn.h2_peer_conn_send_window == 10000);
     assert(strm_win == 10000);
+    // Drain the 4 client DATA frames (2000 + 16384 + 16384 + 5232 = 40000 B payload + 36 B headers) + SETTINGS ACK (9 B).
     var wire_rx:  u8[45000] = [0; 45000];
     var total_rx: i64       = 0;
-    while total_rx < 40027 {
+    while total_rx < 40045 {
         let nr = srv.recv_slice(wire_rx[total_rx..], 2000);
         assert(nr > 0);
         total_rx += nr;
     }
     var off:    i64    = 0;
-    var counts: u32[3] = [0, 0, 0];
-    for i in 3 {
+    var counts: u32[4] = [0, 0, 0, 0];
+    var d_idx:  i64    = 0;
+    while off < total_rx {
         let fh, ferr = http2::parse_frame_header(wire_rx[off..total_rx]);
         assert(ferr == rfc::H2_ERR_NO_ERROR);
-        assert(fh.frame_type == rfc::H2_FRAME_DATA && fh.stream_id == 1);
-        counts[i] = fh.length;
+        if fh.frame_type == rfc::H2_FRAME_DATA {
+            assert(fh.stream_id == 1 && d_idx < 4);
+            counts[d_idx] = fh.length;
+            d_idx += 1;
+        }
         off += 9 + (fh.length as i64);
     }
-    assert(counts[0] == 16384 && counts[1] == 16384 && counts[2] == 7232);
+    assert(d_idx == 4);
+    assert(counts[0] == 2000 && counts[1] == 16384 && counts[2] == 16384 && counts[3] == 5232);
     assert(off == total_rx);
     print("regress_1448_h2_rt_window_and_frag: ok\n");
 }
 
-// #1449: open_stream_with_pipeline handles is_secret_body cleanly through defer zeroization.
+// #1449: open_stream_with_pipeline passes SSRF guard with loopback enabled, copies secret body
+// into ctx, and runs defer zeroization on controlled dial failure.
 // CHECK: regress_1449_secret_body_stream_defer: ok
 fn test_1449_secret_body_stream_defer() {
     var sess = client::new_session();
     defer sess.close();
+    client::set_allow_loopback_ssrf(sess, true);
     var req = http::new_request("POST", "https://127.0.0.1:1/secret");
     req.is_secret_body = true;
     req.body.append("super-secret-password");
@@ -574,6 +696,7 @@ fn test_1449_secret_body_stream_defer() {
     var out_s = client::ResponseStream { .. };
     let err = client_internal::open_stream_with_pipeline(sess, req, sig, out_s);
     assert(!http::ok(err));
+    assert(err.stage[..] != "ssrf_guard" && err.stage[..] != "stream");
     print("regress_1449_secret_body_stream_defer: ok\n");
 }
 

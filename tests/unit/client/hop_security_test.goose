@@ -93,6 +93,12 @@ fn test_1426_samesite_lax_subframe_and_unsafe(t: lit::T&) {
         "none_sid=ok; Path=/; Secure; SameSite=None",
         now_us,
     );
+    cookie::set_cookie_header(
+        session.jar,
+        "https://victim.example/res",
+        "def_sid=recent; Path=/; Secure",
+        now_us,
+    );
     let u, _ = url::parse("https://victim.example/res");
 
     var sub_ctx = client_internal::RequestExecutionContext {
@@ -107,6 +113,7 @@ fn test_1426_samesite_lax_subframe_and_unsafe(t: lit::T&) {
     client_internal::prepare_hop_cookie_header(session, sub_ctx, u, ss_sub, true);
     let sub_cookie = http::find_header(sub_ctx.headers, "Cookie");
     t.assert_false(goose_core::contains(sub_cookie, "lax_sid=secret"), "subframe must not get Lax");
+    t.assert_false(goose_core::contains(sub_cookie, "def_sid=recent"), "subframe must not get Default");
     t.assert_true(goose_core::contains(sub_cookie, "none_sid=ok"), "subframe keeps None");
 
     var unsafe_ctx = client_internal::RequestExecutionContext {
@@ -121,6 +128,27 @@ fn test_1426_samesite_lax_subframe_and_unsafe(t: lit::T&) {
     client_internal::prepare_hop_cookie_header(session, unsafe_ctx, u, ss_unsafe, false);
     let unsafe_cookie = http::find_header(unsafe_ctx.headers, "Cookie");
     t.assert_false(goose_core::contains(unsafe_cookie, "lax_sid=secret"), "unsafe must not get Lax");
+    t.assert_true(
+        goose_core::contains(unsafe_cookie, "def_sid=recent"),
+        "main-frame unsafe POST keeps recent Default cookie without cross-site hop",
+    );
+
+    var xhop_ctx = client_internal::RequestExecutionContext {
+        site_for_cookies: cookie::site_for_cookies_from_url("https://victim.example/res"),
+        is_main_frame:    true,
+        ..
+    };
+    let ss_xhop = cookie::SameSiteCookieContext {
+        context_type:       cookie::SameSiteContextType.SameSiteLaxMethodUnsafe,
+        had_cross_site_hop: true,
+        ..
+    };
+    client_internal::prepare_hop_cookie_header(session, xhop_ctx, u, ss_xhop, false);
+    let xhop_cookie = http::find_header(xhop_ctx.headers, "Cookie");
+    t.assert_false(
+        goose_core::contains(xhop_cookie, "def_sid=recent"),
+        "main-frame unsafe POST with cross-site hop drops Default cookie",
+    );
 
     var main_ctx = client_internal::RequestExecutionContext {
         site_for_cookies: cookie::site_for_cookies_from_url("https://victim.example/res"),
@@ -285,13 +313,16 @@ fn test_1430_dpop_blocked_on_cleartext_http(t: lit::T&) {
 fn test_1431_retry_after_redirect_host(t: lit::T&) {
     var cli = client::new_client("https://origin.example");
     cli.virtual_clock_us = 1700000000000000;
+    let _ = client::add_retry(cli.pipeline, 2, true);
     let _ = client::mock_route(cli, "GET", "https://origin.example/go", 302, "");
     client::add_mock_header(cli, "Location", "https://other.example/limit");
     let _ = client::mock_route(cli, "GET", "https://other.example/limit", 429, "{}");
     client::add_mock_header(cli, "Retry-After", "120");
 
+    let start_clk = cli.virtual_clock_us;
     let resp, _ = cli.get("/go");
     t.assert_eq(resp.status_code, 429, "followed redirect to 429");
+    t.assert_eq(cli.virtual_clock_us, start_clk, "retry loop stopped without sleeping on broken redirect host");
     let now_ns = goose_core::mul_sat_i64(client::effective_clock_us(cli), 1000);
     t.assert_true(
         net::is_host_circuit_broken(cli.circuit_breaker, "other.example", now_ns),
@@ -301,6 +332,10 @@ fn test_1431_retry_after_redirect_host(t: lit::T&) {
         net::is_host_circuit_broken(cli.circuit_breaker, "origin.example", now_ns),
         "initial host must not be circuit broken",
     );
+
+    let resp2, err2 = cli.get("/go");
+    t.assert_eq(resp2.status_code, rfc::STATUS_SERVICE_UNAVAILABLE, "subsequent redirect hop to broken host returns 503");
+    t.assert_bytes_eq(err2.stage[..], "circuit_breaker", "subsequent redirect hop blocked by circuit_breaker");
 }
 
 fn test_1435_digest_state_not_corrupted_on_reject(t: lit::T&) {

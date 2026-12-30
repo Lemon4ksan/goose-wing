@@ -113,8 +113,15 @@ fn parse_handshake_header(data: const u8[:]) -> u8, u32, bool {
 }
 
 // RFC 8446 Section 4.1.3 HelloRetryRequest special random value.
+// Invariant(hiss-pure-kernel): Both operands are public RFC 8446 §4.1.3 values; pure 4x u64 XOR-OR
+// keeps `WingProofs.Gen.TlsHandshake` free of extern FFI barriers for hiss v0.7.0.
 inline fn is_hello_retry_request(server_random: const u8[32]&) -> bool {
-    return core::ct_eq_tag32(server_random, rfc::HRR_RANDOM);
+    let d0 = goose_core::read_le_u64(server_random[..], 0) ^ goose_core::read_le_u64(rfc::HRR_RANDOM[..], 0);
+    let d1 = goose_core::read_le_u64(server_random[..], 8) ^ goose_core::read_le_u64(rfc::HRR_RANDOM[..], 8);
+    let d2 = goose_core::read_le_u64(server_random[..], 16) ^ goose_core::read_le_u64(rfc::HRR_RANDOM[..], 16);
+    let d3 = goose_core::read_le_u64(server_random[..], 24) ^ goose_core::read_le_u64(rfc::HRR_RANDOM[..], 24);
+    let diff = d0 | d1 | d2 | d3;
+    return ((diff | (0 - diff)) >> 63) == 0;
 }
 
 // Validates ServerHello.random downgrade protection (RFC 8446 Section 4.1.3).

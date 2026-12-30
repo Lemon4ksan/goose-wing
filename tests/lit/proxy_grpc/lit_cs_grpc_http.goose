@@ -229,7 +229,8 @@ fn test_cs732_streaming_multipart_closing_boundary() {
     var cur_part = http::MultipartPart { .. };
     var cur_chunk: u8[>..] = [];
 
-    // (a)+(b) Bare "--b--" must yield NeedMore (not Complete), then reject "--b--smuggled".
+    // (a)+(b) Bare "--b--" without EOF must yield NeedMore (not PartEnd), then "--b--smuggled"
+    // is treated as body bytes until finish_multipart_stream triggers Error / PrematureEOF.
     var sp1, err1 = http::init_multipart_stream_parser("b");
     assert(err1 == http::MultipartError.None);
     assert(http::feed_multipart_stream(
@@ -238,11 +239,34 @@ fn test_cs732_streaming_multipart_closing_boundary() {
     assert(http::next_multipart_stream_event(sp1, cur_part, cur_chunk) == http::MultipartStreamEvent.PartHeader);
     assert(http::next_multipart_stream_event(sp1, cur_part, cur_chunk) == http::MultipartStreamEvent.PartData);
     assert(cur_chunk[..] == "hi");
-    assert(http::next_multipart_stream_event(sp1, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
     assert(http::next_multipart_stream_event(sp1, cur_part, cur_chunk) == http::MultipartStreamEvent.NeedMore);
     assert(http::feed_multipart_stream(sp1, "smuggled") == http::MultipartError.None);
+    var smuggled_body: u8[..64] = [];
+    for _ in 4 {
+        let ev = http::next_multipart_stream_event(sp1, cur_part, cur_chunk);
+        if ev == http::MultipartStreamEvent.NeedMore { break; }
+        assert(ev == http::MultipartStreamEvent.PartData);
+        assert(smuggled_body.try_append(cur_chunk[..]));
+    }
+    assert(smuggled_body[..] == "\r\n--b--sm");
+    assert(sp1.buf[..] == "uggled");
+    assert(http::finish_multipart_stream(sp1) == http::MultipartError.None);
     assert(http::next_multipart_stream_event(sp1, cur_part, cur_chunk) == http::MultipartStreamEvent.Error);
     assert(sp1.last_error == http::MultipartError.PrematureEOF);
+
+    // (b2) Bare "--b--" followed by finish_multipart_stream yields PartEnd + Complete.
+    var sp1b, err1b = http::init_multipart_stream_parser("b");
+    assert(err1b == http::MultipartError.None);
+    assert(http::feed_multipart_stream(
+        sp1b, "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b--",
+    ) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp1b, cur_part, cur_chunk) == http::MultipartStreamEvent.PartHeader);
+    assert(http::next_multipart_stream_event(sp1b, cur_part, cur_chunk) == http::MultipartStreamEvent.PartData);
+    assert(cur_chunk[..] == "hi");
+    assert(http::next_multipart_stream_event(sp1b, cur_part, cur_chunk) == http::MultipartStreamEvent.NeedMore);
+    assert(http::finish_multipart_stream(sp1b) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp1b, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
+    assert(http::next_multipart_stream_event(sp1b, cur_part, cur_chunk) == http::MultipartStreamEvent.Complete);
 
     // (c) Split closing boundary ending in "--b--  \r" must hold delimiter and finish on "\n".
     var sp2, err2 = http::init_multipart_stream_parser("b");
@@ -288,9 +312,9 @@ fn test_cs732_streaming_multipart_closing_boundary() {
     ) == http::MultipartError.None);
     assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.PartHeader);
     assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.PartData);
-    assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
     assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.NeedMore);
     assert(http::finish_multipart_stream(sp4) == http::MultipartError.None);
+    assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.PartEnd);
     assert(http::next_multipart_stream_event(sp4, cur_part, cur_chunk) == http::MultipartStreamEvent.Complete);
     assert(http::feed_multipart_stream(sp4, "x") == http::MultipartError.PrematureEOF);
 

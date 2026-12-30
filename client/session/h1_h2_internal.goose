@@ -1995,6 +1995,21 @@ struct H2StreamTxCtx {
     end_stream_at_eof: bool = true,
 }
 
+inline fn apply_h2_fc_window_inc(
+    tx:         const H2StreamTxCtx&,
+    state:      const H2RecvState&,
+    stream_win: i64&,
+) -> bool {
+    let q_wu = mux_take_stream_window(tx.hpack_idx, tx.stream_id);
+    let inc_a = state.peer_stream_wu_inc;
+    let inc_total = if q_wu > 0 && inc_a > goose_core::I64_MAX - q_wu { goose_core::I64_MAX } else { inc_a + q_wu };
+    if inc_total > 0 {
+        guard stream_win <= rfc::H2_MAX_WINDOW_SIZE - inc_total else { return false; }
+        stream_win += inc_total;
+    }
+    return true;
+}
+
 fn pump_h2_flow_control_wait(
     conn:       net::PooledConnection&,
     tx:         const H2StreamTxCtx&,
@@ -2008,6 +2023,23 @@ fn pump_h2_flow_control_wait(
 ) -> bool {
     var chunk:    u8[32768]  = [0; 32768];
     var ctrl_out: u8[..4096] = [];
+    // Defense(h2-fc-buffered-first): Drain already-buffered frames in rx_accum before blocking
+    // on recv_slice so an early END_STREAM or WINDOW_UPDATE already read cannot stall until timeout.
+    if rx_accum.len > 0 {
+        state.peer_stream_wu_inc = 0;
+        let st_pre = pump_h2_response_frames(
+            conn, rx_accum, tx.stream_id, tx.is_head, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
+        );
+        guard st_pre != H2RecvStatus.Error && st_pre != H2RecvStatus.BodyTooLarge else { return false; }
+        if st_pre == H2RecvStatus.Complete {
+            state.resp_complete = true;
+            return true;
+        }
+        guard apply_h2_fc_window_inc(tx, state, stream_win) else { return false; }
+        if conn.h2_peer_conn_send_window > 0 && stream_win > 0 {
+            return true;
+        }
+    }
     loop {
         let step_tmo, ok_tmo = wing::next_body_step_timeout_ms(tx.deadline_ns, tx.eff_timeout);
         guard ok_tmo else { return false; }
@@ -2023,13 +2055,7 @@ fn pump_h2_flow_control_wait(
             state.resp_complete = true;
             return true;
         }
-        let q_wu = mux_take_stream_window(tx.hpack_idx, tx.stream_id);
-        let inc_a = state.peer_stream_wu_inc;
-        let inc_total = if q_wu > 0 && inc_a > goose_core::I64_MAX - q_wu { goose_core::I64_MAX } else { inc_a + q_wu };
-        if inc_total > 0 {
-            guard stream_win <= rfc::H2_MAX_WINDOW_SIZE - inc_total else { return false; }
-            stream_win += inc_total;
-        }
+        guard apply_h2_fc_window_inc(tx, state, stream_win) else { return false; }
         if conn.h2_peer_conn_send_window > 0 && stream_win > 0 {
             return true;
         }
