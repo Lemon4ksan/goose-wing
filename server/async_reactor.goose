@@ -190,9 +190,11 @@ fn async_reactor_listen_tls(
     backlog:   i32         = 128,
 ) -> bool {
     var cfg = tls::TlsBackendConfig {
-        kind:        server.tls_backend,
-        min_version: server.tls_min_version,
-        is_server:   true,
+        kind:                server.tls_backend,
+        min_version:         server.tls_min_version,
+        is_server:           true,
+        require_client_cert: server.tls_require_client_cert,
+        client_auth_mode:    server.tls_client_auth_mode,
         ..
     };
     guard cfg.cert_pem_file.try_set(server.tls_cert_pem_file[..]) &&

@@ -556,7 +556,8 @@ fn send_async_tls_app_bytes<H>(
     tls_idx:  i64,
     bytes:    const u8[:],
 ) -> bool {
-    var off: i64 = 0;
+    var off:                i64 = 0;
+    var want_write_retries: i32 = 0;
     while off < bytes.len {
         guard tls_idx >= 0 && tls_idx < reactor.tls_sessions.len else { return false; }
         let wrote, st = tls::tls_endpoint_write_app(reactor.tls_sessions[tls_idx], bytes[off..]);
@@ -565,9 +566,11 @@ fn send_async_tls_app_bytes<H>(
         }
         if wrote > 0 {
             off = goose_core::add_sat_i64(off, wrote);
+            want_write_retries = 0;
             continue;
         }
-        if st == tls::TlsBackendStatus.WantWrite {
+        if st == tls::TlsBackendStatus.WantWrite && want_write_retries < 8 {
+            want_write_retries += 1;
             continue;
         }
         close_async_http_conn(host, server, reactor, conn_idx);
@@ -1286,7 +1289,9 @@ fn try_step_async_h1_fast<H, App>(
 ) -> bool, bool {
     guard conn_idx >= 0 && conn_idx < reactor.conns.len else { return false, false; }
     let conn .= reactor.conns[conn_idx];
-    guard conn.rx_len > 0 else { return false, false; }
+    guard conn.in_use && !conn.pending_h1_sync && !conn.close_after_tx && conn.rx_len > 0 else {
+        return false, false;
+    }
     let rx = pooled_buf_slice(reactor.buf_items[..], conn.rx_off, conn.rx_len);
     var consumed:    i64  = 0;
     var wants_close: bool = false;
@@ -1461,6 +1466,27 @@ inline fn detect_h2_preface_pending(
 
 // Zero-copy std H1 path for complete single-packet requests on empty RX buffers:
 // parses directly off `rx` (ev.data), avoiding pooled_buf_append/free on keep-alive.
+inline fn stash_async_h1_rx_tail<H>(
+    host:     H&,
+    server:   server::HttpServer&,
+    reactor:  server::AsyncServerReactor&,
+    conn_idx: i64,
+    p_slot:   i64,
+    tail:     const u8[:],
+) -> bool {
+    guard conn_idx >= 0 && conn_idx < reactor.conns.len else { return false; }
+    let conn .= reactor.conns[conn_idx];
+    if pooled_buf_append(
+        reactor.buf_items, reactor.buf_free, conn.rx_off, conn.rx_cap, conn.rx_len,
+        tail, ASYNC_REACTOR_MIN_RX_CAP, ASYNC_REACTOR_MAX_RX_CAP,
+    ) {
+        return true;
+    }
+    release_parked_http_slot(reactor, p_slot);
+    close_async_http_conn(host, server, reactor, conn_idx);
+    return false;
+}
+
 fn try_step_async_h1_std_slice<H, App>(
     host:      H&,
     server:    server::HttpServer&,
@@ -1492,8 +1518,17 @@ fn try_step_async_h1_std_slice<H, App>(
     conn.header_deadline_ns = 0;
     conn.body_deadline_ns = 0;
     conn.hdr_scan_cursor = 0;
+    let was_h2_init = conn.h2_init;
     conn.h2_init = true;
     out_cons = consumed;
+    var stashed_tail = false;
+    if consumed < rx.len && (server.ws_route_count > 0 || !was_h2_init) {
+        guard stash_async_h1_rx_tail(host, server, reactor, conn_idx, p_slot, rx[consumed..]) else {
+            out_close = true;
+            return true;
+        }
+        stashed_tail = true;
+    }
     if try_upgrade_async_h1_conn(host, server, reactor, app, conn_idx, p_slot) {
         if conn_idx < reactor.conns.len {
             reactor.conns[conn_idx].sent_100_continue = false;
@@ -1510,6 +1545,12 @@ fn try_step_async_h1_std_slice<H, App>(
         reactor.res_scratch, future, parked.sctx, app,
     );
     if outcome == server::PipelineOutcome.Pending {
+        if !stashed_tail && consumed < rx.len {
+            guard stash_async_h1_rx_tail(host, server, reactor, conn_idx, p_slot, rx[consumed..]) else {
+                out_close = true;
+                return true;
+            }
+        }
         if !stash_parked_request(reactor, parked, reactor.req_scratch) {
             release_parked_http_slot(reactor, p_slot);
             send_async_h1_error(host, server, reactor, conn_idx, rfc::STATUS_CONTENT_TOO_LARGE);
@@ -1526,6 +1567,13 @@ fn try_step_async_h1_std_slice<H, App>(
     let saved_sctx = parked.sctx;
     release_parked_http_slot(reactor, p_slot);
     let _ = emit_h1_response_and_check_close(host, server, reactor, conn_idx, saved_sctx, wants_close);
+    if stashed_tail {
+        out_close = true;
+        if !wants_close && conn_idx < reactor.conns.len && reactor.conns[conn_idx].in_use {
+            drain_async_h1_requests(host, server, reactor, app, conn_idx);
+        }
+        return true;
+    }
     out_close = wants_close;
     return true;
 }

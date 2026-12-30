@@ -601,10 +601,10 @@ inline fn record_fast_dyn_host_cache(
     host_slice: const u8[:],
     out_close:  bool,
 ) {
-    if !server.pipeline.has_valid_host && host_slice.len > 0 &&
-        server.pipeline.last_valid_host.try_set(host_slice) {
-        server.pipeline.has_valid_host = true;
+    guard host_slice.len > 0 && server.pipeline.last_valid_host.try_set(host_slice) else {
+        return;
     }
+    server.pipeline.has_valid_host = true;
     record_cached_l0_headers(server, rest, out_close);
 }
 
@@ -637,7 +637,8 @@ fn scan_fast_dyn_headers(
         if cursor + 2 <= rest.len && rest[cursor] == '\r' && rest[cursor + 1] == '\n' {
             guard verify_headers_terminator_consumed(cursor, rest.len) else { return "", false; }
             let has_host = (tracker.mask & http::HDR_PRESENCE_HOST) != 0;
-            guard (is_http10 || has_host) && !has_smuggling_conflict(tracker.mask) else { return "", false; }
+            guard (is_http10 || has_host) && !has_smuggling_conflict(tracker.mask) &&
+                !(is_http10 && out_chunked) else { return "", false; }
             let has_cl = (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
             out_cl = if has_cl { tracker.parsed_cl } else { 0 };
             if is_http10 && !saw_conn_keep { out_close = true; }
