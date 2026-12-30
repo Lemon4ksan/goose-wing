@@ -79,24 +79,30 @@ manually.
   Reducing modulo 8L with odd u guarantees gcd(u, 8L) = 1 so [u](s*B - h*A - R)
   == O <=> s*B - h*A - R == O on all points including mixed-order A.
 
+## async-clock-consistency
+
+- [server/reactor_async_internal.goose:431](../../server/reactor_async_internal.goose#L431):
+  Uses reactor.cur_now_ns (not monotonic_now) so tx_stall_deadline_ns shares one
+  clock with header/body/idle deadlines and sweep_async_reactor_timeouts.
+
 ## async-conn-close-gate
 
-- [server/reactor_async_internal.goose:93](../../server/reactor_async_internal.goose#L93) (`AsyncHttpConn`):
+- [server/reactor_async_internal.goose:95](../../server/reactor_async_internal.goose#L95) (`AsyncHttpConn`):
   close_after_tx defers teardown while tx_len > 0, pending_h1_sync is true, or
   parked_count > 0. req_seq distinguishes recycled connection slots when
   matching delayed WakeToken deliveries.
-- [server/reactor_async_internal.goose:620](../../server/reactor_async_internal.goose#L620) (`mark_async_conn_close_after_tx`):
+- [server/reactor_async_internal.goose:633](../../server/reactor_async_internal.goose#L633) (`mark_async_conn_close_after_tx`):
   Sets close_after_tx and calls close_async_http_conn immediately only when
   tx_len == 0 && !pending_h1_sync && parked_count == 0, letting queued replies
   and parked handlers finish cleanly.
-- [server/reactor_async_internal.goose:1459](../../server/reactor_async_internal.goose#L1459) (`handle_http_eof_event`):
+- [server/reactor_async_internal.goose:1502](../../server/reactor_async_internal.goose#L1502) (`handle_http_eof_event`):
   Sets close_after_tx on EOF while pending_h1_sync || tx_len > 0 || parked_count
   > 0, closing immediately only when no response bytes or parked async work
   remain.
 
 ## async-conn-teardown
 
-- [server/reactor_async_internal.goose:257](../../server/reactor_async_internal.goose#L257) (`close_async_http_conn`):
+- [server/reactor_async_internal.goose:260](../../server/reactor_async_internal.goose#L260) (`close_async_http_conn`):
   Clears link_to_conn[lslot] only if it still points to conn_idx, frees RX/TX
   pooled slices, resets the conn slot, reclaims matching parked slots, releases
   H2/WS sessions, pushes conn_idx to free_conns, and calls core::host_close last
@@ -143,7 +149,7 @@ manually.
 
 ## cache-stale-nonneg
 
-- [http/cache/internal.goose:1275](../../http/cache/internal.goose#L1275) (`evaluate_stale_allowance`):
+- [http/cache/internal.goose:1282](../../http/cache/internal.goose#L1282) (`evaluate_stale_allowance`):
   Requires current_age >= lifetime before checking max-stale,
   stale-while-revalidate, or stale-if-error so fresh entries stay bound.
 
@@ -182,13 +188,13 @@ manually.
 
 ## dict-decompress-preserve-out
 
-- [http/compression_dict.goose:509](../../http/compression_dict.goose#L509) (`decompress_dcz_payload`):
+- [http/compression_dict.goose:562](../../http/compression_dict.goose#L562) (`decompress_dcz_payload`):
   Stages decompression in a temp buffer when out_buf is non-empty so corrupted
   DCZ/DCB input never clears caller-owned data.
 
 ## expect-100-dedup
 
-- [server/reactor_async_internal.goose:1068](../../server/reactor_async_internal.goose#L1068) (`maybe_send_async_prebody_100`):
+- [server/reactor_async_internal.goose:1082](../../server/reactor_async_internal.goose#L1082) (`maybe_send_async_prebody_100`):
   Sends HTTP/1.1 100 Continue at most once per request via sent_100_continue,
   skips emission if the full request is already buffered, and returns 417
   Expectation Failed when inspect_h1_expect_100_prebody rejects headers.
@@ -206,20 +212,20 @@ manually.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:2169](../../grpc/server_dispatch_internal.goose#L2169) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:2208](../../grpc/server_dispatch_internal.goose#L2208) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1547](../../grpc/server_dispatch_internal.goose#L1547) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1582](../../grpc/server_dispatch_internal.goose#L1582) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
 
 ## grpc-idle-keepalive
 
-- [grpc/client.goose:1387](../../grpc/client.goose#L1387):
+- [grpc/client.goose:1426](../../grpc/client.goose#L1426):
   Return IdleTimeout even when deadline_mono_ns == 0 so long-lived streams
   without a deadline stay open across idle read slices.
 
@@ -231,10 +237,23 @@ manually.
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1943](../../grpc/server_dispatch_internal.goose#L1943) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1982](../../grpc/server_dispatch_internal.goose#L1982) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
+
+## grpc-mux-drain-order
+
+- [grpc/client.goose:1246](../../grpc/client.goose#L1246):
+  Pop and process older complete queued frames before taking any handed-off raw
+  tail into rx_buf so a partial frame cannot eat another frame's bytes.
+
+## grpc-mux-drain-siblings
+
+- [grpc/client.goose:1219](../../grpc/client.goose#L1219):
+  After END_STREAM closes this stream, keep draining trailing sibling-stream and
+  control frames out of rx_buf so they are not stranded; credit any skipped
+  same-stream DATA bytes toward the connection-level receive window.
 
 ## grpc-mux-tx-release
 
@@ -268,7 +287,7 @@ manually.
 
 ## h1-deadline-split
 
-- [server/reactor_async_internal.goose:862](../../server/reactor_async_internal.goose#L862) (`acquire_ready_async_h1_slot`):
+- [server/reactor_async_internal.goose:876](../../server/reactor_async_internal.goose#L876) (`acquire_ready_async_h1_slot`):
   Leaves header framing under header_deadline_ns until CRLFCRLF arrives (sending
   431 on oversize headers), then switches to body_deadline_ns once headers
   complete while request body bytes are still missing.
@@ -282,18 +301,18 @@ manually.
 
 ## h1-hol-rx-pause
 
-- [server/reactor_async_internal.goose:1000](../../server/reactor_async_internal.goose#L1000) (`step_async_h1_request`):
+- [server/reactor_async_internal.goose:1014](../../server/reactor_async_internal.goose#L1014) (`step_async_h1_request`):
   Sets pending_h1_sync and pauses socket RX via host_set_rx_paused when an H1
   request parks, preserving head-of-line order until run_h1_wake_egress clears
   pending_h1_sync and resumes RX.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1655](../../grpc/server_dispatch_internal.goose#L1655) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1690](../../grpc/server_dispatch_internal.goose#L1690) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1678](../../grpc/server_dispatch_internal.goose#L1678) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1713](../../grpc/server_dispatch_internal.goose#L1713) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -350,14 +369,14 @@ manually.
 
 ## h2-preface-latch
 
-- [server/reactor_async_internal.goose:1169](../../server/reactor_async_internal.goose#L1169) (`detect_h2_preface_pending`):
+- [server/reactor_async_internal.goose:1183](../../server/reactor_async_internal.goose#L1183) (`detect_h2_preface_pending`):
   Arms header_deadline_ns during a partial 24-byte H2 client preface, promotes
   is_h2 and clears H1 deadlines on an exact match, and latches h2_init once
   CRLFCRLF confirms HTTP/1.1 traffic.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2335](../../grpc/server_dispatch_internal.goose#L2335) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2374](../../grpc/server_dispatch_internal.goose#L2374) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
@@ -400,7 +419,7 @@ manually.
 
 ## header-304-merge-rollback
 
-- [http/headers.goose:2678](../../http/headers.goose#L2678) (`try_merge_with_headers_304`):
+- [http/headers.goose:2687](../../http/headers.goose#L2687) (`try_merge_with_headers_304`):
   Snapshots cached_headers and restores it if any replacement append fails
   capacity, so callers see the complete merged cache or the original. The first
   pass removes cached headers only for names supplied by mergeable 304 entries;
@@ -430,7 +449,7 @@ manually.
 
 ## header-raw-shift-offsets
 
-- [http/headers.goose:1794](../../http/headers.goose#L1794) (`shift_raw_buf_left`):
+- [http/headers.goose:1795](../../http/headers.goose#L1795) (`shift_raw_buf_left`):
   Shifts values_begin/values_end independently of name_begin so obs-folded
   values relocated past from_offset stay in bounds after compaction.
 
@@ -533,7 +552,7 @@ manually.
 
 ## idle-skip-parked
 
-- [server/reactor_async_internal.goose:1276](../../server/reactor_async_internal.goose#L1276) (`is_async_conn_idle_expired`):
+- [server/reactor_async_internal.goose:1290](../../server/reactor_async_internal.goose#L1290) (`is_async_conn_idle_expired`):
   Skips idle eviction while pending_h1_sync is true or parked_count > 0 so
   timeout sweeps do not close connections awaiting async wakes.
 
@@ -591,13 +610,13 @@ manually.
 
 ## parked-conn-identity
 
-- [server/reactor_async_internal.goose:214](../../server/reactor_async_internal.goose#L214) (`parked_matches_conn`):
+- [server/reactor_async_internal.goose:217](../../server/reactor_async_internal.goose#L217) (`parked_matches_conn`):
   Requires in_use, conn_idx, link.raw, and conn_seq to match so link/stream
   reclamation cannot release a newer connection's slots.
 
 ## parked-slot-release
 
-- [server/reactor_async_internal.goose:378](../../server/reactor_async_internal.goose#L378) (`release_parked_http_slot`):
+- [server/reactor_async_internal.goose:381](../../server/reactor_async_internal.goose#L381) (`release_parked_http_slot`):
   Decrements conn.parked_count only when the owning connection still matches
   (link.raw, req_seq), then advances parked.gen via next_non_zero_gen_u16 before
   returning slot to free_parked so stale tokens fail.
@@ -852,7 +871,7 @@ manually.
 
 ## wake-token-gen
 
-- [server/reactor_async_internal.goose:306](../../server/reactor_async_internal.goose#L306) (`reserve_parked_http_slot`):
+- [server/reactor_async_internal.goose:309](../../server/reactor_async_internal.goose#L309) (`reserve_parked_http_slot`):
   Advances parked.gen with next_non_zero_gen_u16 (never 0), binds the 4-tuple
   into parked and WakeToken, and increments conn.parked_count with saturating
   arithmetic so close teardown waits for the parked request.

@@ -37,6 +37,9 @@ fn parse_qvalue_token(qstr: const u8[:]) -> i32, bool {
     guard has_dot && whole == "0" && frac.len >= 1 && frac.len <= 3 else {
         return 0, false;
     }
+    for b in frac {
+        guard goose_core::is_ascii_digit(b) else { return 0, false; }
+    }
     var padded: u8[..4] = [];
     let _ = padded.try_append(frac);
     while padded.len < 3 {

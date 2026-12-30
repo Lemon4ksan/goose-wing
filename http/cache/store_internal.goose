@@ -55,7 +55,7 @@ inline fn resolve_cache_now_ms(cur_now_sec: i64, cur_mono_ns: u64) -> i64 {
 inline fn acquire_lookup_writer(
     writers:     http::CacheWriters&,
     canon_url:   const u8[:],
-    req_hash:    u32,
+    _req_hash:   u32,
     now_ms:      i64,
     leader_only: bool,
 ) -> bool {
@@ -63,7 +63,7 @@ inline fn acquire_lookup_writer(
     if leader_only && !is_leader {
         return false;
     }
-    return writers.acquire_at(req_hash, now_ms, 10000);
+    return writers.acquire_at(cache_writer_lock_hash(canon_url), now_ms, 10000);
 }
 
 inline fn apply_304_timestamps(dst: http::CacheTimestamps&, ts: const http::CacheTimestamps&) {

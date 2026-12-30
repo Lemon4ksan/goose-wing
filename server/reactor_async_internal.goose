@@ -90,33 +90,36 @@ const ASYNC_REACTOR_MIN_RX_CAP: i64 = 512;
 
 const ASYNC_REACTOR_MIN_TX_CAP: i64 = 1024;
 
+const ASYNC_TX_STALL_TIMEOUT_NS: u64 = 30000000000;
+
 // Invariant(async-conn-close-gate): close_after_tx defers teardown while tx_len > 0,
 // pending_h1_sync is true, or parked_count > 0. req_seq distinguishes recycled
 // connection slots when matching delayed WakeToken deliveries.
 struct AsyncHttpConn {
-    link:               core::IoLink = core::IoLink { .. },
-    peer_ip:            u8[..46]     = "0.0.0.0",
-    h2_session_idx:     i32          = -1,
-    ws_session_idx:     i32          = -1,
-    req_seq:            u32          = 1,
-    rx_off:             i32          = -1,
-    rx_cap:             i32          = 0,
-    rx_len:             i32          = 0,
-    tx_off:             i32          = -1,
-    tx_cap:             i32          = 0,
-    tx_len:             i32          = 0,
-    last_active_ns:     u64          = 0,
-    header_deadline_ns: u64          = 0,
-    body_deadline_ns:   u64          = 0,
-    hdr_scan_cursor:    i64          = 0,
-    parked_count:       u32          = 0,
-    in_use:             bool         = false,
-    is_h2:              bool         = false,
-    h2_init:            bool         = false,
-    is_ws:              bool         = false,
-    sent_100_continue:  bool         = false,
-    close_after_tx:     bool         = false,
-    pending_h1_sync:    bool         = false,
+    link:                 core::IoLink = core::IoLink { .. },
+    peer_ip:              u8[..46]     = "0.0.0.0",
+    h2_session_idx:       i32          = -1,
+    ws_session_idx:       i32          = -1,
+    req_seq:              u32          = 1,
+    rx_off:               i32          = -1,
+    rx_cap:               i32          = 0,
+    rx_len:               i32          = 0,
+    tx_off:               i32          = -1,
+    tx_cap:               i32          = 0,
+    tx_len:               i32          = 0,
+    last_active_ns:       u64          = 0,
+    header_deadline_ns:   u64          = 0,
+    body_deadline_ns:     u64          = 0,
+    tx_stall_deadline_ns: u64          = 0,
+    hdr_scan_cursor:      i64          = 0,
+    parked_count:         u32          = 0,
+    in_use:               bool         = false,
+    is_h2:                bool         = false,
+    h2_init:              bool         = false,
+    is_ws:                bool         = false,
+    sent_100_continue:    bool         = false,
+    close_after_tx:       bool         = false,
+    pending_h1_sync:      bool         = false,
 }
 
 inline fn read_host_tcp_peer_ip(host: const net::Host&, slot: i64, out_ip: u8[..46]&) -> bool {
@@ -425,6 +428,11 @@ fn send_async_http_bytes<H>(
         close_async_http_conn(host, server, reactor, conn_idx);
         return false;
     }
+    // Invariant(async-clock-consistency): Uses reactor.cur_now_ns (not monotonic_now) so
+    // tx_stall_deadline_ns shares one clock with header/body/idle deadlines and sweep_async_reactor_timeouts.
+    if conn.tx_stall_deadline_ns == 0 && reactor.cur_now_ns > 0 {
+        conn.tx_stall_deadline_ns = goose_core::add_sat_u64(reactor.cur_now_ns, ASYNC_TX_STALL_TIMEOUT_NS);
+    }
     return true;
 }
 
@@ -442,6 +450,11 @@ fn flush_async_http_tx<H>(
         if sent > 0 {
             pooled_buf_consume(
                 reactor.buf_items, reactor.buf_free, conn.tx_off, conn.tx_cap, conn.tx_len, sent);
+            if conn.tx_len == 0 {
+                conn.tx_stall_deadline_ns = 0;
+            } else if reactor.cur_now_ns > 0 {
+                conn.tx_stall_deadline_ns = goose_core::add_sat_u64(reactor.cur_now_ns, ASYNC_TX_STALL_TIMEOUT_NS);
+            }
         } else if err != core::IoError.WouldBlock && err != core::IoError.ShortWrite && err != core::IoError.None {
             close_async_http_conn(host, server, reactor, conn_idx);
             return;
@@ -694,8 +707,8 @@ inline fn queue_async_ws_continuation(reactor: server::AsyncServerReactor&, conn
     reactor.ws_pending_conns.push(target);
 }
 
-fn is_async_ws_oversize_frame(rx_slice: const u8[:], rx_len: i64, cap: i64) -> bool {
-    guard rx_len > cap && rx_slice.len >= 2 else { return false; }
+fn is_async_ws_oversize_frame(rx_slice: const u8[:], _rx_len: i64, cap: i64) -> bool {
+    guard rx_slice.len >= 2 else { return false; }
     let ws_len_code = rx_slice[1] & 0x7F;
     let ws_masked = (rx_slice[1] & 0x80) != 0;
     var ws_hdr_len: i64 = 2;
@@ -760,18 +773,19 @@ fn process_async_ws_conn<H, App>(
         guard conn_idx >= 0 && conn_idx < reactor.conns.len &&
             ws_idx >= 0 && ws_idx < reactor.ws_sessions.len else { break; }
         let rx_len = reactor.conns[conn_idx].rx_len as i64;
-        guard rx_len >= 2 && !reactor.ws_sessions[ws_idx].is_closed else { break; }
+        guard rx_len >= 2 && !reactor.ws_sessions[ws_idx].is_closed &&
+            !reactor.conns[conn_idx].close_after_tx else { break; }
         var rx_copy: u8[..65600] = [];
         let copy_n = min(rx_len, rx_copy.cap);
         let rx_slice = pooled_buf_slice(reactor.buf_items[..], reactor.conns[conn_idx].rx_off, copy_n as i32);
         // Defense(ws-async-oversize): Detects frames exceeding rx_copy.cap via header peek and
-        // emits Close 1009 instead of wedging.
+        // emits Close 1009, deferring teardown until queued close bytes drain.
         if is_async_ws_oversize_frame(rx_slice, rx_len, rx_copy.cap) {
             var close_rep: u8[..256] = [];
             let close_msg = "frame exceeds buffer";
             realtime::close(reactor.ws_sessions[ws_idx], rfc::WS_STATUS_MESSAGE_TOO_BIG, close_msg, close_rep);
             let _ = send_async_http_bytes(host, server, reactor, conn_idx, close_rep[..]);
-            close_async_http_conn(host, server, reactor, conn_idx);
+            mark_async_conn_close_after_tx(host, server, reactor, conn_idx);
             return;
         }
         guard rx_copy.try_append(rx_slice) else { break; }
@@ -1283,6 +1297,26 @@ inline fn is_async_conn_idle_expired(conn: AsyncHttpConn&, now_ns: u64, idle_ns:
     return now_ns >= conn.last_active_ns && (now_ns - conn.last_active_ns) >= idle_ns;
 }
 
+fn calc_async_tx_stall_wait_ms(
+    reactor:    const server::AsyncServerReactor&,
+    now_ns:     u64,
+    timeout_ms: i64,
+) -> i64 {
+    var earliest_idx: i64 = -1;
+    for i in reactor.conns.len {
+        let conn .= reactor.conns[i];
+        guard conn.in_use && conn.tx_len > 0 && conn.tx_stall_deadline_ns > 0 else { continue; }
+        if conn.tx_stall_deadline_ns <= now_ns { return 0; }
+        if earliest_idx < 0 || conn.tx_stall_deadline_ns < reactor.conns[earliest_idx].tx_stall_deadline_ns {
+            earliest_idx = i;
+        }
+    }
+    guard earliest_idx >= 0 else { return timeout_ms; }
+    let rem_ns = reactor.conns[earliest_idx].tx_stall_deadline_ns - now_ns;
+    let rem_ms = (goose_core::add_sat_u64(rem_ns, 999999) / 1000000) as i64;
+    return if timeout_ms < 0 || rem_ms < timeout_ms { rem_ms } else { timeout_ms };
+}
+
 fn sweep_async_reactor_timeouts<H>(
     host:    H&,
     server:  server::HttpServer&,
@@ -1291,12 +1325,21 @@ fn sweep_async_reactor_timeouts<H>(
 ) {
     guard now_ns > 0 else { return; }
     let idle_ns = goose_core::mul_sat_u64(server.idle_timeout_ms, 1000000);
+    let default_tx_dl = goose_core::add_sat_u64(now_ns, ASYNC_TX_STALL_TIMEOUT_NS);
     for c_idx in reactor.conns.len {
         guard c_idx < reactor.conns.len && reactor.conns[c_idx].in_use else { continue; }
         sweep_async_h2_conn_slabs(host, server, reactor, c_idx);
-        guard c_idx < reactor.conns.len && reactor.conns[c_idx].in_use &&
-            server.pipeline.enable_slowloris_timer else { continue; }
+        guard c_idx < reactor.conns.len && reactor.conns[c_idx].in_use else { continue; }
         let conn .= reactor.conns[c_idx];
+        // Defense(async-tx-stall): Enforces TX-stall deadlines even when Slowloris phase limits are disabled.
+        if conn.tx_len > 0 && conn.tx_stall_deadline_ns == 0 {
+            conn.tx_stall_deadline_ns = default_tx_dl;
+        }
+        if conn.tx_len > 0 && conn.tx_stall_deadline_ns > 0 && now_ns >= conn.tx_stall_deadline_ns {
+            close_async_http_conn(host, server, reactor, c_idx);
+            continue;
+        }
+        guard server.pipeline.enable_slowloris_timer else { continue; }
         let half_close_expired = conn.close_after_tx && conn.last_active_ns > 0 &&
             now_ns >= conn.last_active_ns &&
             (now_ns - conn.last_active_ns) >= max(idle_ns, 5000000000 as u64);

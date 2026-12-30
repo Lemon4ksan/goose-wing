@@ -167,10 +167,7 @@ fn execute_bound_ingress_stage_verdict<UserStage>(
         wire::STAGE_ID_SRV_IN_ROUTE_MATCH => {
             var dummy_match = server::RouteMatchResult.NotFound;
             let v = stage_server_route_match(cfg.router, req, ext, dummy_match, res);
-            match dummy_match {
-                Found f => { sctx.handler_id = f.handler_id; },
-                _ => {},
-            };
+            sync_stage_ctx_with_route(sctx, dummy_match);
             return v;
         },
         wire::STAGE_ID_SRV_IN_RATELIMIT_ROUTE => {

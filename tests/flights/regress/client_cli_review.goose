@@ -1131,6 +1131,147 @@ fn test_security_findings_888_to_891(t: lit::T&) {
     };
 }
 
+thread_fn cli_gz_cap_srv_worker(lst: i64) {
+    var payload: u8[>..] = [];
+    for _ in 8 { payload.append("0123456789abcdefghijklmnopqrstuvwxyz"); }
+    var gz_body: u8[>..] = [];
+    let _ = core::gzip_compress(payload[..], gz_body);
+    var req_buf: u8[2048] = [0; 2048];
+    var resp:    u8[>..]  = [];
+    resp.append("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ");
+    (gz_body.len as u64).format_u64_dec(resp);
+    resp.append("\r\nConnection: close\r\n\r\n");
+    resp.append(gz_body[..]);
+    for _ in 2 {
+        let fd = net::tcp_accept(lst, 3000);
+        guard fd > 0 else { break; }
+        let _ = net::fd_recv(fd, req_buf[..], 1000);
+        var sent: i64 = 0;
+        while sent < resp.len {
+            let n = net::fd_send(fd, resp[sent..]);
+            guard n > 0 else { break; }
+            sent += n;
+        }
+        net::tcp_close(fd);
+    }
+    net::tcp_close(lst);
+}
+
+fn test_cli_security_1066_to_1069(t: lit::T&) {
+    // #1069: parse_seconds_to_ms rejects fractional i64 overflow
+    let ms_max, ok_max = parse_seconds_to_ms("9223372036854775.807");
+    t.assert_true(ok_max && ms_max == 9223372036854775807, "exact i64 max accepted");
+    let _, ok_ovf1 = parse_seconds_to_ms("9223372036854775.808");
+    let _, ok_ovf2 = parse_seconds_to_ms("9223372036854775.999");
+    t.assert_false(ok_ovf1, "i64 max + 1ms rejected");
+    t.assert_false(ok_ovf2, "9223372036854775.999 rejected without overflow");
+
+    // #1066a: try_streaming_transfer refuses raw streaming when verify_digest or strict_decoding is set.
+    var sess_vd = client::new_client(client::Config { verify_content_digest: true, .. });
+    defer sess_vd.close();
+    let req_vd = http::new_get("http://ex.test/file");
+    var out_p: u8[>..] = [];
+    var out_r = http::Response { .. };
+    var out_b: i64 = 0;
+    var out_e = http::Error { .. };
+    var emit_dec = false;
+    let plan_empty = CliPlan { .. };
+    let tr_vd = TransferSpec { verify_digest: true, compressed: false, .. };
+    let streamed_vd, _ = try_streaming_transfer(
+        plan_empty, tr_vd, sess_vd, req_vd, "http://ex.test/file", "tmp.bin", 0,
+        out_p, out_r, out_b, out_e, emit_dec,
+    );
+    t.assert_false(streamed_vd, "#1066 verify_digest disables raw streaming");
+
+    let tr_sd = TransferSpec { strict_decoding: true, .. };
+    var sess_plain = client::new_client(client::Config { .. });
+    defer sess_plain.close();
+    let streamed_sd, _ = try_streaming_transfer(
+        plan_empty, tr_sd, sess_plain, req_vd, "http://ex.test/file", "tmp.bin", 0,
+        out_p, out_r, out_b, out_e, emit_dec,
+    );
+    t.assert_false(streamed_sd, "#1066 strict_decoding disables raw streaming");
+
+    // #1066b: apply_stream_decompression_policy verifies Content-Digest on raw bytes even with compressed=false.
+    var cd_res = http::Response { status_code: 200, .. };
+    http::set_header(cd_res.headers, "Content-Digest", "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:");
+    cd_res.body.append("tampered-body");
+    var cd_err = http::Error { .. };
+    let cd_rc = apply_stream_decompression_policy(tr_vd, sess_vd, cd_res, cd_err);
+    t.assert_true(cd_rc != 0 && !cd_err.ok() && cd_res.body.len == 0, "#1066 bad Content-Digest rejected");
+
+    // #1067 & #1067b: real loopback gzip listener exceeds sess.max_response_body_bytes (16 B) while tr.max_filesize == 0.
+    let lst = net::tcp_listen("127.0.0.1", 0);
+    t.require_true(lst > 0, "listen loopback gzip cap server");
+    let port = net::tcp_getsockname_port(lst);
+    let th = thread_spawn(cli_gz_cap_srv_worker, lst);
+    var cap_url: u8[..128] = "http://127.0.0.1:";
+    port.format_u64_dec(cap_url);
+    cap_url.append("/gz");
+
+    var sess_cap = client::new_client(client::Config {
+        max_response_body_bytes:   16,
+        unlimited_response_stream: true,
+        allow_loopback_ssrf:       true,
+        ..
+    });
+    defer sess_cap.close();
+    var cap_stream = client::ResponseStream { .. };
+    let cap_req = http::new_get(cap_url[..]);
+    let sig = client::AbortSignal { .. };
+    let open_e = client::open_response_stream(sess_cap, cap_req, sig, cap_stream);
+    t.require_true(open_e.ok(), "open loopback compressed stream");
+    var cap_res = http::Response { status_code: 200, .. };
+    http::copy_headers(cap_stream.headers, cap_res.headers);
+    var cap_bytes: i64 = 0;
+    var cap_err = http::Error { .. };
+    let tr_nocap = TransferSpec { compressed: true, max_filesize: 0, silent: true, .. };
+    let cap_rc = drain_compressed_stream(
+        tr_nocap, sess_cap, cap_stream, "", 0, cap_res, cap_bytes, cap_err,
+    );
+    t.assert_true(
+        cap_rc == 63 && cap_err.code == rfc::STATUS_CONTENT_TOO_LARGE && cap_res.body.len == 0,
+        "#1067 compressed drain capped",
+    );
+
+    let tmp_cap = "tmp_cli_cap_1067.bin";
+    defer { let _ = delete_file(tmp_cap); };
+    var plan_cap = CliPlan { .. };
+    let u_cap_sp = arena_put(plan_cap.arena, cap_url[..]);
+    let o_cap_sp = arena_put(plan_cap.arena, tmp_cap);
+    plan_cap.urls.push(u_cap_sp);
+    plan_cap.outputs.push(o_cap_sp);
+    let tr_exec_cap = TransferSpec {
+        url_start:  0, url_count: 1, output_start: 0, output_count: 1,
+        compressed: true, max_filesize: 0, silent: true, ..
+    };
+    var har_cap: u8[>..] = [];
+    let exec_rc = execute_single_http_url(
+        plan_cap, tr_exec_cap, sess_cap, cap_url[..], tmp_cap, 0, har_cap,
+    );
+    t.assert_eq(exec_rc, 63, "#1067 execute_single_http_url preserves exit code 63");
+    t.assert_true(thread_wait(th), "loopback gzip cap worker joined");
+
+    // #1068: consume_parallel_item rejects tampered Content-Digest from send_batch.
+    var par_plan = CliPlan { .. };
+    let u_sp = arena_put(par_plan.arena, "http://par.test/item");
+    par_plan.urls.push(u_sp);
+    let tr_par = TransferSpec { url_start: 0, url_count: 1, verify_digest: true, silent: true, .. };
+    var par_br = client::new_batch_request("GET", "http://par.test/item", "");
+    var par_res = client::BatchResult { .. };
+    var b_item = client::BatchResponse { status_code: 200, .. };
+    http::set_header(b_item.headers, "Content-Digest", "sha-256=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:");
+    b_item.body_off = 0;
+    b_item.body_len = 7;
+    par_res.body_arena.append("corrupt");
+    par_res.items.push(b_item);
+    var har_buf: u8[>..] = [];
+    let par_rc = consume_parallel_item(
+        par_plan, tr_par, sess_vd, par_res, par_br, 0, 0, 0, 0, har_buf,
+    );
+    t.assert_true(par_rc != 0, "#1068 parallel item rejects bad Content-Digest");
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("CodeRabbit PR #36 & Security #661-#665 Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Realtime WS/PMD/WT/TopicTree regressions", test_realtime_ws_pmd_and_topic_tree);
@@ -1140,6 +1281,7 @@ fn run() -> i32 {
     lit::run_case(runner, "5. Ultimate CLI Plan, globbing, config, netrc, and curl semantics", test_cli_ultimate_plan_and_curl_semantics);
     lit::run_case(runner, "6. SafeFileWriter, --write-out, exit codes, and live loopback", test_cli_safe_writer_write_out_and_live_loopback);
     lit::run_case(runner, "7. Security #888-#891 regressions", test_security_findings_888_to_891);
+    lit::run_case(runner, "8. Security #1066-#1069 CLI regressions", test_cli_security_1066_to_1069);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

@@ -21,6 +21,7 @@ namespace wing_http;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
 import http.headers;
@@ -396,6 +397,35 @@ fn upsert_dict_cache_slot(
     return true;
 }
 
+// RFC 9842 Section 6.1: Canonicalizes a dictionary origin and enforces secure contexts
+// (`https://` or loopback `http://`) without embedded credentials or paths.
+fn canonicalize_dict_origin(raw_origin: const u8[:], out: u8[..128]&) -> bool {
+    out.clear();
+    guard raw_origin.len > 0 && goose_core::contains(raw_origin, "://") else { return false; }
+    let u, err = url::parse(raw_origin);
+    guard err == url::ParseError.None && u.valid else { return false; }
+    guard u.username().len == 0 && u.password().len == 0 else { return false; }
+    let orig = url::origin(u);
+    let sch = orig.scheme[..];
+    let host = orig.host[..];
+    guard host.len > 0 else { return false; }
+    let is_loopback = host.eq_ascii_fold("localhost") ||
+        host == "127.0.0.1" || host == "::1" || host == "[::1]";
+    let is_secure = sch.eq_ascii_fold("https") || (sch.eq_ascii_fold("http") && is_loopback);
+    guard is_secure else { return false; }
+    // Defense(dict-origin-port0): Use url::serialize_origin so explicit :0 is preserved while
+    // default ports (:443/:80) are stripped and IPv6/zone IDs are canonicalized.
+    url::serialize_origin(orig, out);
+    guard out.len > 0 && out[..] != "null" else {
+        out.clear();
+        return false;
+    }
+    for i in out.len {
+        out[i] = goose_core::ascii_to_lower(out[i]);
+    }
+    return true;
+}
+
 // Inserts a new dictionary into the cache (up to 64 KiB body, optional `match-dest` constraints).
 fn dictionary_cache_insert(
     cache:         DictionaryCache&,
@@ -411,13 +441,15 @@ fn dictionary_cache_insert(
           id_str.len <= 64 && body.len > 0 && body.len <= 65536 else {
         return false;
     }
+    var canon_origin: u8[..128] = [];
+    guard canonicalize_dict_origin(origin, canon_origin) else { return false; }
 
     let hash = core::sha256(body);
     var b64_hash: u8[..64] = [];
     guard format_available_dictionary_header(b64_hash, hash) else { return false; }
 
     return upsert_dict_cache_slot(
-        cache, origin, match_pattern, match_dest, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
+        cache, canon_origin[..], match_pattern, match_dest, id_str, body, hash, b64_hash[..], ttl_sec, now_sec,
     );
 }
 
@@ -444,11 +476,13 @@ fn find_best_matching_dict_idx(
     now_sec:    i64,
     dest:       const u8[:] = "",
 ) -> i64 {
+    var canon_origin: u8[..128] = [];
+    guard canonicalize_dict_origin(origin_buf, canon_origin) else { return -1; }
     var best_idx:  i64 = -1;
     var best_len:  i64 = -1;
     var best_time: i64 = -1;
     for &entry, idx in dict_cache.entries {
-        if http_internal::dict_entry_matches_request(entry, origin_buf, curr_path, now_sec, dest) {
+        if http_internal::dict_entry_matches_request(entry, canon_origin[..], curr_path, now_sec, dest) {
             let pat_len = entry.match_pattern.len;
             if pat_len > best_len || (pat_len == best_len && entry.inserted_at_sec >= best_time) {
                 best_idx = idx;
@@ -479,24 +513,43 @@ fn dictionary_lookup_for_request(
     return out_hash, false;
 }
 
-// Queries dictionary cache by its 32-byte SHA-256 hash scoped to `origin` and `now_sec`.
+inline fn match_dest_allows(match_dest: const u8[..64][..16], dest: const u8[:]) -> bool {
+    guard match_dest.len > 0 else { return true; }
+    for &d in match_dest {
+        if d[..] == dest {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Queries dictionary cache by its 32-byte SHA-256 hash scoped to `origin`, `now_sec`,
+// optional `url_path` (`match`), and optional `dest` (`match-dest`) per RFC 9842 Section 6.2.
 fn dictionary_lookup_by_hash(
     cache:     const DictionaryCache&,
     hash:      const u8[32]&,
     out_entry: DictionaryEntry&,
     origin:    const u8[:] = "",
     now_sec:   i64         = -1,
+    url_path:  const u8[:] = "",
+    dest:      const u8[:] = "",
 ) -> bool {
-    guard origin.len > 0 else { return false; }
+    guard origin.len > 0 && now_sec >= 0 else { return false; }
+    var canon_origin: u8[..128] = [];
+    guard canonicalize_dict_origin(origin, canon_origin) else { return false; }
     for &entry in cache.entries {
         guard entry.valid && entry.ttl_sec > 0 && entry.origin.len > 0 else { continue; }
-        guard entry.origin[..].eq_ascii_fold(origin) else { continue; }
-        if now_sec >= 0 {
-            guard now_sec >= entry.inserted_at_sec &&
-                ((now_sec as! u64) - (entry.inserted_at_sec as! u64)) < entry.ttl_sec else {
-                continue;
-            }
+        var entry_origin: u8[..128] = [];
+        guard canonicalize_dict_origin(entry.origin[..], entry_origin) &&
+              entry_origin[..].eq_ascii_fold(canon_origin[..]) else { continue; }
+        guard now_sec >= entry.inserted_at_sec &&
+            ((now_sec as! u64) - (entry.inserted_at_sec as! u64)) < entry.ttl_sec else {
+            continue;
         }
+        guard url_path.len == 0 || url_path_matches_pattern(url_path, entry.match_pattern[..]) else {
+            continue;
+        }
+        guard match_dest_allows(entry.match_dest, dest) else { continue; }
         if core::ct_eq_bytes(entry.sha256_hash[..], hash[..]) {
             out_entry = entry;
             return true;

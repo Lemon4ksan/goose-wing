@@ -549,35 +549,40 @@ fn dict_entry_matches_response_origin(
     entry:   const http::DictionaryEntry&,
     eff_url: const u8[:],
     now_sec: i64,
+    dest:    const u8[:] = "",
 ) -> bool {
-    guard entry.valid && entry.ttl_sec > 0 else { return false; }
-    if entry.inserted_at_sec > 0 {
-        guard now_sec >= entry.inserted_at_sec &&
-            goose_core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
-            return false;
-        }
+    guard entry.valid && entry.ttl_sec > 0 && entry.inserted_at_sec >= 0 else { return false; }
+    guard now_sec >= entry.inserted_at_sec &&
+        goose_core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
+        return false;
     }
     guard eff_url.len > 0 else { return false; }
     let u, err = url::parse(eff_url);
     guard err == url::ParseError.None && u.valid && is_secure_dict_response_url(u) else {
         return false;
     }
-    guard entry.origin.len > 0 else { return false; }
-    if goose_core::contains(entry.origin[..], "://") {
-        let eu, e_err = url::parse(entry.origin[..]);
-        guard e_err == url::ParseError.None && eu.valid else { return false; }
-        return url::is_same_origin(url::origin(eu), url::origin(u));
-    }
-    var hp_buf:   u8[..272] = [];
-    var port_buf: u8[..24]  = [];
-    let eff_port: i64 = u.effective_port();
-    eff_port.format_i64_dec(port_buf);
-    guard hp_buf.try_append(u.hostname()) &&
-          hp_buf.try_push(':') &&
-          hp_buf.try_append(port_buf[..]) else {
+    // Defense(dict-origin-scheme): Require scheme-qualified entry.origin to prevent http/https
+    // aliasing on the same host and port (RFC 9842 Section 6.1).
+    guard entry.origin.len > 0 && goose_core::contains(entry.origin[..], "://") else {
         return false;
     }
-    return entry.origin[..].eq_ascii_fold(hp_buf[..]);
+    let eu, e_err = url::parse(entry.origin[..]);
+    guard e_err == url::ParseError.None && eu.valid else { return false; }
+    guard url::is_same_origin(url::origin(eu), url::origin(u)) else { return false; }
+    guard http::url_path_matches_pattern(u.pathname(), entry.match_pattern[..]) else {
+        return false;
+    }
+    if entry.match_dest.len > 0 {
+        var dest_ok = false;
+        for &d in entry.match_dest {
+            if d[..] == dest {
+                dest_ok = true;
+                break;
+            }
+        }
+        guard dest_ok else { return false; }
+    }
+    return true;
 }
 
 // Decodes a single RFC 9842 shared-dictionary Content-Encoding layer (`dcz` or `dcb`) in place
@@ -591,15 +596,18 @@ fn decode_single_dict_encoding(
     tok:                    const u8[:],
     res:                    http::Response&,
     dict_cache:             const http::DictionaryCache&,
-    now_sec:                i64 = 0,
-    max_decompressed_bytes: i64 = DEFAULT_MAX_DECOMPRESSED_BYTES,
+    now_sec:                i64         = 0,
+    max_decompressed_bytes: i64         = DEFAULT_MAX_DECOMPRESSED_BYTES,
+    dest:                   const u8[:] = "",
 ) -> bool, bool {
     let eff_limit = if max_decompressed_bytes > 0 { max_decompressed_bytes } else { DEFAULT_MAX_DECOMPRESSED_BYTES };
     if tok.eq_ascii_fold("dcz") {
         var dict_hash: u8[32] = [0; 32];
         let p_slice, ok_hdr = http::decode_dcz_header(res.body[..], dict_hash);
         guard ok_hdr else { return false, false; }
-        let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
+        let idx = http::find_matching_dict_entry(
+            dict_cache, dict_hash[..], res.effective_url[..], now_sec, dest,
+        );
         guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
         let entry .= dict_cache.entries[idx];
         let dict_bytes = entry.content[..];
@@ -616,7 +624,9 @@ fn decode_single_dict_encoding(
         var dict_hash: u8[32] = [0; 32];
         let p_slice, ok_hdr = http::decode_dcb_header(res.body[..], dict_hash);
         guard ok_hdr else { return false, false; }
-        let idx = http::find_matching_dict_entry(dict_cache, dict_hash[..], res.effective_url[..], now_sec);
+        let idx = http::find_matching_dict_entry(
+            dict_cache, dict_hash[..], res.effective_url[..], now_sec, dest,
+        );
         guard idx >= 0 && idx < dict_cache.entries.len else { return false, false; }
         let entry .= dict_cache.entries[idx];
         let dict_bytes = entry.content[..];

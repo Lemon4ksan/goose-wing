@@ -600,6 +600,43 @@ fn resolve_bhttp_full_url_control(
     return auth_out.len > 0 && is_valid_bhttp_authority(auth_out[..]) && is_valid_bhttp_uri_part(path_out[..]);
 }
 
+// Strips the scheme's default port (:443 for https, :80 for http) for authority comparison.
+// Leaves CONNECT authorities (scheme == "") and non-default/explicit :0 ports intact.
+checkfree fn strip_bhttp_default_port(auth: const u8[:], scheme: const u8[:]) -> const u8[:] {
+    let suffix = if scheme.eq_ascii_fold("https") {
+        ":443"
+    } else if scheme.eq_ascii_fold("http") {
+        ":80"
+    } else {
+        ""
+    };
+    if suffix.len > 0 && auth.len >= suffix.len && goose_core::ends_with(auth, suffix) {
+        let end = auth.len - suffix.len;
+        guard end >= 0 && end <= auth.len else { return auth; }
+        return auth[..end];
+    }
+    return auth;
+}
+
+// Defense(bhttp-host-authority): Rejects duplicate Host headers or Host disagreeing with
+// :authority per RFC 9292 Section 3.4 / RFC 9113 Section 8.3.1, normalizing default ports.
+fn validate_bhttp_host_matches_authority(
+    headers:   const http::HeaderMap&,
+    authority: const u8[:],
+    scheme:    const u8[:] = "",
+) -> bool {
+    let norm_auth = strip_bhttp_default_port(authority, scheme);
+    var host_count: i64 = 0;
+    for &e in headers.entries {
+        guard http::entry_name(headers, e).eq_ascii_fold("host") else { continue; }
+        host_count += 1;
+        guard host_count == 1 else { return false; }
+        let norm_host = strip_bhttp_default_port(http::entry_value(headers, e), scheme);
+        guard norm_auth.len > 0 && norm_host.eq_ascii_fold(norm_auth) else { return false; }
+    }
+    return true;
+}
+
 fn resolve_bhttp_connect_control(
     req:      const http::BhttpRequest&,
     auth_out: u8[..256]&,
@@ -612,7 +649,10 @@ fn resolve_bhttp_connect_control(
     } else {
         req.headers.get_header("host")
     };
-    return auth_src.len > 0 && is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src);
+    guard auth_src.len > 0 && is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src) else {
+        return false;
+    }
+    return validate_bhttp_host_matches_authority(req.headers, auth_out[..], "");
 }
 
 fn resolve_bhttp_request_control(
@@ -626,7 +666,10 @@ fn resolve_bhttp_request_control(
     }
     let target_scheme, _, has_scheme_sep = req.target[..].split_once("://");
     if has_scheme_sep && is_valid_bhttp_scheme(target_scheme) {
-        return resolve_bhttp_full_url_control(req.target[..], scheme_out, auth_out, path_out);
+        guard resolve_bhttp_full_url_control(req.target[..], scheme_out, auth_out, path_out) else {
+            return false;
+        }
+        return validate_bhttp_host_matches_authority(req.headers, auth_out[..], scheme_out[..]);
     }
     guard is_valid_bhttp_scheme(req.scheme[..]) && scheme_out.try_set(req.scheme[..]) else {
         return false;
@@ -635,6 +678,7 @@ fn resolve_bhttp_request_control(
     guard auth_src.len > 0 && is_valid_bhttp_authority(auth_src) && auth_out.try_set(auth_src) else {
         return false;
     }
+    guard validate_bhttp_host_matches_authority(req.headers, auth_out[..], scheme_out[..]) else { return false; }
     return req.target.len > 0 && is_valid_bhttp_uri_part(req.target[..]) && path_out.try_set(req.target[..]);
 }
 
@@ -866,6 +910,20 @@ fn populate_dict_entry(
     return true;
 }
 
+fn same_dict_origin_normalized(a: const u8[:], b: const u8[:]) -> bool {
+    guard a.len > 0 && b.len > 0 &&
+          goose_core::contains(a, "://") && goose_core::contains(b, "://") else {
+        return false;
+    }
+    let ua, err_a = url::parse(a);
+    let ub, err_b = url::parse(b);
+    guard err_a == url::ParseError.None && ua.valid &&
+          err_b == url::ParseError.None && ub.valid else {
+        return false;
+    }
+    return url::is_same_origin(url::origin(ua), url::origin(ub));
+}
+
 fn dict_entry_matches_request(
     entry:    const http::DictionaryEntry&,
     origin:   const u8[:],
@@ -873,7 +931,9 @@ fn dict_entry_matches_request(
     now_sec:  i64,
     dest:     const u8[:] = "",
 ) -> bool {
-    guard entry.valid && entry.ttl_sec > 0 && entry.origin[..] == origin else { return false; }
+    guard entry.valid && entry.ttl_sec > 0 && same_dict_origin_normalized(entry.origin[..], origin) else {
+        return false;
+    }
     guard now_sec >= entry.inserted_at_sec &&
         goose_core::sub_sat_i64(now_sec, entry.inserted_at_sec) < entry.ttl_sec else {
         return false;

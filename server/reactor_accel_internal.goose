@@ -2170,9 +2170,6 @@ inline fn h3_poll_small_edge_events(
                 !state.reqs[r_idx].body.try_append(hev.data) {
                 state.reqs[r_idx].overflowed = true;
             }
-        } else if hev.kind == http3::H3EdgeEventKind.StreamReset {
-            h3_small_release_req(state, r_idx);
-            continue;
         }
         guard r_idx >= 0 && r_idx < state.reqs.len else { continue; }
         let rec .= state.reqs[r_idx];

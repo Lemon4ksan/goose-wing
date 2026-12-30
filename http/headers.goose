@@ -979,9 +979,8 @@ fn validate_header_framing_conflicts_spill(
 // Use `ClientCompat` only on client-side receive paths dealing with legacy origins; keep `Strict`
 // for servers and proxies to prevent HTTP request smuggling.
 enum H1ResponseParseMode {
-    // Enforces `HTTP/` status-line prefix (min length 13), CRLF on header lines, and no space before `:`.
-    // Note: `parse_response_headers` still accepts bare LF on the status line (`advance_crlf` defaults
-    // `allow_bare_lf = true`).
+    // Enforces `HTTP/` status-line prefix (min length 13), strict CRLF on status and header lines,
+    // and no space before `:`.
     Strict,
     // Allows bare LF endings, `ICY ` status lines (min length 7), relaxed `HTTP/` status spacing
     // (min length 12), and whitespace between a header name and `:`.
@@ -1157,7 +1156,7 @@ fn parse_response_headers_with_mode(
     guard is_ok(st_err) else { return st_err; }
 
     var header_start = line_end;
-    guard advance_crlf(raw_input, header_start, line_end) else {
+    guard advance_crlf(raw_input, header_start, line_end, mode != H1ResponseParseMode.Strict) else {
         return HeaderParseError.MalformedStatusLine;
     }
     let h_start = header_start;
@@ -1207,7 +1206,7 @@ fn parse_response_headers_with_overflow(
     guard is_ok(st_err) else { return st_err; }
 
     var header_start = line_end;
-    guard advance_crlf(raw_input, header_start, line_end) else {
+    guard advance_crlf(raw_input, header_start, line_end, false) else {
         return HeaderParseError.MalformedStatusLine;
     }
 
@@ -1751,9 +1750,11 @@ inline fn append_known_vary(map: HeaderMap&, val: const u8[:]) -> bool {
 }
 
 inline fn update_single_vary_value(map: HeaderMap&, new_val: const u8[:]) -> bool {
+    guard is_valid_header_value(new_val) else { return false; }
     let v_idx = map.inline_slots[SLOT_VARY as i64] as i64;
     guard v_idx >= 0 && v_idx < map.entries.len && v_idx < map.header_contains_comma.len &&
-        map.entries[v_idx].next_idx == 0xFF else { return false; }
+        map.entries[v_idx].next_idx == 0xFF &&
+        map.entries[v_idx].reserved == HEADER_SRC_STACK else { return false; }
     guard goose_core::add_sat_i64(map.raw_buf.len, new_val.len) <= 8192 else { return false; }
     map.header_contains_comma[v_idx] = true;
     let new_v_begin = map.raw_buf.len as u16;
@@ -1844,9 +1845,17 @@ fn replace_header_with_flags(map: HeaderMap&, name: const u8[:], value: const u8
         return true;
     }
     guard http_internal::can_insert_header(map, name, trimmed) else { return false; }
-    if map.has_header(name) {
-        map.remove_header(name);
+    // Defense(header-arena-replace): Custom HEADER_SRC_ARENA names cannot be verified without
+    // OverflowArena&; fail closed instead of removing an unrelated header on FNV-1a hash collision.
+    if slot >= 63 {
+        let hname = hash_header_name(name);
+        for &e in map.entries {
+            if e.reserved == HEADER_SRC_ARENA && e.name_hash == hname {
+                return false;
+            }
+        }
     }
+    let _ = map.remove_header(name);
     guard map.entries.len < 128 && goose_core::add_sat_i64(map.raw_buf.len, needed) <= 8192 else {
         return false;
     }

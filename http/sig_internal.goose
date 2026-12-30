@@ -417,10 +417,16 @@ fn extract_req_url_parts(
         return true;
     }
     guard raw_url.len > 0 && raw_url[0] == '/' else { return false; }
+    // Defense(rfc9421-scheme-trust): Derive origin-form @scheme from :scheme or req.is_https
+    // rather than untrusted X-Forwarded-Proto headers.
     let sch_hdr = req.headers.get_header(":scheme");
-    let xfp_hdr = req.headers.get_header("x-forwarded-proto").trim_lws();
-    let xfp_ok = xfp_hdr.eq_ascii_fold("http") || xfp_hdr.eq_ascii_fold("https");
-    let sch_src = if sch_hdr.len > 0 { sch_hdr.trim_lws() } else if xfp_ok { xfp_hdr } else { "http" };
+    let sch_src = if sch_hdr.len > 0 {
+        sch_hdr.trim_lws()
+    } else if req.is_https {
+        "https"
+    } else {
+        "http"
+    };
     guard sch_src.eq_ascii_fold("http") || sch_src.eq_ascii_fold("https") else { return false; }
     guard out_scheme.try_set(sch_src) else { return false; }
     to_lower(out_scheme[..]);

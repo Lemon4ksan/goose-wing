@@ -199,7 +199,9 @@ fn verify_crypto_signature(
         guard received_sig.len == 64 else { return false; }
         return core::ecdsa_p256_verify_p1363(key_bytes, sig_base, received_sig);
     } else if alg == SIG_ALG_ECDSA_P384_SHA384 {
-        return core::ecdsa_p384_verify(key_bytes, sig_base, received_sig);
+        // RFC 9421 Section 3.3.5: ECDSA P-384 signatures MUST be fixed-width 96-byte IEEE P1363 (r || s).
+        guard received_sig.len == 96 else { return false; }
+        return core::ecdsa_p384_verify_p1363(key_bytes, sig_base, received_sig);
     } else if alg == rfc::SIG_ALG_RSA_V1_5_SHA256 {
         if key_bytes.len > 0 && key_bytes[0] == 0x30 {
             return core::rsa_pkcs1_sha256_verify_der(key_bytes, sig_base, received_sig);

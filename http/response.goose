@@ -317,10 +317,11 @@ fn find_matching_dict_entry(
     dict_hash:  const u8[:],
     eff_url:    const u8[:] = "",
     now_sec:    i64         = 0,
+    dest:       const u8[:] = "",
 ) -> i64 {
     for &entry, idx in dict_cache.entries {
         if core::ct_eq_bytes(entry.sha256_hash[..], dict_hash) &&
-            http_internal::dict_entry_matches_response_origin(entry, eff_url, now_sec) {
+            http_internal::dict_entry_matches_response_origin(entry, eff_url, now_sec, dest) {
             return idx;
         }
     }
@@ -380,6 +381,7 @@ fn decode_body_with_enc_checked(
     dict_cache:             const DictionaryCache&,
     now_sec:                i64,
     max_decompressed_bytes: i64,
+    dest:                   const u8[:] = "",
 ) -> bool, bool {
     guard enc.len > 0 else { return true, false; }
     if res.body.len == 0 && rfc::is_empty_body_status(res.status_code) {
@@ -396,7 +398,7 @@ fn decode_body_with_enc_checked(
         guard rev_idx >= 0 && rev_idx < tokens.len else { break; }
         let tok_buf .= tokens[rev_idx];
         let ok_layer, limit_hit = http_internal::decode_single_dict_encoding(
-            tok_buf[..], res, dict_cache, now_sec, max_decompressed_bytes,
+            tok_buf[..], res, dict_cache, now_sec, max_decompressed_bytes, dest,
         );
         guard ok_layer else { return false, limit_hit; }
     }
@@ -414,8 +416,9 @@ fn decode_body_with_enc_checked(
 fn decode_body_with_dictionary_checked(
     res:                    Response&,
     dict_cache:             const DictionaryCache&,
-    now_sec:                i64 = 0,
-    max_decompressed_bytes: i64 = 16777216,
+    now_sec:                i64         = 0,
+    max_decompressed_bytes: i64         = 16777216,
+    dest:                   const u8[:] = "",
 ) -> bool, bool {
     guard has_header(res, "content-encoding") else { return true, false; }
     var enc_buf: u8[..512] = [];
@@ -423,7 +426,7 @@ fn decode_body_with_dictionary_checked(
     let enc = enc_buf[..];
     let has_enc = enc.len > 0;
     let ok_dec, limit_hit = decode_body_with_enc_checked(
-        res, enc, dict_cache, now_sec, max_decompressed_bytes,
+        res, enc, dict_cache, now_sec, max_decompressed_bytes, dest,
     );
     if ok_dec && has_enc {
         clear_decompressed_headers(res);
@@ -440,8 +443,9 @@ fn decode_body_with_dictionary_checked_spill(
     res:                    Response&,
     arena:                  OverflowArena&,
     dict_cache:             const DictionaryCache&,
-    now_sec:                i64 = 0,
-    max_decompressed_bytes: i64 = 16777216,
+    now_sec:                i64         = 0,
+    max_decompressed_bytes: i64         = 16777216,
+    dest:                   const u8[:] = "",
 ) -> bool, bool {
     guard has_header_spill(res, arena, "content-encoding") else { return true, false; }
     var enc_buf: u8[..512] = [];
@@ -451,7 +455,7 @@ fn decode_body_with_dictionary_checked_spill(
     let enc = enc_buf[..];
     let has_enc = enc.len > 0;
     let ok_dec, limit_hit = decode_body_with_enc_checked(
-        res, enc, dict_cache, now_sec, max_decompressed_bytes,
+        res, enc, dict_cache, now_sec, max_decompressed_bytes, dest,
     );
     if ok_dec && has_enc {
         clear_decompressed_headers_spill(res, arena);
@@ -471,10 +475,11 @@ fn decode_body_with_dictionary_checked_spill(
 fn decode_body_with_dictionary(
     res:                    Response&,
     dict_cache:             const DictionaryCache&,
-    now_sec:                i64 = 0,
-    max_decompressed_bytes: i64 = 16777216,
+    now_sec:                i64         = 0,
+    max_decompressed_bytes: i64         = 16777216,
+    dest:                   const u8[:] = "",
 ) -> bool {
-    let ok_dec, _ = decode_body_with_dictionary_checked(res, dict_cache, now_sec, max_decompressed_bytes);
+    let ok_dec, _ = decode_body_with_dictionary_checked(res, dict_cache, now_sec, max_decompressed_bytes, dest);
     return ok_dec;
 }
 
@@ -512,12 +517,16 @@ fn should_auto_decompress(
 
 // ---- json response decoding -------------------------------------------------
 
-// Defense(resp-json-rollback): Snapshots and restores out on JSON decode failure or trailing
-// tokens.
+// Defense(resp-json-rollback): Snapshots, restores, and zeroizes Secret fields on JSON decode
+// failure or trailing tokens.
 fn json<T>(res: const Response&, out: T&) -> Error {
-    let saved = copy(out);
+    var saved = copy(out);
     var committed = false;
-    defer if !committed { out = copy(saved); };
+    defer zeroize_struct_secrets(saved);
+    defer if !committed {
+        zeroize_struct_secrets(out);
+        out = copy(saved);
+    };
     var reader = json::reader(res.body[..]);
     decode_json_struct(out, reader);
     if !json::finish(reader) {

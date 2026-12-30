@@ -21,7 +21,11 @@ import .json_codec;
 namespace core = wing_core;
 namespace http = wing_http;
 
-// Fallback no-op used by `zeroize_struct_secrets` on non-secret scalars, byte buffers, and enums.
+// Fallback no-op for non-secret scalars, byte buffers, and enums.
+// Quirk(goose-v2026.5-reflection): Goose v2026.5 has no type_is_struct guard (`fields<T>` errors on
+// u8[..N], u8[>..], and enums) and ranks `E[..N]&` equal to `T&` (ambiguous overload). Nested
+// structs containing Secret fields must define:
+//   fn zeroize_if_secret(s: MyStruct&) { http::zeroize_struct_secrets(s); }
 fn zeroize_if_secret<T>(_v: T&) {}
 
 // Recursively sweeps every element of array/slice `arr` via `zeroize_field_val`.
@@ -32,11 +36,32 @@ recursive fn zeroize_array_secrets<B>(arr: B&) {
 }
 
 // Concrete overloads beat `<T>(_v: T&)` without colliding with generic element dispatch.
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..16]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..24]>[>..]&) { zeroize_array_secrets(xs); }
 recursive fn zeroize_if_secret(xs: core::Secret<u8[..32]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..48]>[>..]&) { zeroize_array_secrets(xs); }
 recursive fn zeroize_if_secret(xs: core::Secret<u8[..64]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..96]>[>..]&) { zeroize_array_secrets(xs); }
 recursive fn zeroize_if_secret(xs: core::Secret<u8[..128]>[>..]&) { zeroize_array_secrets(xs); }
 recursive fn zeroize_if_secret(xs: core::Secret<u8[..256]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..512]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..1024]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..2048]>[>..]&) { zeroize_array_secrets(xs); }
 recursive fn zeroize_if_secret(xs: core::Secret<u8[..4096]>[>..]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..16]>[..4]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..24]>[..4]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..32]>[..4]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..48]>[..4]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..64]>[..4]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..128]>[..4]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..256]>[..4]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..16]>[..8]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..32]>[..8]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..64]>[..8]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..128]>[..8]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..256]>[..8]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..32]>[..16]&) { zeroize_array_secrets(xs); }
+recursive fn zeroize_if_secret(xs: core::Secret<u8[..64]>[..16]&) { zeroize_array_secrets(xs); }
 
 // Dispatches field zeroization via receiver-namespace UFCS (`core::Secret`, `core::Opt`, `dto::*`, nested structs).
 recursive fn zeroize_field_val<T>(v: T&) {

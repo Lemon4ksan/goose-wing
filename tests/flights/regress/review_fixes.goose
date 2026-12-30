@@ -10,6 +10,7 @@ import wing from "../../..";
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 
+namespace auth = wing_auth;
 namespace client = wing_client;
 namespace client_internal = wing_client_internal;
 namespace cookie = wing_cookie;
@@ -806,6 +807,288 @@ fn test_server_request_is_https_alerts_880_881() {
     assert(ok_h2_clr && probe.seen_count == 10 && !probe.seen_https[9]);
 }
 
+struct SuspendResumeTestStage {
+    suspended_once: bool = false,
+    resumed_once:   bool = false,
+}
+
+fn wing_server::on_server_stage(
+    stage: flight_review_fixes::SuspendResumeTestStage&,
+    phase: wire::ServerHookPhase,
+    _cfg:  server::ServerPipelineConfig&,
+    _req:  const http::Request&,
+    sctx:  server::ServerStageCtx&,
+    res:   http::Response&,
+) -> wire::StageVerdict {
+    if phase == wire::ServerHookPhase.RouteHandler {
+        stage.suspended_once = server::suspend_server_request(sctx);
+        return wire::StageVerdict.Continue;
+    }
+    if phase == wire::ServerHookPhase.ResumeHandler {
+        stage.resumed_once = true;
+        res.status_code = rfc::STATUS_OK;
+        let _ = res.body.try_set("resumed");
+    }
+    return wire::StageVerdict.Continue;
+}
+
+fn test_pipeline_alerts_818_819_821() {
+    // #818: has_custom_order still enforces omitted PSO security stages, and
+    // STAGE_ID_SRV_IN_ROUTE_MATCH syncs full route context onto sctx.
+    var cfg_custom = server::new_server_pipeline_config(
+        "example.com", security::new_gcra_quota(10, wing::secs(60), 10),
+    );
+    cfg_custom.enable_csrf_guard = false;
+    cfg_custom.enable_cors = false;
+    cfg_custom.enable_rate_limiter = false;
+    assert(server::add_route(
+        cfg_custom.router, "GET", "/secure", 501,
+        server::ROUTE_ENTRY_SECURITY, server::STAGE_INGRESS_AUTH_JWT,
+    ));
+    assert(wire::add_stage_binding(cfg_custom.wire_pipeline, wire::STAGE_ID_USER_0, 0));
+    var req_sec = http::new_request("GET", "/secure");
+    var res_sec = http::Response { .. };
+    var ext_sec = server_internal::RequestExtensions { .. };
+    assert(ext_sec.canon_url.try_set("/secure"));
+    var sctx_sec = server::ServerStageCtx { .. };
+    var stage_u0 = ServerUserStageA { .. };
+    let out_sec, term_sec = server_internal::dispatch_ingress_pipeline(
+        cfg_custom, req_sec, res_sec, ext_sec,
+        server::STAGE_INGRESS_AUTH_JWT, 1700000000000000000, sctx_sec, stage_u0,
+    );
+    assert(term_sec && res_sec.status_code == rfc::STATUS_SERVICE_UNAVAILABLE);
+    assert(out_sec == server::PipelineOutcome.CsrfRejected && stage_u0.order_log == 100);
+
+    var cfg_rm = server::new_server_pipeline_config("example.com", security::GcraQuota { .. });
+    assert(server::add_route(
+        cfg_rm.router, "GET", "/synced", 502,
+        server::ROUTE_ENTRY_PARAMS, server::STAGE_INGRESS_EXPECT_100 | server::STAGE_EGRESS_ETAG,
+    ));
+    assert(wire::add_stage_binding(cfg_rm.wire_pipeline, wire::STAGE_ID_SRV_IN_ROUTE_MATCH, 0));
+    var req_rm = http::new_request("GET", "/synced");
+    var res_rm = http::Response { .. };
+    var ext_rm = server_internal::RequestExtensions { .. };
+    var sctx_rm = server::ServerStageCtx { .. };
+    var noop_rm = wire::NoOpStage {};
+    let _, term_rm = server_internal::dispatch_ingress_pipeline(
+        cfg_rm, req_rm, res_rm, ext_rm, 0, 1700000000000000000, sctx_rm, noop_rm,
+    );
+    assert(!term_rm && sctx_rm.handler_id == 502 && sctx_rm.entries_mask == server::ROUTE_ENTRY_PARAMS);
+    assert((sctx_rm.egress_mask & wire::STAGE_SRV_OUT_ETAG) != 0);
+
+    // #819: Parameterized route rate limiting shares one bucket per handler_id across /users/1 and /users/2.
+    var cfg_rl = server::new_server_pipeline_config(
+        "example.com", security::new_gcra_quota(1, wing::secs(60), 0),
+    );
+    cfg_rl.enable_csrf_guard = false;
+    cfg_rl.enable_cors = false;
+    cfg_rl.enable_rate_limiter = true;
+    assert(server::add_route(
+        cfg_rl.router, "GET", "/users/{id}", 503,
+        server::ROUTE_ENTRY_PARAMS, server::STAGE_INGRESS_ROUTE_RATELIMIT,
+    ));
+    var noop_rl = wire::NoOpStage {};
+    var ext_u1 = server_internal::RequestExtensions { .. };
+    let _ = ext_u1.peer_ip.try_set("203.0.113.5");
+    let _ = ext_u1.canon_url.try_set("/users/1");
+    var sctx_u1 = server::ServerStageCtx { handler_id: 503, .. };
+    var res_u1 = http::Response { .. };
+    var req_u1 = http::new_request("GET", "/users/1");
+    let _, term_u1 = server_internal::dispatch_ingress_pipeline(
+        cfg_rl, req_u1, res_u1, ext_u1,
+        server::STAGE_INGRESS_ROUTE_RATELIMIT, 1700000000000000000, sctx_u1, noop_rl,
+    );
+    assert(!term_u1);
+    var ext_u2 = server_internal::RequestExtensions { .. };
+    let _ = ext_u2.peer_ip.try_set("203.0.113.5");
+    let _ = ext_u2.canon_url.try_set("/users/2");
+    var sctx_u2 = server::ServerStageCtx { handler_id: 503, .. };
+    var res_u2 = http::Response { .. };
+    var req_u2 = http::new_request("GET", "/users/2");
+    let out_u2, term_u2 = server_internal::dispatch_ingress_pipeline(
+        cfg_rl, req_u2, res_u2, ext_u2,
+        server::STAGE_INGRESS_ROUTE_RATELIMIT, 1700000000000001000, sctx_u2, noop_rl,
+    );
+    assert(term_u2 && out_u2 == server::PipelineOutcome.RateLimited && res_u2.status_code == 429);
+
+    // #821: Pending request keeps ext_slot_idx live across suspension and releases on resume.
+    var cfg_pend = server::new_server_pipeline_config("example.com", security::GcraQuota { .. });
+    cfg_pend.enable_csrf_guard = false;
+    cfg_pend.enable_cors = false;
+    cfg_pend.enable_rate_limiter = false;
+    assert(server::add_route(cfg_pend.router, "GET", "/park", 504, 0, 0));
+    var timer_p = server_internal::ConnectionTimer { .. };
+    var fut_p = server_internal::InlineHandlerFuture { .. };
+    var res_p = http::Response { .. };
+    var req_p = http::new_request("GET", "/park");
+    var sctx_p = server::ServerStageCtx {
+        wake_token: core::WakeToken { owner: 1, slot: 0, gen: 1 },
+        ..
+    };
+    var st_p = SuspendResumeTestStage { .. };
+    let out_p = server::execute_server_pipeline_async(
+        cfg_pend, timer_p, "127.0.0.1", req_p, 1700000000000000000, res_p, fut_p, sctx_p, st_p,
+    );
+    assert(out_p == server::PipelineOutcome.Pending && st_p.suspended_once);
+    assert(sctx_p.ext_slot_idx >= 0 && cfg_pend.ext_pool.slots[sctx_p.ext_slot_idx].in_use);
+    let saved_slot = sctx_p.ext_slot_idx;
+    let out_res = server::resume_server_pipeline_egress(
+        cfg_pend, req_p, 1700000000000005000, sctx_p, res_p, st_p,
+    );
+    assert(out_res == server::PipelineOutcome.Handled && st_p.resumed_once && res_p.status_code == 200);
+    assert(sctx_p.ext_slot_idx == -1 && !cfg_pend.ext_pool.slots[saved_slot].in_use);
+}
+
+fn test_dpop_cache_vary_alerts_822_823() {
+    // #822: Reject duplicate DPoP headers; reconstruct origin-form htu stripping query/fragment.
+    var dpop_seed: u8[32] = [0x33; 32];
+    defer core::secure_zeroize_32(dpop_seed);
+    let dpop_pub = core::ed25519_public_key(dpop_seed);
+    var cfg_dpop = server::new_server_pipeline_config("example.com", security::GcraQuota { .. });
+    cfg_dpop.tls_enabled = false;
+    assert(cfg_dpop.dpop_public_key.try_set(dpop_pub[..]));
+    var proof_ok: u8[..2048] = [];
+    assert(auth::create_dpop_proof(
+        dpop_seed[..], "GET", "http://example.com/dpop", "", "", 1700000000, "jti-822-ok", proof_ok,
+    ));
+    var req_dp_ok = http::new_request("GET", "/dpop?x=1#frag");
+    http::set_header(req_dp_ok, "Host", "example.com");
+    assert(http::append_header(req_dp_ok.headers, "DPoP", proof_ok[..]));
+    assert(server_internal::evaluate_server_dpop_auth(cfg_dpop, req_dp_ok, 1700000000));
+    var proof_dup: u8[..2048] = [];
+    assert(auth::create_dpop_proof(
+        dpop_seed[..], "GET", "http://example.com/dpop", "", "", 1700000000, "jti-822-dup", proof_dup,
+    ));
+    var req_dp_dup = http::new_request("GET", "/dpop?x=1#frag");
+    http::set_header(req_dp_dup, "Host", "example.com");
+    assert(http::append_header(req_dp_dup.headers, "DPoP", proof_dup[..]));
+    assert(http::append_header(req_dp_dup.headers, "DPoP", proof_dup[..]));
+    assert(!server_internal::evaluate_server_dpop_auth(cfg_dpop, req_dp_dup, 1700000000));
+
+    // #823: Cache store skips Content-Encoding/CSP/Cache-Control/CORS; Vary token matching is exact.
+    let skip_names: const u8[:][6] = [
+        "Content-Encoding", "Content-Security-Policy", "Content-Security-Policy-Report-Only",
+        "Cache-Control", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials",
+    ];
+    for hname in skip_names {
+        var rc = server::new_http_route_cache(1000, 5000);
+        var r_skip = http::Response { status_code: 200, .. };
+        let _ = r_skip.body.try_set("payload");
+        http::set_header(r_skip, hname, "val");
+        let _ = server_internal::stage_server_cache_store(rc, 100, r_skip, 7, "/k");
+        assert(server::cache_lookup(rc, 110, 7, "/k") == server::CacheLookup.Miss);
+    }
+    var r_xae = http::Response { status_code: 200, .. };
+    http::set_header(r_xae, "Vary", "X-Accept-Encoding");
+    assert(server_internal::append_vary_accept_encoding(r_xae));
+    assert(http::header(r_xae, "Vary") == "X-Accept-Encoding, Accept-Encoding");
+    var r_long = http::Response { status_code: 200, .. };
+    var long_vary: u8[..260] = [];
+    for _ in 20 { assert(long_vary.try_append("X-Custom-H, ")); }
+    assert(long_vary.try_append("Origin"));
+    http::set_header(r_long, "Vary", long_vary[..]);
+    assert(server_internal::append_vary_accept_encoding(r_long));
+    var vary_joined: u8[..512] = [];
+    assert(r_long.headers.get_combined("Vary", vary_joined, 512));
+    assert(goose_core::contains(vary_joined[..], "Accept-Encoding"));
+    var r_multi = http::Response { status_code: 200, .. };
+    assert(http::append_header(r_multi.headers, "Vary", "Origin"));
+    assert(http::append_header(r_multi.headers, "Vary", "User-Agent"));
+    assert(server_internal::append_vary_accept_encoding(r_multi));
+    vary_joined.clear();
+    assert(r_multi.headers.get_combined("Vary", vary_joined, 512));
+    assert(goose_core::contains(vary_joined[..], "User-Agent"));
+    assert(goose_core::contains(vary_joined[..], "Accept-Encoding"));
+}
+
+fn fill_dummy_headers(headers: http::HeaderMap&, count: i64) {
+    for i in count {
+        var name: u8[..16] = [];
+        assert(name.try_append("X-Pad-"));
+        (i as u64).format_u64_dec(name);
+        assert(http::append_header(headers, name[..], "v"));
+    }
+}
+
+fn test_vary_full_table_compression() {
+    // Full 128-entry table with linked Vary entries coalesces cleanly and preserves tokens.
+    var r_full_vary = http::Response { status_code: 200, .. };
+    assert(http::append_header(r_full_vary.headers, "Vary", "Origin"));
+    assert(http::append_header(r_full_vary.headers, "Vary", "User-Agent"));
+    fill_dummy_headers(r_full_vary.headers, 126);
+    assert(r_full_vary.headers.entries.len == 128);
+    assert(server_internal::append_vary_accept_encoding(r_full_vary));
+    var joined: u8[..512] = [];
+    assert(r_full_vary.headers.get_combined("Vary", joined, 512));
+    assert(goose_core::contains(joined[..], "Origin"));
+    assert(goose_core::contains(joined[..], "User-Agent"));
+    assert(goose_core::contains(joined[..], "Accept-Encoding"));
+
+    // Full 128-entry table with no Vary slot fails closed without compressing the body.
+    var r_full_none = http::Response { status_code: 200, .. };
+    var body_src: u8[..256] = [];
+    for _ in 16 { assert(body_src.try_append("compressible!")); }
+    assert(r_full_none.body.try_set(body_src[..]));
+    fill_dummy_headers(r_full_none.headers, 128);
+    assert(r_full_none.headers.entries.len == 128);
+    var req_gz = http::new_request("GET", "/big");
+    http::set_header(req_gz, "Accept-Encoding", "gzip");
+    var memo = server::ServerCompressAndEtagMemo { .. };
+    let _ = server_internal::stage_server_compress(
+        req_gz, r_full_none, server::STAGE_EGRESS_COMPRESS_GZIP, memo,
+    );
+    assert(http::header(r_full_none, "Content-Encoding").len == 0);
+    assert(r_full_none.body[..] == body_src[..]);
+
+    // 127-entry table (only 1 free slot): Vary fills slot 128, Content-Encoding cannot fit -> roll back both.
+    var r_127 = http::Response { status_code: 200, .. };
+    assert(r_127.body.try_set(body_src[..]));
+    fill_dummy_headers(r_127.headers, 127);
+    assert(r_127.headers.entries.len == 127);
+    var memo_127 = server::ServerCompressAndEtagMemo { .. };
+    let _ = server_internal::stage_server_compress(
+        req_gz, r_127, server::STAGE_EGRESS_COMPRESS_GZIP, memo_127,
+    );
+    assert(r_127.headers.entries.len == 127);
+    assert(http::header(r_127, "Vary").len == 0);
+    assert(http::header(r_127, "Content-Encoding").len == 0);
+    assert(r_127.body[..] == body_src[..]);
+}
+
+fn test_router_alerts_827_829() {
+    // #827: %0A/%0D/%7F rejected, absolute-URI param remap preserves exact slice, >65535 raw path clears params.
+    var rtr = server::new_radix_router();
+    assert(server::add_route(rtr, "GET", "/users/{id}", 601));
+    var bad_pcts: const u8[:][3] = ["/users/a%0Ab", "/users/a%0Db", "/users/a%7Fb"];
+    for bp in bad_pcts {
+        var bp_canon: u8[..64] = [];
+        assert(!server::canonicalize_route_path(bp, bp_canon));
+    }
+    var abs_params = http::ZeroAllocParams { .. };
+    let abs_raw = "http://host/users/42";
+    let abs_res = server::match_route(rtr, "GET", abs_raw, abs_params);
+    assert(match abs_res { Found f => f.handler_id == 601, _ => false });
+    assert(abs_params.len == 1 && http::param_val(abs_params, 0, abs_raw) == "42");
+
+    var huge_raw: u8[>..] = [];
+    for _ in 66000 { huge_raw.push('/'); }
+    assert(huge_raw.try_append("users/99"));
+    var huge_params = http::ZeroAllocParams { .. };
+    let huge_res = server::match_route(rtr, "GET", huge_raw[..], huge_params);
+    assert(match huge_res { Found f => f.handler_id == 601, _ => false });
+    assert(huge_params.len == 0);
+
+    // #829: register_l0_route rejects negative handler_id; try_match_l0_slot guards against -1 slot.
+    var l0_tbl = server::L0RegisterTable { .. };
+    assert(!server_internal::register_l0_route(l0_tbl, 0, "/bad", -1));
+    assert(server_internal::register_l0_route(l0_tbl, 0, "/ok", 701));
+    l0_tbl.handler_id[0] = -1;
+    var l0_params = http::ZeroAllocParams { .. };
+    var l0_canon: u8[..64] = [];
+    let l0_res = server_internal::try_match_l0_slot(l0_tbl, 0, "/ok", l0_params, l0_canon);
+    assert(!server::is_match_found(l0_res));
+}
+
 fn run() -> i32 {
     test_pipeline_64_slot_and_user_stages();
     test_server_time_methods_h2_and_memo();
@@ -813,5 +1096,9 @@ fn run() -> i32 {
     test_tls_crypto_x509_and_cipher_selection();
     test_h3_quic_v2_and_vn_regression();
     test_server_request_is_https_alerts_880_881();
+    test_pipeline_alerts_818_819_821();
+    test_dpop_cache_vary_alerts_822_823();
+    test_vary_full_table_compression();
+    test_router_alerts_827_829();
     return 0;
 }

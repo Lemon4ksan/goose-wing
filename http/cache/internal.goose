@@ -410,6 +410,13 @@ fn find_active_writer_flight(writers: const http::CacheWriters&, key: const u8[:
     return -1;
 }
 
+// Defense(cache-writer-hash64): Derives a 64-bit SHA-256 prefix for single-flight WriterSlot
+// matching so colliding 32-bit FNV-1a URLs cannot alias or release another URL's write lock.
+fn cache_writer_lock_hash(key: const u8[:]) -> u64 {
+    let digest = core::sha256(key);
+    return goose_core::read_le_u64(digest[..], 0);
+}
+
 fn finalize_inflight_cache_writer(
     writers:             http::CacheWriters&,
     method:              const u8[:],
@@ -434,7 +441,7 @@ fn finalize_inflight_cache_writer(
     } else {
         http::CacheLockStatus.GiveUp
     };
-    writers.release_with_status(hash_fnv1a(url), lock_status);
+    writers.release_with_status(cache_writer_lock_hash(url), lock_status);
 }
 
 // Detaches entry at idx from the intrusive LRU list without copying struct data.

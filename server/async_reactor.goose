@@ -178,7 +178,11 @@ fn async_reactor_step<App>(
     server_internal::drain_async_http_continuations(host, server, reactor, app);
     server_internal::emit_app_pump(host, app);
     let has_cont = reactor.ws_pending_conns.len > 0 || reactor.http_pending_conns.len > 0;
-    let eff_tmo = if has_cont { 0 } else { timeout_ms };
+    let eff_tmo = if has_cont {
+        0
+    } else {
+        server_internal::calc_async_tx_stall_wait_ms(reactor, now_ns, timeout_ms)
+    };
     return net::link_poll_dispatch_ctx(host, reactor, server, app, eff_tmo, now_ns);
 }
 

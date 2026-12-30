@@ -15,12 +15,16 @@ import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;
+namespace client = wing_client;
+namespace client_internal = wing_client_internal;
 namespace core = wing_core;
 namespace grpc = wing_grpc;
+namespace grpc_internal = wing_grpc_internal;
 namespace http = wing_http;
 namespace http2 = wing_http2;
 namespace http3 = wing_http3;
 namespace net = wing_net;
+namespace net_internal = wing_net_internal;
 namespace proxy = wing_proxy;
 namespace proxy_internal = wing_proxy_internal;
 namespace realtime = wing_realtime;
@@ -1586,6 +1590,428 @@ fn test_underscore_request_headers_policy(t: lit::T&) {
     );
 }
 
+fn read_one_h2_response_headers(
+    peer:       net::Transport&,
+    dec_dt:     http2::DynamicTable&,
+    out_pseudo: http2::PseudoHeaders&,
+    out_hdrs:   http::HeaderMap&,
+) -> bool, u32 {
+    var wire_buf: u8[..4096] = [];
+    var scratch:  u8[1024]   = [0; 1024];
+    let n = peer.recv_slice(scratch[..], 50);
+    guard n > 0 && n <= scratch.len && wire_buf.try_append(scratch[..n]) else { return false, 0; }
+    let hdr, h_err = http2::parse_frame_header(wire_buf[..], 16384);
+    guard h_err == rfc::H2_ERR_NO_ERROR && hdr.frame_type == rfc::H2_FRAME_HEADERS else { return false, 0; }
+    let total = rfc::H2_FRAME_HEADER_LEN + hdr.length;
+    guard wire_buf.len >= total else { return false, 0; }
+    let frag, f_err = http2::extract_headers_frame_payload(hdr, wire_buf[rfc::H2_FRAME_HEADER_LEN..total]);
+    guard f_err == rfc::H2_ERR_NO_ERROR else { return false, 0; }
+    out_pseudo = http2::PseudoHeaders { .. };
+    out_hdrs = http::HeaderMap { .. };
+    let d_err = wire::decode_hpack_to_map(dec_dt, frag, out_pseudo, out_hdrs, 65535, true);
+    return d_err == rfc::H2_ERR_NO_ERROR, hdr.stream_id;
+}
+
+fn test_grpc_security_853_to_856(t: lit::T&) {
+    // #853: setup_mux_stream_route enforces Connect GET unary + NoSideEffects rules
+    var d = grpc::new_server_dispatcher(4096);
+    t.require_true(grpc::register_unary(d, "demo.Echo", "Speak", 1, grpc::Idempotency.NoSideEffects), "reg speak");
+    t.require_true(grpc::register_unary(d, "demo.Echo", "Mutate", 2, grpc::Idempotency.Default), "reg mutate");
+    t.require_true(grpc::register_server_streaming(d, "demo.Echo", "Stream", 3), "reg stream");
+    t.require_true(grpc::register_unary(d, "grpc.health.custom.Status", "Ping", 4, grpc::Idempotency.NoSideEffects), "reg custom health");
+    var mux = grpc_internal::GrpcH2MuxState { .. };
+    grpc_internal::init_grpc_h2_mux(mux, "127.0.0.1", 1000);
+    var srv_end, cli_end, ok_pipe = net::open_virtual_pipe_pair();
+    t.require_true(ok_pipe, "open pipe pair");
+    defer srv_end.close();
+    defer cli_end.close();
+    var dec_dt = http2::DynamicTable { .. };
+    var p_out = http2::PseudoHeaders { .. };
+    var h_out = http::HeaderMap { .. };
+
+    // Health/Check via Connect GET rejected with HTTP 405 Allow: POST
+    let s_hc = grpc_internal::alloc_mux_slot(mux, 1);
+    let _ = mux.slots[s_hc].method.try_set("GET");
+    let _ = mux.slots[s_hc].url.try_set("/grpc.health.v1.Health/Check?connect=v1&encoding=proto");
+    t.assert_true(grpc_internal::setup_mux_stream_route(mux, d, srv_end, s_hc, 1000), "#853 Health/Check route handled");
+    t.assert_false(mux.slots[s_hc].is_builtin_health_check, "#853 Health/Check GET rejected");
+    let ok_r1, sid1 = read_one_h2_response_headers(cli_end, dec_dt, p_out, h_out);
+    t.assert_true(ok_r1 && sid1 == 1 && p_out.status == 405 && h_out.get_header("allow") == "POST", "#853 Health/Check emitted 405 Allow: POST");
+
+    // Health/List via Connect GET rejected with HTTP 405 Allow: POST
+    let s_hl = grpc_internal::alloc_mux_slot(mux, 3);
+    let _ = mux.slots[s_hl].method.try_set("GET");
+    let _ = mux.slots[s_hl].url.try_set("/grpc.health.v1.Health/List?connect=v1&encoding=proto");
+    t.assert_true(grpc_internal::setup_mux_stream_route(mux, d, srv_end, s_hl, 1000), "#853 Health/List route handled");
+    t.assert_false(mux.slots[s_hl].is_builtin_health_list, "#853 Health/List GET rejected");
+    let ok_r2, sid2 = read_one_h2_response_headers(cli_end, dec_dt, p_out, h_out);
+    t.assert_true(ok_r2 && sid2 == 3 && p_out.status == 405 && h_out.get_header("allow") == "POST", "#853 Health/List emitted 405 Allow: POST");
+
+    // Non-NoSideEffects Unary via Connect GET rejected with HTTP 405 Allow: POST
+    let s_mut = grpc_internal::alloc_mux_slot(mux, 5);
+    let _ = mux.slots[s_mut].method.try_set("GET");
+    let _ = mux.slots[s_mut].url.try_set("/demo.Echo/Mutate?connect=v1&encoding=json&message=abc");
+    t.assert_true(grpc_internal::setup_mux_stream_route(mux, d, srv_end, s_mut, 1000), "#853 Mutate route handled");
+    t.assert_eq(mux.slots[s_mut].handler_id, 0, "#853 Mutate GET not routed");
+    let ok_r3, sid3 = read_one_h2_response_headers(cli_end, dec_dt, p_out, h_out);
+    t.assert_true(ok_r3 && sid3 == 5 && p_out.status == 405 && h_out.get_header("allow") == "POST", "#853 Mutate emitted 405 Allow: POST");
+
+    // ServerStreaming via Connect GET rejected with Connect JSON error (HTTP 500, code "internal")
+    let s_ss = grpc_internal::alloc_mux_slot(mux, 7);
+    let _ = mux.slots[s_ss].method.try_set("GET");
+    let _ = mux.slots[s_ss].url.try_set("/demo.Echo/Stream?connect=v1&encoding=json&message=abc");
+    t.assert_true(grpc_internal::setup_mux_stream_route(mux, d, srv_end, s_ss, 1000), "#853 Stream route handled");
+    t.assert_eq(mux.slots[s_ss].handler_id, 0, "#853 Stream GET not routed");
+    let ok_r4, sid4 = read_one_h2_response_headers(cli_end, dec_dt, p_out, h_out);
+    t.assert_true(
+        ok_r4 && sid4 == 7 && p_out.status == 500 && h_out.get_header("content-type") == "application/json",
+        "#853 Stream emitted Connect HTTP 500 JSON headers",
+    );
+    t.assert_true(
+        goose_core::contains(mux.slots[s_ss].tx_body[..], "\"code\":\"internal\""),
+        "#853 Stream queued Connect internal error JSON",
+    );
+
+    // NoSideEffects Unary via Connect GET accepted (including non-builtin /grpc.health.* namespace)
+    let s_ok = grpc_internal::alloc_mux_slot(mux, 9);
+    let _ = mux.slots[s_ok].method.try_set("GET");
+    let _ = mux.slots[s_ok].url.try_set("/demo.Echo/Speak?connect=v1&encoding=json&message=abc");
+    t.assert_true(grpc_internal::setup_mux_stream_route(mux, d, srv_end, s_ok, 1000), "#853 Speak GET accepted");
+    t.assert_eq(mux.slots[s_ok].handler_id, 1, "#853 Speak GET routed to handler 1");
+
+    let s_cust = grpc_internal::alloc_mux_slot(mux, 11);
+    let _ = mux.slots[s_cust].method.try_set("GET");
+    let _ = mux.slots[s_cust].url.try_set("/grpc.health.custom.Status/Ping?connect=v1&encoding=json&message=abc");
+    t.assert_true(grpc_internal::setup_mux_stream_route(mux, d, srv_end, s_cust, 1000), "#853 custom health GET accepted");
+    t.assert_eq(mux.slots[s_cust].handler_id, 4, "#853 custom health GET routed to handler 4");
+
+    // #856: next_mux_lpm_message rejects illegal LPM flags and enforces gzip ratio limit
+    var d_lpm = grpc::new_server_dispatcher(65536);
+    var mux_lpm = grpc_internal::GrpcH2MuxState { .. };
+    grpc_internal::init_grpc_h2_mux(mux_lpm, "127.0.0.1", 1000);
+
+    let s_flag = grpc_internal::alloc_mux_slot(mux_lpm, 1);
+    let bad_lpm: u8[7] = [0x02, 0x00, 0x00, 0x00, 0x02, 'h', 'i'];
+    t.require_true(grpc_internal::append_to_mux_rx_slabs(mux_lpm, s_flag, bad_lpm[..]), "append bad flag lpm");
+    var out_m: u8[>..] = [];
+    let got_f, st_f = grpc_internal::next_mux_lpm_message(mux_lpm, d_lpm, s_flag, out_m);
+    t.assert_true(got_f && st_f == grpc::StatusCode.InvalidArgument, "#856 reserved flag 0x02 rejected");
+
+    // Success control: 16 KiB zeros under calc_grpc_gzip_limit's 65536-byte minimum floor
+    var zeros_ok: u8[>..] = [];
+    zeros_ok.resize(16384, 0);
+    var gz_ok: u8[>..] = [];
+    t.require_true(grpc::try_encode_lpm(zeros_ok[..], gz_ok, true, "gzip"), "encode 16 KiB zeros");
+    let s_lpm_ok = grpc_internal::alloc_mux_slot(mux_lpm, 3);
+    http::set_header(mux_lpm.slots[s_lpm_ok].headers, rfc::HEADER_GRPC_ENCODING, "gzip");
+    t.require_true(grpc_internal::append_to_mux_rx_slabs(mux_lpm, s_lpm_ok, gz_ok[..]), "append 16 KiB gz lpm");
+    let got_ok, st_ok = grpc_internal::next_mux_lpm_message(mux_lpm, d_lpm, s_lpm_ok, out_m);
+    t.assert_true(got_ok && st_ok == grpc::StatusCode.Ok && out_m.len == 16384, "#856 16 KiB gzip succeeds under 64 KiB floor");
+
+    // Rejection fixture: 128 KiB zeros with 256 KiB max_message_size exceeds 100:1 ratio & 64 KiB floor
+    var d_big = grpc::new_server_dispatcher(262144);
+    var zeros_big: u8[>..] = [];
+    zeros_big.resize(131072, 0);
+    var gz_big: u8[>..] = [];
+    t.require_true(grpc::try_encode_lpm(zeros_big[..], gz_big, true, "gzip"), "encode 128 KiB zeros");
+    t.require_true((gz_big.len - 5) * 100 < 131072, "128 KiB gzip compresses > 100:1");
+    let s_gz = grpc_internal::alloc_mux_slot(mux_lpm, 5);
+    http::set_header(mux_lpm.slots[s_gz].headers, rfc::HEADER_GRPC_ENCODING, "gzip");
+    t.require_true(grpc_internal::append_to_mux_rx_slabs(mux_lpm, s_gz, gz_big[..]), "append 128 KiB gz lpm");
+    let got_gz, st_gz = grpc_internal::next_mux_lpm_message(mux_lpm, d_big, s_gz, out_m);
+    t.assert_true(got_gz && st_gz == grpc::StatusCode.ResourceExhausted, "#856 128 KiB gzip bomb rejected by ratio limit");
+
+    // #854: saturated u64 deadline clamps cleanly to u32::MAX without overflow
+    let rem_max, ok_max = grpc::calc_remaining_deadline_ms(0xFFFFFFFFFFFFFFFF);
+    t.assert_true(ok_max && rem_max == 0xFFFFFFFF, "#854 saturated deadline clamped to u32::MAX");
+
+    // #855a: apply_queued_client_stream_window consumes mux credits and enforces H2_MAX_WINDOW_SIZE
+    var st_wu = grpc::new_client_stream(11);
+    st_wu.hpack_idx = 3;
+    st_wu.stream_send_window = 100;
+    client_internal::mux_add_stream_window(3, 11, 250);
+    t.assert_true(grpc::apply_queued_client_stream_window(st_wu), "#855a mux window applied");
+    t.assert_eq(st_wu.stream_send_window, 350, "#855a window credit credited");
+    client_internal::mux_add_stream_window(3, 11, rfc::H2_MAX_WINDOW_SIZE);
+    t.assert_false(grpc::apply_queued_client_stream_window(st_wu), "#855a window overflow rejected");
+
+    // #855b: drain_buffered_client_h2_frames pops older queued frames before raw tail
+    http2::reset_hpack_slot(4);
+    client_internal::mux_reset_slot(4);
+    var d_srv, d_cli, ok_dp = net::open_virtual_pipe_pair();
+    t.require_true(ok_dp, "drain pipe pair");
+    defer d_srv.close();
+    defer d_cli.close();
+    var conn = net::PooledConnection {
+        transport:                d_srv,
+        hpack_slot:               4,
+        active_allocations:       2,
+        h2_peer_conn_send_window: 0,
+        ..
+    };
+    let enc_dt .= http2::hpack_enc_slot(4);
+    let dec_dt .= http2::hpack_dec_slot(4);
+    var st_ord = grpc::new_client_stream(7);
+    st_ord.hpack_idx = 4;
+    st_ord.got_headers = true;
+    let q_hdr7 = http2::FrameHeader { length: 2, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 7 };
+    t.require_true(client_internal::mux_queue_other_stream_frame(4, q_hdr7, "hi"), "queue frame on st7");
+    let raw_tail: u8[3] = [0x00, 0x00, 0x04];
+    t.require_true(client_internal::mux_raw_rx_append(4, raw_tail[..]), "queue raw tail");
+    let ok_ord, _ = grpc::drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, st_ord);
+    t.assert_true(ok_ord && st_ord.rx_buf[..] == raw_tail[..], "#855b queued frame drained before raw tail");
+
+    // #855c: wait_for_client_send_window drains already-buffered WINDOW_UPDATE before blocking on recv_slice
+    var st_wait = grpc::new_client_stream(9);
+    st_wait.hpack_idx = 4;
+    let h_cwu = wire::WireFrameHeader { length: 4, frame_type: rfc::H2_FRAME_WINDOW_UPDATE, flags: 0, stream_id: 0 };
+    t.require_true(wire::encode_frame_header(h_cwu, st_wait.rx_buf), "enc conn wu");
+    st_wait.rx_buf.append_u32_be(128);
+    t.assert_true(grpc::wait_for_client_send_window(conn, enc_dt, dec_dt, st_wait), "#855c buffered WINDOW_UPDATE unblocks wait");
+    t.assert_eq(conn.h2_peer_conn_send_window, 128, "#855c conn send window credited from rx_buf");
+
+    // #855d: drain_buffered_client_h2_frames keeps draining sibling frames after END_STREAM
+    var st1 = grpc::new_client_stream(1);
+    st1.hpack_idx = 4;
+    st1.got_headers = true;
+    let h_end = wire::WireFrameHeader { length: 0, frame_type: rfc::H2_FRAME_DATA, flags: rfc::H2_FLAG_END_STREAM, stream_id: 1 };
+    t.require_true(wire::encode_frame_header(h_end, st1.rx_buf), "enc end stream 1");
+    let h_wu3 = wire::WireFrameHeader { length: 4, frame_type: rfc::H2_FRAME_WINDOW_UPDATE, flags: 0, stream_id: 3 };
+    t.require_true(wire::encode_frame_header(h_wu3, st1.rx_buf), "enc wu stream 3");
+    st1.rx_buf.append_u32_be(512);
+    let h_d3 = wire::WireFrameHeader { length: 2, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 3 };
+    t.require_true(wire::encode_frame_header(h_d3, st1.rx_buf), "enc data stream 3");
+    t.require_true(st1.rx_buf.try_append("ok"), "enc data payload");
+    let ok_dr, closed_dr = grpc::drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, st1);
+    t.assert_true(ok_dr && closed_dr, "#855d stream 1 closed cleanly");
+    t.assert_eq(client_internal::mux_take_stream_window(4, 3), 512, "#855d sibling WINDOW_UPDATE drained");
+    var pop3: u8[..64] = [];
+    t.assert_true(client_internal::mux_pop_frames_for_stream(4, 3, pop3) && pop3.len == 11, "#855d sibling DATA drained");
+
+    // #855e: close-time handoff fails closed on malformed frame
+    var st_bad = grpc::new_client_stream(13);
+    st_bad.hpack_idx = 4;
+    let bad_fh = wire::WireFrameHeader { length: 20000, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 3 };
+    t.require_true(wire::encode_frame_header(bad_fh, st_bad.rx_buf), "enc oversized frame");
+    t.assert_false(grpc::handoff_sibling_rx_on_close(conn, st_bad), "#855e malformed frame fails handoff");
+    t.assert_true(st_bad.retire_conn && conn.no_new_exchanges, "#855e failed handoff marks conn retiring");
+
+    // #855f: close_client_stream discards closing stream's queued DATA & emits conn WINDOW_UPDATE(142) even when rx_buf is empty
+    client_internal::mux_reset_slot(4);
+    var sess = client::new_session(client::Config { .. });
+    defer sess.close();
+    var pk = net::PoolKey { origin_endpoint: net::new_origin_endpoint("127.0.0.1", 9555), .. };
+    var end_a, end_b, ok_pp = net::open_virtual_pipe_pair();
+    t.require_true(ok_pp, "pipe pair");
+    defer end_b.close();
+    let cid = sess.pool.register_transport(pk, net::NegotiatedProtocol.Http2, end_a, "127.0.0.1", 100, 100);
+    t.require_true(cid >= 0, "reg cid");
+    let cidx = sess.pool.find_connection_index(cid);
+    sess.pool.conns[cidx].active_allocations = 2;
+    sess.pool.conns[cidx].hpack_slot = 4;
+    var sib_pseudo = http2::PseudoHeaders { has_status: true, status: 200, .. };
+    var sib_hdrs = http::HeaderMap { .. };
+    t.require_true(grpc::push_cli_mux_decoded_hdr(4, 3, rfc::H2_FLAG_END_HEADERS, sib_pseudo, sib_hdrs), "push sib hdr");
+    var q1_data: u8[..128] = [];
+    q1_data.resize(100, 'x');
+    let q1_hdr = http2::FrameHeader { length: 100, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 1 };
+    let q3_hdr = http2::FrameHeader { length: 2, frame_type: rfc::H2_FRAME_DATA, flags: 0, stream_id: 3 };
+    t.require_true(client_internal::mux_queue_other_stream_frame(4, q1_hdr, q1_data[..]), "queue st1 data");
+    t.require_true(client_internal::mux_queue_other_stream_frame(4, q3_hdr, "ok"), "queue st3 data");
+    st1.conn_id = cid;
+    st1.retire_conn = true;
+    st1.send_closed = true;
+    st1.pending_conn_wu = 42;
+    st1.rx_buf.clear();
+    grpc::close_client_stream(sess, st1);
+    t.assert_true(sess.pool.find_connection_index(cid) >= 0, "#855f shared conn stays open with active sibling");
+    t.assert_true(sess.pool.conns[cidx].no_new_exchanges, "#855f retiring conn marked no_new_exchanges");
+    var wu_rx:  u8[..64] = [];
+    var wu_scr: u8[64]   = [0; 64];
+    let wn = end_b.recv_slice(wu_scr[..], 50);
+    t.require_true(wn >= 13 && wu_rx.try_append(wu_scr[..wn]), "recv conn WINDOW_UPDATE");
+    let wh, w_err = http2::parse_frame_header(wu_rx[..], 16384);
+    let w_inc = goose_core::read_be_u32(wu_rx[..], 9) & 0x7FFFFFFF;
+    t.assert_true(
+        w_err == rfc::H2_ERR_NO_ERROR && wh.frame_type == rfc::H2_FRAME_WINDOW_UPDATE && wh.stream_id == 0 && w_inc == 142,
+        "#855f emitted stream-0 WINDOW_UPDATE(142)",
+    );
+    var left1: u8[..128] = [];
+    t.assert_true(client_internal::mux_pop_frames_for_stream(4, 1, left1) && left1.len == 0, "#855f st1 queued DATA discarded");
+    var left3: u8[..64] = [];
+    t.assert_true(client_internal::mux_pop_frames_for_stream(4, 3, left3) && left3.len == 11, "#855f st3 queued DATA preserved");
+    var qf: u8 = 0;
+    var qp = http2::PseudoHeaders { .. };
+    var qh = http::HeaderMap { .. };
+    t.assert_true(grpc::pop_cli_mux_decoded_hdr(4, 3, qf, qp, qh), "#855f sibling decoded header preserved");
+}
+
+fn test_server_io_alert_regressions(t: lit::T&) {
+    t.run("#792 send_http1_response_iov rejects TE and mismatched Content-Length") { sub =>
+        var iov = core::new_iovec_array();
+        iov.iovec_push("hello");
+        var hdr: u8[..1024] = [];
+        var res_te = http::Response { status_code: rfc::STATUS_OK, .. };
+        http::set_header(res_te, rfc::HEADER_TRANSFER_ENCODING, "chunked");
+        sub.assert_eq(server::send_http1_response_iov(-1, res_te, "wing", iov, hdr), -1, "rejects chunked TE");
+
+        var res_bad_cl = http::Response { status_code: rfc::STATUS_OK, .. };
+        http::set_header(res_bad_cl, rfc::HEADER_CONTENT_LENGTH, "99");
+        sub.assert_eq(server::send_http1_response_iov(-1, res_bad_cl, "wing", iov, hdr), -1, "rejects stale CL");
+    };
+
+    t.run("#793 classify_partial_chunked_status sums chunks and rejects overflow") { sub =>
+        sub.assert_true(
+            server_internal::classify_partial_chunked_status("4\r\nabcd\r\n4\r\nef", 6) ==
+            server::H1WireParseStatus.ContentTooLarge,
+            "multi-chunk sum > eff_body returns ContentTooLarge",
+        );
+        sub.assert_true(
+            server_internal::classify_partial_chunked_status("FFFFFFFFFFFFFFFF\r\n", 1024) ==
+            server::H1WireParseStatus.BadRequest,
+            "chunk size overflow returns BadRequest",
+        );
+        sub.assert_true(
+            server_internal::classify_partial_chunked_status("4\r\nab", 16) ==
+            server::H1WireParseStatus.Incomplete,
+            "partial valid chunk returns Incomplete",
+        );
+    };
+
+    t.run("#794 finish_pipe_ws_attempt preserves pipelined WS bytes on Upgraded") { sub =>
+        let srv = server::new_http_server("wing");
+        var pipe = core::new_pipe_buffer();
+        let req_bytes = "GET /ws HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let ws_tail: u8[2] = [0x81, 0x00];
+        let _, _ = pipe.write(req_bytes);
+        let _, _ = pipe.write(ws_tail[..]);
+        var handled: i64       = 0;
+        var out:     u8[..256] = [];
+        let _ = server_internal::finish_pipe_ws_attempt(
+            srv, pipe, req_bytes.len, server_internal::WsUpgradeAttempt.Upgraded, handled, out,
+        );
+        sub.assert_eq(pipe.readable_len(), 2, "preserves trailing WS frame bytes");
+        let _ = server_internal::finish_pipe_ws_attempt(
+            srv, pipe, 0, server_internal::WsUpgradeAttempt.Rejected, handled, out,
+        );
+        sub.assert_eq(pipe.readable_len(), 0, "drains on non-upgrade");
+    };
+
+    t.run("#795 check_and_apply_connection_close closes on non-chunked TE") { sub =>
+        let req = http::new_request("GET", "/");
+        var res_gzip = http::Response { status_code: rfc::STATUS_OK, .. };
+        http::set_header(res_gzip, rfc::HEADER_TRANSFER_ENCODING, "gzip");
+        sub.assert_true(
+            server_internal::check_and_apply_connection_close(req, res_gzip),
+            "non-chunked TE forces close",
+        );
+        sub.assert_eq(http::get_header(res_gzip.headers, "Connection"), "close", "sets Connection: close");
+
+        var res_chunked = http::Response { status_code: rfc::STATUS_OK, .. };
+        http::set_header(res_chunked, rfc::HEADER_TRANSFER_ENCODING, "chunked");
+        sub.assert_false(
+            server_internal::check_and_apply_connection_close(req, res_chunked),
+            "chunked TE keeps connection open",
+        );
+    };
+
+    t.run("#806 handle_h2_pipe_ingress returns handled=0 on incomplete frame") { sub =>
+        var srv = server::new_http_server("wing");
+        var h2_sess = server_internal::new_h2_server_session("wing", 1000);
+        defer server_internal::cleanup_h2_server_session(h2_sess, srv.pipeline);
+        h2_sess.preface_handled = true;
+        h2_sess.server_settings_sent = true;
+        var pipe = core::new_pipe_buffer();
+        let partial_hdr: u8[3] = [0x00, 0x00, 0x08];
+        let _, _ = pipe.write(partial_hdr[..]);
+        var out: u8[>..] = [];
+        var stage = wire::NoOpStage {};
+        let handled, ok = server_internal::handle_h2_pipe_ingress(
+            srv, "127.0.0.1", pipe, h2_sess, 1000000000, pipe.readable_len(), out, stage,
+        );
+        sub.assert_true(ok && handled == 0 && out.len == 0, "returns handled=0 without emitting bytes");
+    };
+
+    t.run("#808 classify_ktls_recv_turn closes on EOF/alert even with buffered bytes") { sub =>
+        let _, _, cls_eof = server_internal::classify_ktls_recv_turn(0, 0, "", 16);
+        sub.assert_true(cls_eof, "EOF with buffered leftover signals close");
+        let alert_rec: u8[2] = [0x01, 0x00];
+        let _, _, cls_alert = server_internal::classify_ktls_recv_turn(2, rfc::TLS_CONTENT_ALERT, alert_rec[..], 16);
+        sub.assert_true(cls_alert, "TLS alert with buffered leftover signals close");
+    };
+
+    t.run("#814 is_async_ws_oversize_frame rejects oversize header before rx_len > cap") { sub =>
+        let hdr_100k: u8[10] = [0x82, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x86, 0xA0];
+        sub.assert_true(
+            server_internal::is_async_ws_oversize_frame(hdr_100k[..], hdr_100k.len, 65600),
+            "10-byte header claiming 100 KiB rejected immediately",
+        );
+        let hdr_exact_ok: u8[4] = [0x82, 0x7E, 0xFF, 0xDC];
+        sub.assert_false(
+            server_internal::is_async_ws_oversize_frame(hdr_exact_ok[..], hdr_exact_ok.len, 65600),
+            "65500-byte frame header allowed",
+        );
+    };
+
+    t.run("#815 sweep_async_reactor_timeouts evicts stalled TX without slowloris timer") { sub =>
+        var dcfg = net_internal::TransportDriverConfig {
+            active_kind: net_internal::TransportDriverKind.Standard,
+            is_probed:   true,
+            ..
+        };
+        var host = net::new_host(dcfg);
+        defer net::close_host(host);
+        var srv = server::new_http_server("wing");
+        srv.pipeline.enable_slowloris_timer = false;
+        var reactor = server::AsyncServerReactor { .. };
+        let link = core::make_io_link(core::IO_OWNER_HTTP_SERVER, 1, 0);
+        let cidx = server::async_reactor_register_client_link(reactor, link);
+        sub.assert_ge(cidx, 0, "registered conn");
+        reactor.conns[cidx].tx_len = 64;
+        server_internal::sweep_async_reactor_timeouts(host, srv, reactor, 1000000000);
+        sub.assert_true(reactor.conns[cidx].in_use, "arms deadline without closing immediately");
+        sub.assert_gt(reactor.conns[cidx].tx_stall_deadline_ns, 1000000000, "deadline armed in future");
+        sub.assert_eq(
+            server_internal::calc_async_tx_stall_wait_ms(reactor, 1000000000, -1),
+            30000,
+            "bounds infinite poll timeout to remaining TX-stall deadline",
+        );
+        sub.assert_eq(
+            server_internal::calc_async_tx_stall_wait_ms(reactor, 1000000000, 60000),
+            30000,
+            "bounds longer poll timeout to remaining TX-stall deadline",
+        );
+        sub.assert_eq(
+            server_internal::calc_async_tx_stall_wait_ms(reactor, 1000000000, 50),
+            50,
+            "preserves shorter poll timeout",
+        );
+        sub.assert_eq(
+            server_internal::calc_async_tx_stall_wait_ms(reactor, 32000000000, -1),
+            0,
+            "returns 0 when TX-stall deadline already expired",
+        );
+        server_internal::sweep_async_reactor_timeouts(host, srv, reactor, 32000000000);
+        sub.assert_false(reactor.conns[cidx].in_use, "evicts stalled TX connection past 30s");
+    };
+
+    t.run("#825 format_l2_client_ip distinguishes IPv6 peers sharing a port") { sub =>
+        var ep1 = net_internal::L2UdpEndpoint { is_ipv6: true, port: 44300, .. };
+        var ep2 = net_internal::L2UdpEndpoint { is_ipv6: true, port: 44300, .. };
+        ep1.ip[15] = 1;
+        ep2.ip[15] = 2;
+        let ip1 = server_internal::format_l2_client_ip(ep1);
+        let ip2 = server_internal::format_l2_client_ip(ep2);
+        sub.assert_true(ip1[..] != ip2[..], "distinct IPv6 strings");
+        var state = server_internal::H3EdgeSmallState { .. };
+        server_internal::record_l2_peer_route(state, ip1[..], ep1);
+        server_internal::record_l2_peer_route(state, ip2[..], ep2);
+        let r1, ok1 = server_internal::resolve_l2_peer_route(state, ip1[..], 44300, ep2);
+        let r2, ok2 = server_internal::resolve_l2_peer_route(state, ip2[..], 44300, ep1);
+        sub.assert_true(ok1 && r1.ip[15] == 1 && ok2 && r2.ip[15] == 2, "separate IPv6 L2 routes");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("cr-server-proxy Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Proxy CodeRabbit & #659 fixes", test_proxy_cr_fixes);
@@ -1596,6 +2022,8 @@ fn run() -> i32 {
     lit::run_case(runner, "6. v0.8 Proto/Proxy Regressions (Items 3, 4, 15, 17, 22)", test_v08_proto_proxy_regressions);
     lit::run_case(runner, "7. SIMD WebSocket Mask & Header Value Validation", test_simd_ws_and_hdr_val);
     lit::run_case(runner, "8. Underscore request headers drop policy", test_underscore_request_headers_policy);
+    lit::run_case(runner, "9. Security #853-#856 gRPC regressions", test_grpc_security_853_to_856);
+    lit::run_case(runner, "10. Server IO alert regressions (#792-#825)", test_server_io_alert_regressions);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

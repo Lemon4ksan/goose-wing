@@ -168,12 +168,12 @@ struct WriterSlot {
 }
 
 struct CacheWriterFlight {
-    key:          u8[..256] = [],
-    is_active:    bool      = false,
-    waiter_count: i32       = 0,
-    total_bytes:  i64       = 0,
-    completed:    bool      = false,
-    aborted:      bool      = false,
+    key:          u8[..2048] = [],
+    is_active:    bool       = false,
+    waiter_count: i32        = 0,
+    total_bytes:  i64        = 0,
+    completed:    bool       = false,
+    aborted:      bool       = false,
 }
 
 // Single-flight coordinator for concurrent network transactions (Chromium & Pingora parity).

@@ -1457,6 +1457,37 @@ fn fail_mux_stream_status(
     return queue_mux_stream_end(mux, empty_disp, trans, slot_idx, st);
 }
 
+inline fn reject_connect_get_method_not_allowed(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+) -> bool {
+    var res405 = http::Response { status_code: rfc::STATUS_METHOD_NOT_ALLOWED, .. };
+    let _ = res405.headers.append_header("allow", "POST");
+    return queue_mux_unary_response(mux, trans, slot_idx, res405);
+}
+
+inline fn is_builtin_grpc_route(path: const u8[:]) -> bool {
+    return path == "/grpc.health.v1.Health/Check"
+        || path == "/grpc.health.v1.Health/List"
+        || path == "/grpc.health.v1.Health/Watch"
+        || path == "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"
+        || path == "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
+}
+
+fn try_reject_builtin_connect_get(
+    mux:      GrpcH2MuxState&,
+    trans:    net::Transport&,
+    slot_idx: i32,
+    path:     const u8[:],
+) -> bool, bool {
+    guard is_builtin_grpc_route(path) else { return false, true; }
+    if path == "/grpc.health.v1.Health/Check" || path == "/grpc.health.v1.Health/List" {
+        return true, reject_connect_get_method_not_allowed(mux, trans, slot_idx);
+    }
+    return true, fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
+}
+
 fn setup_mux_stream_route(
     mux:      GrpcH2MuxState&,
     d:        const grpc::ServerDispatcher&,
@@ -1501,6 +1532,10 @@ fn setup_mux_stream_route(
     path_buf.push('/');
     path_buf.append(slot.ctx.method[..]);
 
+    if is_cget {
+        let handled_bi, ok_bi = try_reject_builtin_connect_get(mux, trans, slot_idx, path_buf[..]);
+        if handled_bi { return ok_bi; }
+    }
     if path_buf[..] == "/grpc.health.v1.Health/Check" {
         slot.is_builtin_health_check = true;
         return true;
@@ -1510,18 +1545,12 @@ fn setup_mux_stream_route(
         return true;
     }
     if path_buf[..] == "/grpc.health.v1.Health/Watch" {
-        guard !is_cget else {
-            return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
-        }
         slot.is_builtin_health_watch = true;
         slot.method_type = grpc::MethodType.ServerStreaming;
         return true;
     }
     if path_buf[..] == "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"
         || path_buf[..] == "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo" {
-        guard !is_cget else {
-            return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
-        }
         guard d.enable_reflection else {
             return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Unimplemented, "Reflection disabled");
         }
@@ -1535,9 +1564,15 @@ fn setup_mux_stream_route(
         return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Unimplemented, "Method not found");
     }
     let entry .= d.methods[m_idx];
-    // Defense(grpc-cget-unary-only): Connect GET omits POST/Content-Type checks and is restricted to unary RPCs.
-    guard !is_cget || entry.method_type == grpc::MethodType.Unary else {
-        return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
+    // Defense(grpc-cget-unary-only): Connect GET omits POST/Content-Type checks and is restricted
+    // to NoSideEffects unary RPCs; non-NoSideEffects unary GET returns HTTP 405 with Allow: POST.
+    if is_cget {
+        guard entry.method_type == grpc::MethodType.Unary else {
+            return fail_mux_stream_status(mux, trans, slot_idx, grpc::StatusCode.Internal, "HTTP method must be POST");
+        }
+        if entry.idempotency != grpc::Idempotency.NoSideEffects {
+            return reject_connect_get_method_not_allowed(mux, trans, slot_idx);
+        }
     }
     slot.method_type = entry.method_type;
     slot.handler_id = entry.handler_id;
@@ -1905,6 +1940,9 @@ fn next_mux_lpm_message(
     var hdr: u8[5] = [0; 5];
     guard peek_mux_rx_bytes(mux, slot_idx, cur, hdr[..]) else { return false, grpc::StatusCode.Internal; }
     let flag = hdr[0];
+    guard (flag & ~rfc::GRPC_FLAG_COMPRESSED) == 0 else {
+        return true, grpc::StatusCode.InvalidArgument;
+    }
     let msg_len = goose_core::read_be_u32(hdr[..], 1) as i64;
     let max_sz = if d.max_message_size > 0 { d.max_message_size } else { rfc::GRPC_DEFAULT_MAX_MESSAGE_SIZE };
     guard msg_len >= 0 && msg_len <= max_sz else { return true, grpc::StatusCode.ResourceExhausted; }
@@ -1930,7 +1968,8 @@ fn next_mux_lpm_message(
         guard append_mux_rx_range(mux, slot_idx, msg_start, msg_len, comp_buf) else {
             return false, grpc::StatusCode.Internal;
         }
-        let ok_d, d_st = decompress_grpc_payload(comp_buf[..], enc_hdr, max_sz, out_msg);
+        let eff_limit = calc_grpc_gzip_limit(comp_buf.len, max_sz);
+        let ok_d, d_st = decompress_grpc_payload(comp_buf[..], enc_hdr, eff_limit, out_msg);
         guard ok_d else { return true, d_st; }
         return true, grpc::StatusCode.Ok;
     }

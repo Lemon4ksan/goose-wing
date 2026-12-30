@@ -176,8 +176,12 @@ fn encode_casper_cookie<B>(set: const CasperSet&, out_cookie: B&) -> bool {
             guard http_internal::append_casper_bit(raw_bits, cur_byte, bit_pos, bit) else { return false; }
         }
     }
+    // Defense(casper-pad-ones): Pad final partial byte with 1 bits so Golomb-Rice decoding sees
+    // an incomplete unary prefix at EOF instead of decoding trailing 0 bits as delta=0 duplicates.
     if bit_pos > 0 && bit_pos < 8 {
-        let padded = (cur_byte << (8 - bit_pos)) & 0xFF;
+        let pad_bits = 8 - bit_pos;
+        let pad_mask = ((1 as i64) << (pad_bits as u64)) - 1;
+        let padded = ((cur_byte << (pad_bits as u64)) | pad_mask) & 0xFF;
         guard raw_bits.try_push(padded as u8) else { return false; }
     }
     out_cookie.clear();

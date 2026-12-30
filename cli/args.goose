@@ -254,7 +254,9 @@ fn parse_seconds_to_ms(val: const u8[:]) -> i64, bool {
             scale /= 10;
         }
     }
-    let ms = secs * 1000 + frac_ms;
+    let base_ms = secs * 1000;
+    guard frac_ms <= goose_core::I64_MAX - base_ms else { return 0, false; }
+    let ms = base_ms + frac_ms;
     guard ms > 0 else { return 0, false; }
     return ms, true;
 }

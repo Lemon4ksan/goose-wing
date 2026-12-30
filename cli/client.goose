@@ -67,6 +67,7 @@ fn map_http_error_to_curl_exit(err: const http::Error&) -> i64 {
     if err.kind == http::ErrorKind.Transport {
         return 7;
     }
+    if err.code == rfc::STATUS_CONTENT_TOO_LARGE { return 63; }
     if err.kind == http::ErrorKind.Stream || err.kind == http::ErrorKind.Protocol {
         return 56;
     }
@@ -783,31 +784,45 @@ fn apply_stream_decompression_policy(
     res:     http::Response&,
     out_err: http::Error&,
 ) -> i64 {
-    let strict_dec = sess.strict_content_decoding || sess.verify_content_digest;
-    let max_decomp = if sess.max_response_body_bytes > 0 { sess.max_response_body_bytes } else { 16777216 };
-    let now_sec = div_euclid(client::effective_clock_us(sess), 1000000);
-    let ok_dec, limit_hit = http::decode_body_with_dictionary_checked(
-        res, sess.dict_cache, now_sec, max_decomp,
-    );
-    if limit_hit {
-        res.body.clear();
-        out_err = http::make_error(
-            rfc::STATUS_CONTENT_TOO_LARGE,
-            "protocol",
-            "ERR_RESPONSE_BODY_TOO_LARGE: response body exceeds max_response_body_bytes",
-        );
-        report_cli_error(tr, out_err);
-        return 63;
-    }
-    if !ok_dec && strict_dec {
+    let strict_dec = sess.strict_content_decoding || sess.verify_content_digest ||
+        tr.strict_decoding || tr.verify_digest;
+    if strict_dec && http::has_header(res.headers, rfc::HEADER_CONTENT_DIGEST) &&
+        !http::verify_response_content_digest(res) {
         res.body.clear();
         out_err = http::make_error(
             rfc::STATUS_BAD_GATEWAY,
             "protocol",
-            "ERR_CONTENT_DECODING_FAILED: content-encoding decompression failed",
+            "ERR_CONTENT_DECODING_FAILED: response content digest verification failed",
         );
         report_cli_error(tr, out_err);
         return map_http_error_to_curl_exit(out_err);
+    }
+    if tr.compressed {
+        let max_decomp = if sess.max_response_body_bytes > 0 { sess.max_response_body_bytes } else { 16777216 };
+        let now_sec = div_euclid(client::effective_clock_us(sess), 1000000);
+        let ok_dec, limit_hit = http::decode_body_with_dictionary_checked(
+            res, sess.dict_cache, now_sec, max_decomp,
+        );
+        if limit_hit {
+            res.body.clear();
+            out_err = http::make_error(
+                rfc::STATUS_CONTENT_TOO_LARGE,
+                "protocol",
+                "ERR_RESPONSE_BODY_TOO_LARGE: response body exceeds max_response_body_bytes",
+            );
+            report_cli_error(tr, out_err);
+            return 63;
+        }
+        if !ok_dec && strict_dec {
+            res.body.clear();
+            out_err = http::make_error(
+                rfc::STATUS_BAD_GATEWAY,
+                "protocol",
+                "ERR_CONTENT_DECODING_FAILED: content-encoding decompression failed",
+            );
+            report_cli_error(tr, out_err);
+            return map_http_error_to_curl_exit(out_err);
+        }
     }
     if strict_dec && http::has_header(res.headers, rfc::HEADER_REPR_DIGEST) &&
         !http::verify_response_repr_digest(res) {
@@ -835,6 +850,7 @@ fn drain_compressed_stream(
 ) -> i64 {
     defer client::close_response_stream(sess, stream);
     out_bytes = 0;
+    let max_wire_buf = if sess.max_response_body_bytes > 0 { sess.max_response_body_bytes } else { 16777216 };
     let sig = client::AbortSignal { .. };
     var chunk: u8[65536] = [0; 65536];
     let t0_ns = core::monotonic_now().as_nanos();
@@ -849,6 +865,18 @@ fn drain_compressed_stream(
         out_bytes = if n > rem { 0x7FFFFFFFFFFFFFFF } else { out_bytes + n };
         if tr.max_filesize > 0 && out_bytes > tr.max_filesize {
             report_cli_msg(tr, "maximum file size exceeded");
+            return 63;
+        }
+        // Defense(cli-compressed-stream-cap): Enforce the buffered body cap while draining raw
+        // compressed chunks because -o/-O/-J/-N sets unlimited_response_stream=true on the socket.
+        if out_bytes > max_wire_buf {
+            res.body.clear();
+            out_err = http::make_error(
+                rfc::STATUS_CONTENT_TOO_LARGE,
+                "protocol",
+                "ERR_RESPONSE_BODY_TOO_LARGE: response body exceeds max_response_body_bytes",
+            );
+            report_cli_error(tr, out_err);
             return 63;
         }
         res.body.append(chunk[..n]);
@@ -970,9 +998,13 @@ fn try_streaming_transfer(
     out_err = http::Error { .. };
     out_emit_decoded = false;
     let want_stream = explicit_op.len > 0 || tr.remote_name || tr.remote_header_name || tr.no_buffer;
+    // Defense(cli-stream-digest-bypass): Route digest and strict-decoding requests through the
+    // buffered pipeline so raw stream pumping never writes unverified bytes to disk or stdout.
     let can_stream = want_stream && !tr.head_only && tr.basic_user.len == 0 &&
         !sess.creds.has_credentials && tr.max_retries == 0 &&
-        tr.upload_file.len == 0 && !tr.show_headers;
+        tr.upload_file.len == 0 && !tr.show_headers &&
+        !tr.verify_digest && !tr.strict_decoding &&
+        !sess.verify_content_digest && !sess.strict_content_decoding;
     guard can_stream else { return false, 0; }
 
     var stream = client::ResponseStream { .. };
@@ -1378,6 +1410,16 @@ fn consume_parallel_item(
         return finalize_single_error(
             plan, tr, sess, empty_req, res, arena, u_str, out_path[..], red_err, 0, -1, -1, ec, u_idx,
         );
+    }
+    // Defense(cli-parallel-egress): send_batch returns raw wire bytes without running the
+    // decompression/digest stage; skip only when follow_parallel_redirect already ran it.
+    if res.redirect_count == 0 {
+        let dec_rc = apply_stream_decompression_policy(tr, sess, res, red_err);
+        if dec_rc != 0 {
+            return finalize_single_error(
+                plan, tr, sess, empty_req, res, arena, u_str, out_path[..], red_err, 0, -1, -1, dec_rc, u_idx,
+            );
+        }
     }
     if tr.limit_rate > 0 && res.body.len > 0 {
         throttle_download_rate(core::monotonic_now().as_nanos(), res.body.len, tr.limit_rate, tr.timeout_ms);
