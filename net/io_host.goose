@@ -38,6 +38,8 @@ struct Host {
     timers:          net_internal::HostTimer[..256]      = [],
     wake_queue:      core::WakeToken[..512]              = [],
     kq_changes:      net_internal::Kevent[..64]          = [],
+    uring_sqes:      net_internal::UringSqe[..256]       = [],
+    uring_tx_free:   u16[..512]                          = [],
     virt_batch:      i32[..512]                          = [],
     rx_scratch:      u8[]                                = [],
     accel_slab:      u8[]                                = [],
@@ -55,6 +57,7 @@ struct Host {
     free_timer_head: i32                                 = -1,
     last_errno:      i32                                 = 0,
     is_open:         bool                                = false,
+    uring_in_poll:   bool                                = false,
     links:           net_internal::IoLinkSlot[>..]       = [],
 }
 
@@ -130,6 +133,9 @@ fn close_host(host: Host&) {
     host.timers.clear();
     host.wake_queue.clear();
     host.kq_changes.clear();
+    host.uring_sqes.clear();
+    host.uring_tx_free.clear();
+    host.uring_in_poll = false;
     host.virt_batch.clear();
     host.free_link_head = -1;
     host.virt_head = -1;
@@ -318,7 +324,8 @@ fn link_send(host: Host&, link: core::IoLink, data: const u8[:]) -> i32, core::I
         }
         return n, err;
     }
-    let can_accel_tx = slot < net_internal::NET_HOST_ACCEL_SLOTS && (host.links[slot].is_rio || host.uring_fd >= 0);
+    let can_accel_tx = (slot < net_internal::NET_HOST_ACCEL_SLOTS && host.links[slot].is_rio) ||
+        (host.uring_fd >= 0 && !host.links[slot].is_rio);
     if can_accel_tx {
         return net_internal::send_accel_slab_tx(host, slot, data);
     }
@@ -347,12 +354,33 @@ fn send_accel_slab_tx2(
     let chunk_len = min(total_len, net_internal::NET_HOST_ACCEL_CHUNK);
     let h_copy = min(head.len, chunk_len);
     let t_copy = goose_core::sub_sat_i64(chunk_len, h_copy);
-    let tx_off_u32 = net_internal::host_rio_tx_offset(slot);
+    let is_rio = host.links[slot].is_rio && host.links[slot].rio_rq != 0;
+    var tx_bid:     i16 = -1;
+    var tx_off_u32: u32 = 0;
+    if is_rio {
+        tx_off_u32 = net_internal::host_rio_tx_offset(slot);
+    } else {
+        tx_bid = net_internal::alloc_uring_tx_buf(host);
+        if tx_bid < 0 {
+            let rc = tcp_send2(host.links[slot].fd, head, tail);
+            let n, err = core::translate_send_result(rc, total_len);
+            if err == core::IoError.WouldBlock || err == core::IoError.ShortWrite {
+                guard slot >= 0 && slot < host.links.len else { return n, err; }
+                host.links[slot].want_write = true;
+                net_internal::sync_slot_interest(host, slot);
+            }
+            return n, err;
+        }
+        tx_off_u32 = ((tx_bid as u32) * (net_internal::NET_HOST_ACCEL_CHUNK as u32));
+    }
     let tx_off = tx_off_u32 as i64;
     let tx_mid = goose_core::add_sat_i64(tx_off, h_copy);
     let tx_end = goose_core::add_sat_i64(tx_mid, t_copy);
     guard tx_off >= 0 && tx_off <= tx_mid && tx_mid <= tx_end && tx_end <= host.accel_slab.len &&
           h_copy >= 0 && h_copy <= head.len && t_copy >= 0 && t_copy <= tail.len else {
+        if tx_bid >= 0 {
+            let _ = host.uring_tx_free.try_push(tx_bid as u16);
+        }
         return 0, core::IoError.BufferFull;
     }
     if h_copy > 0 {
@@ -361,7 +389,7 @@ fn send_accel_slab_tx2(
     if t_copy > 0 {
         host.accel_slab[tx_mid..tx_end].copy_from(tail[..t_copy]);
     }
-    if host.links[slot].is_rio && host.links[slot].rio_rq != 0 {
+    if is_rio {
         let rc = net_internal::native_rio_post_send(
             host.links[slot].rio_rq, host.rio_buf_id, tx_off_u32, chunk_len as u32, net_internal::HOST_RIO_REQ_TX,
         );
@@ -372,9 +400,20 @@ fn send_accel_slab_tx2(
         }
     } else {
         let u_err, u_ok = net_internal::submit_accel_uring_tx(host, slot, tx_off, tx_end);
-        guard u_ok else { return 0, u_err; }
+        guard u_ok else {
+            if tx_bid >= 0 {
+                let _ = host.uring_tx_free.try_push(tx_bid as u16);
+            }
+            return 0, u_err;
+        }
     }
-    guard slot >= 0 && slot < host.links.len else { return 0, core::IoError.InvalidArgument; }
+    guard slot >= 0 && slot < host.links.len else {
+        if tx_bid >= 0 {
+            let _ = host.uring_tx_free.try_push(tx_bid as u16);
+        }
+        return 0, core::IoError.InvalidArgument;
+    }
+    host.links[slot].uring_tx_buf = tx_bid;
     host.links[slot].tx_inflight = true;
     host.links[slot].tx_sent_off = 0;
     host.links[slot].tx_pending_len = chunk_len as u16;
@@ -437,7 +476,8 @@ fn link_send2(
     if host.links[slot].kind == net_internal::LinkKind.Virtual {
         return send_virtual_link2(host, slot, head, tail);
     }
-    let can_accel_tx = slot < net_internal::NET_HOST_ACCEL_SLOTS && (host.links[slot].is_rio || host.uring_fd >= 0);
+    let can_accel_tx = (slot < net_internal::NET_HOST_ACCEL_SLOTS && host.links[slot].is_rio) ||
+        (host.uring_fd >= 0 && !host.links[slot].is_rio);
     if can_accel_tx {
         return send_accel_slab_tx2(host, slot, head, tail);
     }

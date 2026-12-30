@@ -467,11 +467,10 @@ fn find_raw_h1_header(raw_headers: const u8[:], name: const u8[:]) -> const u8[:
     return "";
 }
 
-fn split_target_path_query(target: const u8[:]) -> const u8[:], const u8[:] {
-    for b, i in target {
-        if b == '?' {
-            return target[..i], target[(i + 1)..];
-        }
+inline fn split_target_path_query(target: const u8[:]) -> const u8[:], const u8[:] {
+    let q = target.index_of_byte('?');
+    if q >= 0 && q < target.len {
+        return target[..q], target[(q + 1)..];
     }
     return target, "";
 }
@@ -481,32 +480,47 @@ fn split_target_path_query(target: const u8[:]) -> const u8[:], const u8[:] {
 // Example:
 //   line = "GET /users/42?a=1 HTTP/1.1" -> method="GET", target="/users/42?a=1", is_http10=false, ok=true
 fn parse_fast_req_line_view(line: const u8[:]) -> const u8[:], const u8[:], bool, bool {
-    guard line.len >= 12 && line[0] != ' ' && line[0] != '\t' else { return "", "", false, false; }
-    let sp1 = swar_find_space(line, 0);
-    guard sp1 > 0 && sp1 <= 16 && sp1 + 1 < line.len else { return "", "", false, false; }
-    let method = line[..sp1];
-    guard http::is_valid_header_name(method) && method != "CONNECT" else { return "", "", false, false; }
-    let p_lo = sp1 + 1;
-    let sp2 = swar_find_space(line, p_lo);
-    guard sp2 > p_lo && sp2 < line.len && line.len - (sp2 + 1) == 8 else { return "", "", false, false; }
-    let target = line[p_lo..sp2];
-    guard target.len > 0 && target.len <= 2048 && target[0] == '/' &&
-        validate_request_target_chars(target) else { return "", "", false, false; }
-    let ver = goose_core::read_le_u64(line, sp2 + 1);
+    let n = line.len;
+    guard n >= 12 && line[0] != ' ' && line[0] != '\t' else { return "", "", false, false; }
+    // Verify trailing " HTTP/1.x" in O(1) instead of scanning for the second space.
+    let sp2 = n - 9;
+    guard line[sp2] == ' ' else { return "", "", false, false; }
+    let ver = goose_core::read_le_u64(line, n - 8);
     guard ver == rfc::HTTP_VERSION_1_1_U64 || ver == rfc::HTTP_VERSION_1_0_U64 else {
         return "", "", false, false;
     }
+    var sp1: i64 = -1;
+    var method = line[..0];
+    if goose_core::read_le_u32(line, 0) == rfc::METHOD_GET_U32 {
+        sp1 = 3;
+        method = line[..3];
+    } else if line[0] == 'P' && line[1] == 'O' && line[2] == 'S' && line[3] == 'T' && line[4] == ' ' {
+        sp1 = 4;
+        method = line[..4];
+    } else {
+        sp1 = swar_find_space(line, 0);
+        guard sp1 > 0 && sp1 <= 16 && sp1 < sp2 else { return "", "", false, false; }
+        method = line[..sp1];
+        guard http::is_valid_header_name(method) && method != "CONNECT" else { return "", "", false, false; }
+    }
+    let p_lo = sp1 + 1;
+    guard sp2 > p_lo else { return "", "", false, false; }
+    let target = line[p_lo..sp2];
+    guard target.len > 0 && target.len <= 2048 && target[0] == '/' &&
+        validate_request_target_chars(target) else { return "", "", false, false; }
     return method, target, ver == rfc::HTTP_VERSION_1_0_U64, true;
 }
 
 inline fn eval_fast_dyn_known_header(
-    server:    server::HttpServer&,
-    known_id:  http::KnownHeaderId,
-    val:       const u8[:],
-    tracker:   http::HeaderPresenceTracker&,
-    hdr_idx:   i16,
-    is_host:   bool&,
-    out_close: bool&,
+    server:        server::HttpServer&,
+    known_id:      http::KnownHeaderId,
+    val:           const u8[:],
+    tracker:       http::HeaderPresenceTracker&,
+    hdr_idx:       i16,
+    is_host:       bool&,
+    out_close:     bool&,
+    out_chunked:   bool&,
+    saw_conn_keep: bool&,
 ) -> bool {
     guard http::track_known_header_presence(tracker, known_id, val, hdr_idx) else { return false; }
     if known_id == http::KnownHeaderId.Host {
@@ -517,14 +531,81 @@ inline fn eval_fast_dyn_known_header(
         return true;
     }
     if known_id == http::KnownHeaderId.Connection {
-        if val.len == 10 && val.eq_ascii_fold("keep-alive") { return true; }
+        if val.len == 10 && val.eq_ascii_fold("keep-alive") {
+            saw_conn_keep = true;
+            return true;
+        }
         if http::header_has_token(val, "close") { out_close = true; return true; }
+        if http::header_has_token(val, "keep-alive") { saw_conn_keep = true; }
         return !http::header_has_token(val, "upgrade");
     }
-    return known_id != http::KnownHeaderId.TransferEncoding
-        && known_id != http::KnownHeaderId.Upgrade
+    if known_id == http::KnownHeaderId.TransferEncoding {
+        guard !out_chunked && val.eq_ascii_fold("chunked") else { return false; }
+        out_chunked = true;
+        return true;
+    }
+    return known_id != http::KnownHeaderId.Upgrade
         && known_id != http::KnownHeaderId.Expect
         && known_id != http::KnownHeaderId.SecWebSocketKey;
+}
+
+// Parses a single-chunk Transfer-Encoding: chunked body (`<hex>\r\n<data>\r\n0\r\n\r\n`) without allocating.
+// Returns `(data_start, data_end, total_consumed, ok)`; returns `false` for multi-chunk, extensions, or trailers.
+//
+// Example:
+//   buf = "2\r\nhi\r\n0\r\n\r\n", max_body = 1024
+//   returns: data_start = 3, data_end = 5, total_consumed = 12, ok = true
+fn parse_fast_single_chunk(buf: const u8[:], max_body: i64) -> i64, i64, i64, bool {
+    var i:      i64 = 0;
+    var sz:     i64 = 0;
+    var digits: i32 = 0;
+    while i < buf.len {
+        let ch = buf[i];
+        if ch >= '0' && ch <= '9' {
+            sz = (sz << 4) | (ch - '0');
+        } else if ch >= 'a' && ch <= 'f' {
+            sz = (sz << 4) | (ch - 'a' + 10);
+        } else if ch >= 'A' && ch <= 'F' {
+            sz = (sz << 4) | (ch - 'A' + 10);
+        } else {
+            break;
+        }
+        digits += 1;
+        guard digits <= 8 && sz <= max_body else { return 0, 0, 0, false; }
+        i += 1;
+    }
+    guard digits > 0 && i + 1 < buf.len && buf[i] == '\r' && buf[i + 1] == '\n' else {
+        return 0, 0, 0, false;
+    }
+    let data_start = i + 2;
+    if sz == 0 {
+        guard data_start + 1 < buf.len && buf[data_start] == '\r' && buf[data_start + 1] == '\n' else {
+            return 0, 0, 0, false;
+        }
+        return 0, 0, data_start + 2, true;
+    }
+    let data_end = data_start + sz;
+    let total_end = data_end + 7;
+    guard data_end >= 0 && data_end >= data_start && data_end <= total_end && total_end <= buf.len else {
+        return 0, 0, 0, false;
+    }
+    guard buf[data_end..total_end] == "\r\n0\r\n\r\n" else {
+        return 0, 0, 0, false;
+    }
+    return data_start, data_end, total_end, true;
+}
+
+inline fn record_fast_dyn_host_cache(
+    server:     server::HttpServer&,
+    rest:       const u8[:],
+    host_slice: const u8[:],
+    out_close:  bool,
+) {
+    if !server.pipeline.has_valid_host && host_slice.len > 0 &&
+        server.pipeline.last_valid_host.try_set(host_slice) {
+        server.pipeline.has_valid_host = true;
+    }
+    record_cached_l0_headers(server, rest, out_close);
 }
 
 // Scans HTTP/1.x headers for `ServerReqView` enforcing RFC 9112 Host, CL/TE smuggling, Upgrade, and Expect checks.
@@ -532,18 +613,25 @@ inline fn eval_fast_dyn_known_header(
 // Example:
 //   rest = "Host: a\r\nContent-Length: 2\r\n\r\n" -> ok=true, host="a", cl=2, close=false
 fn scan_fast_dyn_headers(
-    server:    server::HttpServer&,
-    rest:      const u8[:],
-    is_http10: bool,
-    out_cl:    i64&,
-    out_close: bool&,
+    server:      server::HttpServer&,
+    rest:        const u8[:],
+    is_http10:   bool,
+    out_cl:      i64&,
+    out_close:   bool&,
+    out_chunked: bool&,
 ) -> const u8[:], bool {
+    if !is_http10 && try_match_cached_l0_headers(server, rest, out_close) {
+        out_cl = 0;
+        out_chunked = false;
+        return server.fast_l0_last_host[..], true;
+    }
     var cursor:  i64 = 0;
     var hdr_idx: i16 = 0;
     var tracker = http::HeaderPresenceTracker { .. };
     var saw_conn_keep = false;
     var host_slice = rest[0..0];
     out_close = false;
+    out_chunked = false;
     for _ in rest.len {
         guard cursor >= 0 && cursor < rest.len else { return "", false; }
         if cursor + 2 <= rest.len && rest[cursor] == '\r' && rest[cursor + 1] == '\n' {
@@ -553,23 +641,32 @@ fn scan_fast_dyn_headers(
             let has_cl = (tracker.mask & http::HDR_PRESENCE_CONTENT_LENGTH) != 0;
             out_cl = if has_cl { tracker.parsed_cl } else { 0 };
             if is_http10 && !saw_conn_keep { out_close = true; }
+            if !is_http10 && !has_cl && !out_chunked && server.enable_header_memoization {
+                record_fast_dyn_host_cache(server, rest, host_slice, out_close);
+            }
             return host_slice, true;
         }
         let pair = scan_h1_header_pair(rest[cursor..]);
         guard pair.ok && pair.name.len <= 256 && pair.val.len <= 4096 else { return "", false; }
         let known_id = http::identify_known_header(pair.name);
-        if known_id == http::KnownHeaderId.Connection && http::header_has_token(pair.val, "keep-alive") {
-            saw_conn_keep = true;
-        }
         var is_host = false;
         guard eval_fast_dyn_known_header(
-            server, known_id, pair.val, tracker, hdr_idx, is_host, out_close,
+            server, known_id, pair.val, tracker, hdr_idx, is_host, out_close, out_chunked, saw_conn_keep,
         ) else { return "", false; }
         if is_host { host_slice = pair.val; }
         if hdr_idx < 32767 { hdr_idx += 1; }
         cursor += pair.step;
     }
     return "", false;
+}
+
+inline fn known_static_ct_line(ct: const u8[:]) -> const u8[:] {
+    if ct.len == 0 { return ""; }
+    if ct == rfc::MIME_TEXT_PLAIN { return rfc::HTTP1_CT_TEXT_PLAIN; }
+    if ct == rfc::MIME_APPLICATION_JSON { return rfc::HTTP1_CT_APP_JSON; }
+    if ct == "text/html" { return "Content-Type: text/html\r\n"; }
+    if ct == "application/octet-stream" { return "Content-Type: application/octet-stream\r\n"; }
+    return "";
 }
 
 inline fn try_append_fast_reply_wire<B>(
@@ -580,19 +677,65 @@ inline fn try_append_fast_reply_wire<B>(
     now_sec:     i64,
     wire_out:    B&,
 ) -> bool {
+    let ct_line = known_static_ct_line(reply.content_type);
     // Defense(FastReplyPrevalidate): Validate fallible reply fields before emitting any bytes,
     // because wire_buf_rollback is a no-op for grow-only `u8[>..]` output buffers.
-    if reply.content_type.len > 0 {
+    if reply.content_type.len > 0 && ct_line.len == 0 {
         guard goose_core::swar_find_ctl(reply.content_type) == reply.content_type.len &&
             !reply.content_type.contains_byte(0x7F) else {
             return false;
         }
     }
+    let policy = resolve_server_header_policy(server);
+    if !server.omit_date_header {
+        update_server_cached_date(server.cached_date, now_sec);
+    }
+    let omit_both = policy == server::ServerHeaderPolicy.OmitBoth;
+    let conn_line = if wants_close {
+        "Connection: close\r\n\r\n"
+    } else if omit_both {
+        "\r\n"
+    } else {
+        rfc::HTTP1_CONN_KEEP_ALIVE
+    };
+    let emit_body = method != "HEAD" && !rfc::is_empty_body_status(reply.status_code) && reply.body.len > 0;
+    if reply.status_code == 200 && reply.extra_headers.len == 0 && (reply.content_type.len == 0 || ct_line.len > 0) {
+        if omit_both {
+            let saved_len = wire_out.len;
+            guard try_serialize_fast_200_hdr_block(
+                "HTTP/1.1 200 OK\r\n", reply.body.len, ct_line, conn_line, wire_out,
+            ) else {
+                wire_buf_rollback(wire_out, saved_len);
+                return false;
+            }
+            if emit_body && !wire_buf_try_append(wire_out, reply.body) {
+                wire_buf_rollback(wire_out, saved_len);
+                return false;
+            }
+            return true;
+        }
+        if policy == server::ServerHeaderPolicy.Standard
+            && (server.server_name[..] == "goose-wing" || server.server_name[..] == "goose-wing/1.0") {
+            let pref = if server.server_name[..] == "goose-wing" {
+                server.cached_date.fast_prefix[..]
+            } else {
+                server.cached_date.fast_prefix_v1[..]
+            };
+            let saved_len = wire_out.len;
+            guard try_serialize_fast_200_hdr_block(pref, reply.body.len, ct_line, conn_line, wire_out) else {
+                wire_buf_rollback(wire_out, saved_len);
+                return false;
+            }
+            if emit_body && !wire_buf_try_append(wire_out, reply.body) {
+                wire_buf_rollback(wire_out, saved_len);
+                return false;
+            }
+            return true;
+        }
+    }
     let saved_len = wire_out.len;
     var committed = false;
     defer if !committed { wire_buf_rollback(wire_out, saved_len); };
-    let policy = resolve_server_header_policy(server);
-    update_server_cached_date(server.cached_date, now_sec);
     let ct_bit: u16 = if reply.content_type.len > 0 { http::RES_PRESENCE_CONTENT_TYPE } else { 0 };
     let mask:   u16 = http::RES_PRESENCE_CONNECTION | ct_bit;
     guard try_serialize_http1_status_and_meta(
@@ -603,23 +746,27 @@ inline fn try_append_fast_reply_wire<B>(
         return false;
     }
     if reply.content_type.len > 0 {
-        guard wire_buf_try_append(wire_out, "Content-Type: ") &&
-            wire_buf_try_append(wire_out, reply.content_type) &&
-            wire_buf_try_append(wire_out, "\r\n") else { return false; }
+        let ok_ct = if ct_line.len > 0 {
+            wire_buf_try_append(wire_out, ct_line)
+        } else {
+            wire_buf_try_append(wire_out, "Content-Type: ") &&
+                wire_buf_try_append(wire_out, reply.content_type) &&
+                wire_buf_try_append(wire_out, "\r\n")
+        };
+        guard ok_ct else { return false; }
     }
     if reply.extra_headers.len > 0 && !wire_buf_try_append(wire_out, reply.extra_headers[..]) {
         return false;
     }
-    let conn_line = if wants_close { "Connection: close\r\n\r\n" } else { rfc::HTTP1_CONN_KEEP_ALIVE };
     guard wire_buf_try_append(wire_out, conn_line) else { return false; }
-    if method != "HEAD" && !is_empty && reply.body.len > 0 && !wire_buf_try_append(wire_out, reply.body) {
+    if emit_body && !wire_buf_try_append(wire_out, reply.body) {
         return false;
     }
     committed = true;
     return true;
 }
 
-fn match_fast_req_route(
+inline fn match_fast_req_route(
     router: const server::RadixRouter&,
     method: const u8[:],
     path:   const u8[:],
@@ -685,19 +832,39 @@ fn try_fast_server_req_turn<Stage, B>(
         return FastTurnStatus.Fallback;
     }
     let method, target, is_http10, ok_line = parse_fast_req_line_view(header_bytes[..line_end]);
-    guard ok_line && (server.allow_trace || method != "TRACE") else { return FastTurnStatus.Fallback; }
+    guard ok_line && (server.allow_trace || method.len != 5 || method != "TRACE") else {
+        return FastTurnStatus.Fallback;
+    }
     var cl_len: i64 = 0;
     var hdr_close = false;
-    let host, ok_hdrs = scan_fast_dyn_headers(server, header_bytes[hdr_off..], is_http10, cl_len, hdr_close);
+    var is_chunked = false;
+    let host, ok_hdrs = scan_fast_dyn_headers(
+        server, header_bytes[hdr_off..], is_http10, cl_len, hdr_close, is_chunked,
+    );
     guard ok_hdrs else {
         return FastTurnStatus.Fallback;
     }
     let body_cap = if server.max_body_bytes >= 0 { server.max_body_bytes } else { server::MAX_SERVER_BODY_LIMIT };
-    let total_end = goose_core::add_sat_i64(head_end, cl_len);
-    guard cl_len >= 0 && cl_len <= body_cap && total_end >= head_end && total_end <= stream.len else {
-        return FastTurnStatus.Fallback;
+    var body_start = head_end;
+    var body_end = head_end;
+    var total_end = head_end;
+    if is_chunked {
+        let ds, de, chunk_tot, ok_ch = parse_fast_single_chunk(stream[head_end..], body_cap);
+        guard ok_ch else { return FastTurnStatus.Fallback; }
+        body_start = head_end + ds;
+        body_end = head_end + de;
+        total_end = head_end + chunk_tot;
+    } else {
+        total_end = goose_core::add_sat_i64(head_end, cl_len);
+        guard cl_len >= 0 && cl_len <= body_cap && total_end >= head_end && total_end <= stream.len else {
+            return FastTurnStatus.Fallback;
+        }
+        body_end = total_end;
     }
     let path, raw_query = split_target_path_query(target);
+    guard body_start >= 0 && body_start <= body_end && body_end <= stream.len else {
+        return FastTurnStatus.Fallback;
+    }
     var view = server::ServerReqView {
         method:      method,
         target:      target,
@@ -705,7 +872,7 @@ fn try_fast_server_req_turn<Stage, B>(
         raw_query:   raw_query,
         raw_headers: header_bytes[hdr_off..],
         host:        host,
-        body:        stream[head_end..total_end],
+        body:        stream[body_start..body_end],
         is_http10:   is_http10,
         wants_close: hdr_close,
         now_sec:     now_sec,

@@ -113,12 +113,12 @@ manually.
 
 ## FastHookJwtGate
 
-- [server/server_fast_l0_internal.goose:716](../../server/server_fast_l0_internal.goose#L716):
+- [server/server_fast_l0_internal.goose:883](../../server/server_fast_l0_internal.goose#L883):
   Fall back to the full pipeline when the route requires JWT auth.
 
 ## FastReplyPrevalidate
 
-- [server/server_fast_l0_internal.goose:583](../../server/server_fast_l0_internal.goose#L583):
+- [server/server_fast_l0_internal.goose:681](../../server/server_fast_l0_internal.goose#L681):
   Validate fallible reply fields before emitting any bytes, because
   wire_buf_rollback is a no-op for grow-only `u8[>..]` output buffers.
 
@@ -203,19 +203,19 @@ manually.
 
 ## aba-uring-tag
 
-- [net/io_host_internal.goose:233](../../net/io_host_internal.goose#L233) (`host_match_any_uring_tag`):
+- [net/io_host_internal.goose:235](../../net/io_host_internal.goose#L235) (`host_match_any_uring_tag`):
   Unpacks (op << 48) | (gen << 32) | slot, rejects HOST_URING_CANCEL_TAG and gen
   == 0, accepts in_use or Closing slots, and requires links[slot].gen == gen.
   Removing this check lets stale CQEs hijack recycled slots or drop Closing
   completions needed to leave quarantine.
-- [net/io_host_loop_internal.goose:1117](../../net/io_host_loop_internal.goose#L1117) (`dispatch_uring_cqe`):
+- [net/io_host_loop_internal.goose:1127](../../net/io_host_loop_internal.goose#L1127) (`dispatch_uring_cqe`):
   Matches CQEs via host_match_any_uring_tag (rejecting CANCEL_TAG and gen == 0),
   routes Closing slots to handle_closing_uring_cqe, and recycles any attached
   pbuf bid on unmatched, Closing, or non-RECV completions.
 
 ## aba-wake-routing
 
-- [server/reactor_async_internal.goose:148](../../server/reactor_async_internal.goose#L148) (`ParkedHttpRequest`):
+- [server/reactor_async_internal.goose:152](../../server/reactor_async_internal.goose#L152) (`ParkedHttpRequest`):
   Identifies parked async work with the 4-tuple (conn_idx, link.raw, conn_seq,
   gen) where gen is non-zero and advances on reserve and release. Dropping any
   component allows stale wakes to hit a recycled slot.
@@ -269,7 +269,7 @@ manually.
 
 ## async-tx-stall
 
-- [server/reactor_async_internal.goose:1334](../../server/reactor_async_internal.goose#L1334):
+- [server/reactor_async_internal.goose:1799](../../server/reactor_async_internal.goose#L1799):
   Enforces TX-stall deadlines even when Slowloris phase limits are disabled.
 
 ## auth-retry-cookie-refresh
@@ -505,7 +505,7 @@ manually.
 
 ## compress-header-strict
 
-- [core/compress/gzip.goose:227](../../core/compress/gzip.goose#L227) (`gzip_decompress`):
+- [core/compress/gzip.goose:238](../../core/compress/gzip.goose#L238) (`gzip_decompress`):
   Rejects reserved gzip FLG bits 0xE0, zlib CINFO>7, and trailing garbage.
 
 ## conn-retire-on-recv-err
@@ -949,7 +949,7 @@ manually.
 
 ## expect-100-no-dup
 
-- [server/reactor_async_internal.goose:1043](../../server/reactor_async_internal.goose#L1043):
+- [server/reactor_async_internal.goose:1337](../../server/reactor_async_internal.goose#L1337):
   Keep sent_100_continue latched until emit_h1_response_and_check_close consumes
   it (or WS upgrade clears it) so split header/body requests never emit 100
   Continue twice.
@@ -1182,7 +1182,7 @@ manually.
 
 ## h1-chunked-cumul-limit
 
-- [server/h1_codec_internal.goose:892](../../server/h1_codec_internal.goose#L892) (`classify_partial_chunked_status`):
+- [server/h1_codec_internal.goose:931](../../server/h1_codec_internal.goose#L931) (`classify_partial_chunked_status`):
   Sums partial/complete chunk sizes against eff_body on UnexpectedEof so
   multi-chunk floods return ContentTooLarge before buffering up to 10 MiB;
   rejects ChunkSizeOverflow as BadRequest per RFC 9112 Section 7.1.
@@ -1192,7 +1192,7 @@ manually.
 - [server/server.goose:1316](../../server/server.goose#L1316) (`is_chunked_body_ready`):
   Walks chunk lengths and validates trailers via parse_chunked_trailers;
   removing misfires on embedded 0\r\n\r\n sequences inside chunk payloads.
-- [server/server_h1_internal.goose:948](../../server/server_h1_internal.goose#L948) (`handle_pipelined_parse_failure`):
+- [server/server_h1_internal.goose:962](../../server/server_h1_internal.goose#L962) (`handle_pipelined_parse_failure`):
   Bounds hdr_end + 4 <= 8192 via add_sat_i64; removing aborts or misclassifies
   >8 KB partial bodies.
 
@@ -1212,10 +1212,10 @@ manually.
 
 ## h1-fast-ct-and-bounds
 
-- [server/h1_codec.goose:245](../../server/h1_codec.goose#L245) (`parse_http1_wire_response`):
+- [server/h1_codec.goose:250](../../server/h1_codec.goose#L250) (`parse_http1_wire_response`):
   Guards hdr_end + 4 <= 8192 before slicing header end; removing accepts
   oversized response headers.
-- [server/h1_serialize_internal.goose:367](../../server/h1_serialize_internal.goose#L367) (`try_serialize_http1_fast_single_ct`):
+- [server/h1_serialize_internal.goose:409](../../server/h1_serialize_internal.goose#L409) (`try_serialize_http1_fast_single_ct`):
   Verifies entry 0 is Content-Type before fast-path emission; removing emits
   wrong header names when another header occupies slot 0.
 
@@ -1240,19 +1240,19 @@ manually.
 
 ## h1-incr-crlfcrlf
 
-- [server/h1_codec_internal.goose:839](../../server/h1_codec_internal.goose#L839) (`scan_crlfcrlf_incremental`):
+- [server/h1_codec_internal.goose:866](../../server/h1_codec_internal.goose#L866) (`scan_crlfcrlf_incremental`):
   Resumes CRLFCRLF scans from max(hdr_scan_cursor - 3, 0) instead of rescanning
   from offset 0 on fragmented reads.
 
 ## h1-iov-consume
 
-- [server/h1_codec.goose:424](../../server/h1_codec.goose#L424) (`send_iovec_array_all`):
+- [server/h1_codec.goose:429](../../server/h1_codec.goose#L429) (`send_iovec_array_all`):
   Lets net::tcp_sendv consume cur in place (no double-skip) and tracks
   total_sent as i64.
 
 ## h1-iov-framing
 
-- [server/h1_codec.goose:448](../../server/h1_codec.goose#L448):
+- [server/h1_codec.goose:453](../../server/h1_codec.goose#L453):
   Rejects Transfer-Encoding/trailers and mismatched preset Content-Length before
   emitting raw unchunked iovec bytes (RFC 9112 Section 6.3).
 
@@ -1283,7 +1283,7 @@ manually.
 
 ## h1-te-cl-limits
 
-- [server/h1_codec_internal.goose:485](../../server/h1_codec_internal.goose#L485) (`parse_http1_request_headers_fixed`):
+- [server/h1_codec_internal.goose:520](../../server/h1_codec_internal.goose#L520) (`parse_http1_request_headers_fixed`):
   Validates Transfer-Encoding to reject HTTP/1.0 TE and non-chunked-final TE;
   removing hangs TE:gzip or permits smuggling (RFC 9112 Section 6.1).
 - [server/stream_consumer.goose:103](../../server/stream_consumer.goose#L103) (`feed_http_stream_chunk`):
@@ -1292,7 +1292,7 @@ manually.
 
 ## h1-te-close-delim
 
-- [server/server_h1_internal.goose:216](../../server/server_h1_internal.goose#L216):
+- [server/server_h1_internal.goose:221](../../server/server_h1_internal.goose#L221):
   Closes pipelined connection when non-chunked Transfer-Encoding forces
   close-delimited framing (RFC 9112 Section 6.3).
 
@@ -1724,7 +1724,7 @@ manually.
 
 ## head-suppress-after-egress
 
-- [server/pipeline_internal.goose:599](../../server/pipeline_internal.goose#L599) (`handle_head_method_suppression`):
+- [server/pipeline_internal.goose:604](../../server/pipeline_internal.goose#L604) (`handle_head_method_suppression`):
   Defers HEAD body suppression until after dispatch_egress_pipeline and
   PreSerialize; clearing res.body earlier breaks ETag, 304, and Content-Encoding
   (RFC 9110 Section 9.3.2).
@@ -2215,7 +2215,7 @@ manually.
 
 ## parked-count-u32
 
-- [server/reactor_async_internal.goose:323](../../server/reactor_async_internal.goose#L323):
+- [server/reactor_async_internal.goose:332](../../server/reactor_async_internal.goose#L332):
   Rejects overflow above u32 max instead of wrapping u16 to 0 at 65,536.
 
 ## partition-key-cap
@@ -2235,7 +2235,7 @@ manually.
 
 ## pbuf-leak-enobufs
 
-- [net/io_host_loop_internal.goose:959](../../net/io_host_loop_internal.goose#L959) (`dispatch_uring_recv_cqe`):
+- [net/io_host_loop_internal.goose:969](../../net/io_host_loop_internal.goose#L969) (`dispatch_uring_recv_cqe`):
   Recycles bid via uring_recycle_pbuf on every exit (out-of-range slot,
   ENOBUFS/ECANCELED, EOF, error, and post-copy). Skipping any branch permanently
   leaks provided buffers until reads fail with ENOBUFS.
@@ -2265,7 +2265,7 @@ manually.
 
 ## pipeline-pending-ext
 
-- [server/pipeline.goose:999](../../server/pipeline.goose#L999):
+- [server/pipeline.goose:1001](../../server/pipeline.goose#L1001):
   Keeps ext_slot_idx and Slowloris timer live across Pending suspension so
   concurrent requests cannot alias the slot before resume_server_pipeline_egress
   finishes.
@@ -2566,7 +2566,7 @@ manually.
 
 ## ratelimit-route-key
 
-- [server/pipeline_internal.goose:384](../../server/pipeline_internal.goose#L384):
+- [server/pipeline_internal.goose:385](../../server/pipeline_internal.goose#L385):
   Keys per-route GCRA buckets on matched handler_id rather than raw URL path so
   parameterized routes (/users/1, /users/2) share one bucket.
 
@@ -2874,7 +2874,7 @@ manually.
 
 ## send-zc-wedge
 
-- [net/driver/uring.goose:560](../../net/driver/uring.goose#L560):
+- [net/driver/uring.goose:579](../../net/driver/uring.goose#L579):
   Only URING_CQE_F_MORE promises follow-up CQEs. Treating URING_CQE_F_NOTIF as
   intermediate leaks active_pending on every SEND_ZC request and wedges
   uring_submit_batch once room reaches 0.
@@ -2939,7 +2939,7 @@ manually.
 
 ## slowloris-spill-slab
 
-- [server/reactor_async_internal.goose:1241](../../server/reactor_async_internal.goose#L1241) (`evict_expired_h2_slab_stream`):
+- [server/reactor_async_internal.goose:1699](../../server/reactor_async_internal.goose#L1699) (`evict_expired_h2_slab_stream`):
   Emits RST_STREAM CANCEL (H2_ERR_CANCEL), reclaims parked slots for sid, and
   terminates streams whose spill slab exceeds slab_lease_deadline_ns so stalled
   peers cannot pin pooled spill slabs.
@@ -2986,7 +2986,7 @@ manually.
 
 ## stale-wake-cleanup
 
-- [server/reactor_async_internal.goose:1463](../../server/reactor_async_internal.goose#L1463) (`handle_http_wake_event`):
+- [server/reactor_async_internal.goose:1928](../../server/reactor_async_internal.goose#L1928) (`handle_http_wake_event`):
   Validates (parked.in_use, parked.gen == token.gen) and (conn.in_use,
   conn.link.raw == parked.link.raw, conn.req_seq == parked.conn_seq). Stale
   wakes still invoke ResumeHandler via dispatch_stale_resume so callers can
@@ -3211,7 +3211,7 @@ manually.
 
 ## uaf-quarantine
 
-- [net/io_host_internal.goose:725](../../net/io_host_internal.goose#L725) (`release_host_slot`):
+- [net/io_host_internal.goose:773](../../net/io_host_internal.goose#L773) (`release_host_slot`):
   Marks non-virtual slots Closing with in_use = false, cancels backend ops,
   closes fd, and calls finalize_host_slot only when no io_uring/RIO inflight
   flags remain. Recycling an inflight slot causes ABA CQE hijack and
@@ -3239,7 +3239,7 @@ manually.
 
 ## upgrade-smuggling
 
-- [server/reactor_async_internal.goose:927](../../server/reactor_async_internal.goose#L927) (`try_upgrade_async_h1_conn`):
+- [server/reactor_async_internal.goose:1141](../../server/reactor_async_internal.goose#L1141) (`try_upgrade_async_h1_conn`):
   Blocks h2c upgrades on HTTP/1.0 and CONNECT, requires Upgrade: h2c,
   Connection: upgrade, and non-empty HTTP2-Settings, and releases the temporary
   H2 session slot if try_upgrade_h1_to_h2c fails before WS fallback.
@@ -3318,13 +3318,13 @@ manually.
 
 ## ws-async-oversize
 
-- [server/reactor_async_internal.goose:781](../../server/reactor_async_internal.goose#L781):
+- [server/reactor_async_internal.goose:950](../../server/reactor_async_internal.goose#L950):
   Detects frames exceeding rx_copy.cap via header peek and emits Close 1009,
   deferring teardown until queued close bytes drain.
 
 ## ws-callback-reentrancy
 
-- [server/reactor_async_internal.goose:753](../../server/reactor_async_internal.goose#L753) (`process_async_ws_conn`):
+- [server/reactor_async_internal.goose:922](../../server/reactor_async_internal.goose#L922) (`process_async_ws_conn`):
   Copies up to 65600 RX bytes onto the stack before calling
   consume_frame_view_into and on_ws_message so pooled buffer growth or
   consumption inside callbacks cannot invalidate the active frame slice. Yields
@@ -3444,7 +3444,7 @@ manually.
 
 ## ws-upgrade-pipeline
 
-- [server/server_h1_internal.goose:840](../../server/server_h1_internal.goose#L840):
+- [server/server_h1_internal.goose:854](../../server/server_h1_internal.goose#L854):
   Preserves trailing pipelined WebSocket frames on successful Upgrade.
 
 ## wt-close-be-u32
@@ -3497,7 +3497,7 @@ manually.
 
 ## zerocopy-notif-lifetime
 
-- [net/io_host_loop_internal.goose:907](../../net/io_host_loop_internal.goose#L907) (`dispatch_uring_send_cqe`):
+- [net/io_host_loop_internal.goose:910](../../net/io_host_loop_internal.goose#L910) (`dispatch_uring_send_cqe`):
   Sets tx_notif_pending on URING_CQE_F_MORE until the matching URING_CQE_F_NOTIF
   arrives. Partial-TX re-arm and Writable signaling both wait for !tx_inflight
   && !tx_notif_pending so slab bytes stay intact while pinned by the kernel.
@@ -3509,7 +3509,7 @@ manually.
 
 ## zerocopy-slab-overwrite
 
-- [net/io_host_internal.goose:826](../../net/io_host_internal.goose#L826) (`send_accel_slab_tx`):
+- [net/io_host_internal.goose:874](../../net/io_host_internal.goose#L874) (`send_accel_slab_tx`):
   Returns WouldBlock while tx_inflight, tx_notif_pending, or tx_pending_len > 0
   is set so new writes never overwrite the 4 KiB slot TX slab while kernel send
   or zero-copy notification is pending.

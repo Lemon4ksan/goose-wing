@@ -184,13 +184,20 @@ checkfree fn validate_host_header_chars(host_val: const u8[:]) -> bool {
 }
 
 checkfree fn trim_header_value_bounds(slice: const u8[:]) -> i64, i64 {
+    let n = slice.len;
+    guard n > 0 else { return 0, 0; }
+    // Fast path for the common " value" shape (single leading SP, no trailing OWS).
+    if slice[0] == ' ' && slice[n - 1] != ' ' && slice[n - 1] != '\t' &&
+       (n == 1 || (slice[1] != ' ' && slice[1] != '\t')) {
+        return 1, n;
+    }
     var start: i64 = 0;
     for b in slice {
         if b != ' ' && b != '\t' { break; }
         start++;
     }
-    var end_pos: i64 = slice.len;
-    while end_pos > start && end_pos > 0 && end_pos <= slice.len &&
+    var end_pos: i64 = n;
+    while end_pos > start && end_pos > 0 && end_pos <= n &&
           (slice[end_pos - 1] == ' ' || slice[end_pos - 1] == '\t') {
         end_pos--;
     }
@@ -204,9 +211,7 @@ fn validate_span_host_header(
     let idx = host_idx as i64;
     guard idx >= 0 && idx < headers.entries.len else { return false; }
     let host_val = http::entry_value(headers, headers.entries[idx]);
-    guard host_val.len > 0 && validate_host_header_chars(host_val) else { return false; }
-    guard server::validate_host_header_structure(host_val) else { return false; }
-    return true;
+    return validate_host_fast(host_val);
 }
 
 // Validates that a Transfer-Encoding value uses only unparameterized `identity` before final
@@ -261,7 +266,7 @@ struct H1HeaderParseCache {
     presence_tracker: http::HeaderPresenceTracker = http::HeaderPresenceTracker { .. },
 }
 
-fn validate_request_host_presence<Req>(
+inline fn validate_request_host_presence<Req>(
     out_req:          const Req&,
     presence_tracker: const http::HeaderPresenceTracker&,
 ) -> bool {
@@ -344,8 +349,6 @@ fn parse_http1_wire_header_line<Req>(
 
     let cur_hdr_idx = out_req.headers.entries.len as i16;
     let known_id = http::identify_known_header(pair.name);
-    let saved_tracker = presence_tracker;
-    let saved_mask = out_req.presence_mask;
     guard http::track_known_header_presence(presence_tracker, known_id, pair.val, cur_hdr_idx) else {
         return false;
     }
@@ -353,9 +356,7 @@ fn parse_http1_wire_header_line<Req>(
     out_req.presence_mask |= http::header_id_to_bit(known_id);
 
     guard store_parsed_header_item(out_req, pair.name, pair.val) else {
-        presence_tracker = saved_tracker;
         presence_tracker.has_capacity_overflow = true;
-        out_req.presence_mask = saved_mask;
         return false;
     }
 
@@ -421,50 +422,27 @@ fn save_cached_headers_stream<Req>(
     server::g_h1_parse_cache.presence_tracker = presence_tracker;
 }
 
-// Validates HTTP/1.1 framing limits and parses the request line up to the start of headers.
+// Validates HTTP/1.1 framing limits and parses the request line using a pre-scanned `\r\n\r\n` offset.
 //
 // Example:
-//   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
-//   returns: rest_headers = "Host: a\r\n\r\n", base_offset = 16, ok = true, body_start_idx = 27
-fn parse_http1_request_preamble<Req>(
+//   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", req_offset = 0, hdr_end = 23
+//   returns: rest_headers = "Host: a\r\n\r\n", base_offset = 16, ok = true
+fn parse_http1_request_preamble_at<Req>(
     wire:             const u8[:],
+    req_offset:       i64,
+    hdr_end:          i64,
     out_req:          Req&,
     body_start_idx:   i64&,
     max_header_bytes: i64 = 8192,
 ) -> const u8[:], i64, bool {
-    guard wire.len >= 4 else { return "", 0, false; }
-
-    // RFC 9112 Section 3.1: No whitespace is allowed before the method name
-    guard wire[0] != ' ' && wire[0] != '\t' else { return "", 0, false; }
-
-    // RFC 9112 Section 2.2: A server that is expecting to receive a request-line
-    // SHOULD ignore at least one empty line (CRLF) received prior to any request-line.
-    // A server MUST NOT ignore more than one empty line.
-    var req_offset: i64 = 0;
-    if wire.len >= 2 && wire[0] == '\r' && wire[1] == '\n' {
-        req_offset = 2;
-        guard req_offset < wire.len else { return "", 0, false; }
-        guard wire[req_offset] != '\r' && wire[req_offset] != '\n' &&
-              wire[req_offset] != ' ' && wire[req_offset] != '\t' else { return "", 0, false; }
-    }
-
+    guard req_offset >= 0 && req_offset < wire.len && hdr_end >= 0 else { return "", 0, false; }
     let active_wire = wire[req_offset..];
     let eff_hdr_limit = if max_header_bytes > 0 { max_header_bytes } else { 8192 };
-
-    // Find end of headers (\r\n\r\n) via AVX2 / 32-bit fast scanner
-    let _pf = server_prof::lit_prof_enter("http1.framing");
-    let hdr_end = goose_core::fast_find_crlfcrlf(active_wire);
-    server_prof::lit_prof_leave(_pf);
-    // RFC 9112 Section 2.1: Total header block must not exceed configured limit
-    if hdr_end > eff_hdr_limit || (hdr_end < 0 && active_wire.len > eff_hdr_limit) {
-        return "", 0, false;
-    }
-    guard hdr_end >= 0 && hdr_end <= active_wire.len - 4 else { return "", 0, false; }
+    guard hdr_end <= active_wire.len - 4 else { return "", 0, false; }
     let header_end_idx = hdr_end + 4;
     guard header_end_idx <= eff_hdr_limit else { return "", 0, false; }
     let header_bytes = active_wire[..header_end_idx];
 
-    // Find end of request line
     let line_end = goose_core::find_crlf(header_bytes);
     let rest_start = goose_core::add_sat_i64(line_end, 2);
     guard line_end > 0 && line_end <= header_bytes.len && rest_start >= 2 && rest_start <= header_bytes.len else {
@@ -474,6 +452,63 @@ fn parse_http1_request_preamble<Req>(
 
     body_start_idx = req_offset + header_end_idx;
     return header_bytes[rest_start..], req_offset + rest_start, true;
+}
+
+// Parses HTTP/1.1 request-line and headers using a pre-scanned `\r\n\r\n` offset.
+//
+// Example:
+//   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", req_offset = 0, hdr_end = 23
+//   returns: true, body_start_idx = 27
+fn parse_http1_request_headers_fixed_at<Req>(
+    wire:             const u8[:],
+    req_offset:       i64,
+    hdr_end:          i64,
+    out_req:          Req&,
+    presence_tracker: http::HeaderPresenceTracker&,
+    body_start_idx:   i64&,
+    max_header_bytes: i64 = 8192,
+) -> bool {
+    var next_body_start: i64 = 0;
+    let rest_headers, base_offset, ok_pre = parse_http1_request_preamble_at(
+        wire, req_offset, hdr_end, out_req, next_body_start, max_header_bytes,
+    );
+    guard ok_pre else {
+        clear_request_headers_state(out_req);
+        return false;
+    }
+
+    presence_tracker = http::HeaderPresenceTracker { .. };
+    guard server::parse_http1_headers_stream(rest_headers, out_req, presence_tracker, base_offset) else {
+        clear_request_headers_state(out_req);
+        return false;
+    }
+
+    if out_req.trailers.entries.len > 0 || out_req.trailers.raw_buf.len > 0 {
+        out_req.trailers.clear();
+    }
+
+    let _phv = server_prof::lit_prof_enter("http1.host_val");
+    let ok_host = validate_request_host_presence(out_req, presence_tracker);
+    server_prof::lit_prof_leave(_phv);
+    guard ok_host else {
+        clear_request_headers_state(out_req);
+        return false;
+    }
+
+    if has_smuggling_conflict(presence_tracker.mask) {
+        clear_request_headers_state(out_req);
+        return false;
+    }
+
+    if (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0 {
+        guard !out_req.is_http10 && validate_span_te_header(out_req.headers, presence_tracker.te_idx) else {
+            clear_request_headers_state(out_req);
+            return false;
+        }
+    }
+
+    body_start_idx = next_body_start;
+    return true;
 }
 
 // Parses HTTP/1.1 request-line and headers up to the body boundary without shrinking `out_req.body`.
@@ -491,49 +526,39 @@ fn parse_http1_request_headers_fixed<Req>(
     body_start_idx:   i64&,
     max_header_bytes: i64 = 8192,
 ) -> bool {
-    var next_body_start: i64 = 0;
-    let rest_headers, base_offset, ok_pre = parse_http1_request_preamble(
-        wire, out_req, next_body_start, max_header_bytes,
+    let eff_hdr_limit = if max_header_bytes > 0 { max_header_bytes } else { 8192 };
+    let hdr_end, req_offset, pre_st = inspect_h1_wire_header_end(wire, eff_hdr_limit);
+    guard pre_st == server::H1WireParseStatus.Ok else {
+        clear_request_headers_state(out_req);
+        return false;
+    }
+    return parse_http1_request_headers_fixed_at(
+        wire, req_offset, hdr_end, out_req, presence_tracker, body_start_idx, eff_hdr_limit,
     );
-    guard ok_pre else {
-        clear_request_headers_state(out_req);
+}
+
+// Parses HTTP/1.1 request-line and headers using a pre-scanned `\r\n\r\n` offset, clearing `out_req.body`.
+//
+// Example:
+//   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", req_offset = 0, hdr_end = 23
+//   returns: true, body_start_idx = 27
+fn parse_http1_request_headers_at<Req>(
+    wire:             const u8[:],
+    req_offset:       i64,
+    hdr_end:          i64,
+    out_req:          Req&,
+    presence_tracker: http::HeaderPresenceTracker&,
+    body_start_idx:   i64&,
+    max_header_bytes: i64 = 8192,
+) -> bool {
+    guard parse_http1_request_headers_fixed_at(
+        wire, req_offset, hdr_end, out_req, presence_tracker, body_start_idx, max_header_bytes,
+    ) else {
         return false;
     }
-
-    // Parse headers
-    presence_tracker = http::HeaderPresenceTracker { .. };
-    guard server::parse_http1_headers_stream(rest_headers, out_req, presence_tracker, base_offset) else {
-        clear_request_headers_state(out_req);
-        return false;
+    if out_req.body.len > 0 {
+        out_req.body.clear();
     }
-
-    out_req.trailers.clear();
-
-    // RFC 9112 Section 3.2 & uWS #1949: Host header validation
-    let _phv = server_prof::lit_prof_enter("http1.host_val");
-    let ok_host = validate_request_host_presence(out_req, presence_tracker);
-    server_prof::lit_prof_leave(_phv);
-    guard ok_host else {
-        clear_request_headers_state(out_req);
-        return false;
-    }
-
-    // RFC 9112 Section 6.1 Smuggling Protection:
-    // If both Transfer-Encoding and Content-Length are present, reject as smuggling attempt.
-    if has_smuggling_conflict(presence_tracker.mask) {
-        clear_request_headers_state(out_req);
-        return false;
-    }
-
-    if (presence_tracker.mask & http::HDR_PRESENCE_TRANSFER_ENCODING) != 0 {
-        // RFC 9112 Section 6.1: Transfer-Encoding - reject Transfer-Encoding in HTTP/1.0 requests
-        guard !out_req.is_http10 && validate_span_te_header(out_req.headers, presence_tracker.te_idx) else {
-            clear_request_headers_state(out_req);
-            return false;
-        }
-    }
-
-    body_start_idx = next_body_start;
     return true;
 }
 
@@ -554,7 +579,9 @@ fn parse_http1_request_headers<Req>(
     guard parse_http1_request_headers_fixed(wire, out_req, presence_tracker, body_start_idx, max_header_bytes) else {
         return false;
     }
-    out_req.body.clear();
+    if out_req.body.len > 0 {
+        out_req.body.clear();
+    }
     return true;
 }
 
@@ -869,24 +896,36 @@ fn strip_leading_h1_wire_crlf(wire: const u8[:]) -> const u8[:], server::H1WireP
     return wire[2..], server::H1WireParseStatus.Ok;
 }
 
+// Checks HTTP/1.1 wire prefix framing and header block byte cap, returning `(hdr_end, req_offset, status)`.
+fn inspect_h1_wire_header_end(
+    wire:             const u8[:],
+    max_header_bytes: i64,
+) -> i64, i64, server::H1WireParseStatus {
+    let active, pre_st = strip_leading_h1_wire_crlf(wire);
+    guard pre_st == server::H1WireParseStatus.Ok else { return -1, 0, pre_st; }
+    let req_offset = wire.len - active.len;
+    let eff_limit = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
+    let _pf = server_prof::lit_prof_enter("http1.framing");
+    let hdr_end = goose_core::fast_find_crlfcrlf(active);
+    server_prof::lit_prof_leave(_pf);
+    let measured = if hdr_end >= 0 { goose_core::add_sat_i64(hdr_end, 4) } else { active.len };
+    if measured > eff_limit {
+        return -1, req_offset, server::H1WireParseStatus.HeadersTooLarge;
+    }
+    if hdr_end < 0 {
+        return -1, req_offset, server::H1WireParseStatus.Incomplete;
+    }
+    return hdr_end, req_offset, server::H1WireParseStatus.Ok;
+}
+
 // Checks HTTP/1.1 wire prefix framing and header block byte cap before full header parsing.
 //
 // Example:
 //   wire = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", max_header_bytes = 16
 //   returns: server::H1WireParseStatus.HeadersTooLarge
 fn inspect_h1_wire_header_limit(wire: const u8[:], max_header_bytes: i64) -> server::H1WireParseStatus {
-    let active, pre_st = strip_leading_h1_wire_crlf(wire);
-    guard pre_st == server::H1WireParseStatus.Ok else { return pre_st; }
-    let eff_limit = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
-    let hdr_end = goose_core::fast_find_crlfcrlf(active);
-    let measured = if hdr_end >= 0 { goose_core::add_sat_i64(hdr_end, 4) } else { active.len };
-    if measured > eff_limit {
-        return server::H1WireParseStatus.HeadersTooLarge;
-    }
-    if hdr_end < 0 {
-        return server::H1WireParseStatus.Incomplete;
-    }
-    return server::H1WireParseStatus.Ok;
+    let _, _, st = inspect_h1_wire_header_end(wire, max_header_bytes);
+    return st;
 }
 
 // Defense(h1-chunked-cumul-limit): Sums partial/complete chunk sizes against eff_body on

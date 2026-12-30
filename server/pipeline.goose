@@ -906,7 +906,7 @@ fn resume_server_pipeline_egress<UserStage>(
 
 // Validates request header and body sizes against configured DoS ceilings.
 // Returns 0 when within limits, 431 for oversized headers, or 413 for oversized body/Content-Length.
-fn check_pipeline_dos_limits(cfg: const ServerPipelineConfig&, req: const http::Request&) -> i32 {
+inline fn check_pipeline_dos_limits(cfg: const ServerPipelineConfig&, req: const http::Request&) -> i32 {
     if cfg.max_header_bytes > 0 && req.headers.raw_buf.len > cfg.max_header_bytes {
         return rfc::STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE;
     }
@@ -982,9 +982,11 @@ fn execute_server_pipeline_async<UserStage>(
         http::set_header(res, "Connection", "close");
         return PipelineOutcome.Handled;
     }
-    let eff_ip = extract_effective_client_ip(
-        cfg.trust_proxy_headers, client_ip, req, cfg.trusted_proxy_cidrs,
-    );
+    let eff_ip = if cfg.trust_proxy_headers {
+        extract_effective_client_ip(true, client_ip, req, cfg.trusted_proxy_cidrs)
+    } else {
+        client_ip
+    };
     let slow_v = server_internal::stage_server_slowloris(conn_timer, cfg.enable_slowloris_timer, now_ns, res);
     match slow_v {
         Abort _ => { return PipelineOutcome.SlowlorisClosed; },
@@ -999,9 +1001,11 @@ fn execute_server_pipeline_async<UserStage>(
     // Defense(pipeline-pending-ext): Keeps ext_slot_idx and Slowloris timer live across Pending suspension
     // so concurrent requests cannot alias the slot before resume_server_pipeline_egress finishes.
     var is_pending = false;
-    defer if !is_pending { server_internal::release_extensions(cfg.ext_pool, e_idx as i32); };
-    defer if !is_pending { sctx.ext_slot_idx = -1; };
-    defer if !is_pending { server_internal::notify_pipeline_timer_end(cfg.enable_slowloris_timer, conn_timer); };
+    defer if !is_pending {
+        server_internal::release_extensions(cfg.ext_pool, e_idx as i32);
+        sctx.ext_slot_idx = -1;
+        server_internal::notify_pipeline_timer_end(cfg.enable_slowloris_timer, conn_timer);
+    };
 
     guard e_idx < cfg.ext_pool.slots.len else { return PipelineOutcome.Handled; }
     let slot .= cfg.ext_pool.slots[e_idx];
@@ -1023,7 +1027,7 @@ fn execute_server_pipeline_async<UserStage>(
     };
     guard e_idx < cfg.ext_pool.slots.len else { return PipelineOutcome.Handled; }
     let post_slot .= cfg.ext_pool.slots[e_idx];
-    if try_serve_security_txt(cfg, post_slot.canon_url[..], req.method[..], res) {
+    if cfg.security_txt.is_valid && try_serve_security_txt(cfg, post_slot.canon_url[..], req.method[..], res) {
         return PipelineOutcome.Handled;
     }
     let match_res = server_internal::resolve_pipeline_route_match(cfg, req, post_slot, sctx, res);

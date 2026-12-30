@@ -232,11 +232,14 @@ const HTTP1_200_SERVER_GOOSE: const u8[:] = "HTTP/1.1 200 OK\r\nServer: goose-wi
 
 const HTTP1_200_SERVER_GOOSE_V1: const u8[:] = "HTTP/1.1 200 OK\r\nServer: goose-wing/1.0\r\n";
 
-fn update_server_cached_date(
+inline fn update_server_cached_date(
     date:         server::CachedHttpDate&,
     now_sec:      i64,
     _server_name: const u8[:] = "goose-wing",
 ) {
+    if now_sec > 0 && now_sec == date.last_sec && date.header_str.len > 0 {
+        return;
+    }
     let tick_sec = if now_sec > 0 { now_sec } else { core::now().wall_sec };
     if date.header_str.len == 0 || date.last_sec != tick_sec {
         date.last_sec = tick_sec;
@@ -267,11 +270,7 @@ fn try_serialize_content_length_header<B>(body_len: i64, out: B&) -> bool {
         return wire_buf_try_append(out, "Content-Length: 0\r\n");
     }
     var buf: u8[48] = [0; 48];
-    let pfx = CL_HEADER_PREFIX;
-    guard pfx.len == 16 else { return false; }
-    for i in pfx.len {
-        buf[i] = pfx[i];
-    }
+    buf[..16].copy_from(CL_HEADER_PREFIX);
     let n = goose_core::fast_u64toa(body_len as u64, buf[16..]);
     guard n >= 0 && n <= 30 else { return false; }
     let pos = 16 + n;
@@ -364,6 +363,49 @@ enum FastCtSerializeResult {
     Overflow,
 }
 
+// Emits a pre-baked 200 OK prefix directly, then packs Content-Length + Content-Type + Connection into one tail append.
+inline fn try_serialize_fast_200_hdr_block<B>(
+    pref:      const u8[:],
+    body_len:  i64,
+    ct_line:   const u8[:],
+    conn_line: const u8[:],
+    out_wire:  B&,
+) -> bool {
+    guard ct_line.len <= 40 && conn_line.len <= 32 else { return false; }
+    var tail: u8[112] = [0; 112];
+    var pos:  i64     = 0;
+    if body_len <= 0 {
+        tail[..19].copy_from("Content-Length: 0\r\n");
+        pos = 19;
+    } else {
+        tail[..16].copy_from(CL_HEADER_PREFIX);
+        pos = 16;
+        let n = goose_core::fast_u64toa(body_len as u64, tail[pos..]);
+        guard n > 0 && n <= 20 else { return false; }
+        pos += n;
+        tail[pos] = '\r';
+        tail[pos + 1] = '\n';
+        pos += 2;
+    }
+    if ct_line.len > 0 {
+        let next = pos + ct_line.len;
+        guard pos >= 0 && pos <= next && next <= 112 else { return false; }
+        tail[pos..next].copy_from(ct_line);
+        pos = next;
+    }
+    let end_pos = pos + conn_line.len;
+    guard pos >= 0 && pos <= end_pos && end_pos <= 112 else { return false; }
+    tail[pos..end_pos].copy_from(conn_line);
+    pos = end_pos;
+    let saved_len = out_wire.len;
+    guard pos >= 0 && pos <= 112 else { return false; }
+    if wire_buf_try_append(out_wire, pref) && wire_buf_try_append(out_wire, tail[..pos]) {
+        return true;
+    }
+    wire_buf_rollback(out_wire, saved_len);
+    return false;
+}
+
 // Defense(h1-fast-ct-and-bounds): Verifies entry 0 is Content-Type before fast-path emission;
 // removing emits wrong header names when another header occupies slot 0.
 inline fn try_serialize_http1_fast_single_ct<Res, B>(
@@ -385,29 +427,36 @@ inline fn try_serialize_http1_fast_single_ct<Res, B>(
     let h0 = res.headers.entries[0];
     let h0_name = http::entry_name(res.headers, h0);
     guard h0_name.eq_ascii_fold("content-type") else { return FastCtSerializeResult.NotHandled; }
-    let saved_len = out_wire.len;
     let pref = if server_name == "goose-wing" {
         date_cache.fast_prefix[..]
     } else {
         date_cache.fast_prefix_v1[..]
     };
-    guard wire_buf_try_append(out_wire, pref)
-        && try_serialize_content_length_header(eff_body_len, out_wire) else {
-        wire_buf_rollback(out_wire, saved_len);
-        return FastCtSerializeResult.Overflow;
-    }
     let h0_val = http::entry_value(res.headers, h0);
-    let ok_ct = if h0_val == rfc::MIME_TEXT_PLAIN {
-        wire_buf_try_append(out_wire, rfc::HTTP1_CT_TEXT_PLAIN)
+    let ct_line = if h0_val == rfc::MIME_TEXT_PLAIN {
+        rfc::HTTP1_CT_TEXT_PLAIN
     } else if h0_val == rfc::MIME_APPLICATION_JSON {
-        wire_buf_try_append(out_wire, rfc::HTTP1_CT_APP_JSON)
+        rfc::HTTP1_CT_APP_JSON
     } else {
-        wire_buf_try_append(out_wire, h0_name)
-            && wire_buf_try_append(out_wire, ": ")
-            && wire_buf_try_append(out_wire, h0_val)
-            && wire_buf_try_append(out_wire, "\r\n")
+        ""
     };
-    guard ok_ct && wire_buf_try_append(out_wire, rfc::HTTP1_CONN_KEEP_ALIVE) else {
+    if ct_line.len > 0 {
+        return if try_serialize_fast_200_hdr_block(
+            pref, eff_body_len, ct_line, rfc::HTTP1_CONN_KEEP_ALIVE, out_wire,
+        ) {
+            FastCtSerializeResult.Ok
+        } else {
+            FastCtSerializeResult.Overflow
+        };
+    }
+    let saved_len = out_wire.len;
+    guard wire_buf_try_append(out_wire, pref)
+        && try_serialize_content_length_header(eff_body_len, out_wire)
+        && wire_buf_try_append(out_wire, h0_name)
+        && wire_buf_try_append(out_wire, ": ")
+        && wire_buf_try_append(out_wire, h0_val)
+        && wire_buf_try_append(out_wire, "\r\n")
+        && wire_buf_try_append(out_wire, rfc::HTTP1_CONN_KEEP_ALIVE) else {
         wire_buf_rollback(out_wire, saved_len);
         return FastCtSerializeResult.Overflow;
     }

@@ -353,7 +353,8 @@ fn dispatch_ingress_pipeline<UserStage>(
     let rem_mask = mask & (0xFFFFFFFFFFFFFFFF ^ ran_mask);
 
     // Stage: Expect 100-continue validation (RFC 9110 Section 10.1.1)
-    if (rem_mask & server::STAGE_INGRESS_EXPECT_100) != 0 {
+    if (rem_mask & server::STAGE_INGRESS_EXPECT_100) != 0 &&
+        (req.presence_mask == 0 || (req.presence_mask & http::HDR_PRESENCE_EXPECT) != 0) {
         let out, term = map_bound_stage_verdict(
             wire::STAGE_ID_SRV_IN_EXPECT_100, stage_server_expect_100(req, res, sctx), res,
         );
@@ -361,7 +362,7 @@ fn dispatch_ingress_pipeline<UserStage>(
     }
 
     // Stage: EdgeFilter L7 inspection
-    if !ran_edge_filter {
+    if !ran_edge_filter && cfg.edge_filter.rules.len > 0 {
         let ef_out, ef_term = map_bound_stage_verdict(
             wire::STAGE_ID_SRV_IN_EDGE_FILTER,
             stage_server_edge_filter(cfg.edge_filter, req, res, ext.canon_url[..]),
@@ -371,7 +372,7 @@ fn dispatch_ingress_pipeline<UserStage>(
     }
 
     // Stage: Global GCRA IP rate limiter
-    if (rem_mask & server::STAGE_INGRESS_IP_RATELIMIT) != 0 {
+    if cfg.enable_rate_limiter && (rem_mask & server::STAGE_INGRESS_IP_RATELIMIT) != 0 {
         let out, term = map_bound_stage_verdict(
             wire::STAGE_ID_SRV_IN_RATELIMIT_IP,
             stage_server_ratelimit_ip(cfg.limiter, cfg.enable_rate_limiter, ext.peer_ip[..], now_ns, res),
@@ -383,7 +384,7 @@ fn dispatch_ingress_pipeline<UserStage>(
     // Stage: Per-route GCRA rate limiter
     // Defense(ratelimit-route-key): Keys per-route GCRA buckets on matched handler_id rather than
     // raw URL path so parameterized routes (/users/1, /users/2) share one bucket.
-    if (rem_mask & server::STAGE_INGRESS_ROUTE_RATELIMIT) != 0 {
+    if cfg.enable_rate_limiter && (rem_mask & server::STAGE_INGRESS_ROUTE_RATELIMIT) != 0 {
         var route_key: u8[..32] = [];
         if sctx.handler_id >= 0 {
             let _ = route_key.try_append("route:");
@@ -422,8 +423,10 @@ fn dispatch_ingress_pipeline<UserStage>(
         guard !term else { return out, true; }
     }
 
-    if !evaluate_server_integrity_and_crypto(cfg, req, now_ns, res) {
-        return server::PipelineOutcome.CsrfRejected, true;
+    if cfg.verify_request_digest || cfg.dpop_public_key.len > 0 || cfg.sig_public_key.len > 0 {
+        if !evaluate_server_integrity_and_crypto(cfg, req, now_ns, res) {
+            return server::PipelineOutcome.CsrfRejected, true;
+        }
     }
 
     return server::PipelineOutcome.Handled, false;
@@ -510,7 +513,7 @@ fn execute_found_route_handler<UserStage, F>(
     guard e_idx >= 0 && e_idx < cfg.ext_pool.slots.len else {
         return server::PipelineOutcome.CsrfRejected;
     }
-    if try_serve_route_cache_hit(cfg, req, now_ns, res, f, e_idx) {
+    if cfg.route_cache.is_valid && try_serve_route_cache_hit(cfg, req, now_ns, res, f, e_idx) {
         out_future = server_internal::new_inline_handler_future(f.handler_id as u16);
         server_internal::complete_inline_future(out_future);
         return server::PipelineOutcome.Handled;
@@ -548,11 +551,13 @@ fn execute_found_route_handler<UserStage, F>(
         apply_route_payload(cfg, f.handler_id, res);
     }
     server_prof::lit_prof_leave(_prof_h);
-    if e_idx >= 0 && e_idx < cfg.ext_pool.slots.len {
-        let end_slot .= cfg.ext_pool.slots[e_idx];
-        maybe_store_server_route_cache(cfg, req, now_ns, res, f.handler_id, f.egress_mask, end_slot.canon_url[..]);
-    } else {
-        cfg.route_cache.is_updating = false;
+    if cfg.route_cache.is_valid || cfg.route_cache.is_updating {
+        if e_idx >= 0 && e_idx < cfg.ext_pool.slots.len {
+            let end_slot .= cfg.ext_pool.slots[e_idx];
+            maybe_store_server_route_cache(cfg, req, now_ns, res, f.handler_id, f.egress_mask, end_slot.canon_url[..]);
+        } else {
+            cfg.route_cache.is_updating = false;
+        }
     }
     return server::PipelineOutcome.Handled;
 }
@@ -599,8 +604,8 @@ fn dispatch_matched_route<UserStage>(
 // Defense(head-suppress-after-egress): Defers HEAD body suppression until after
 // dispatch_egress_pipeline and PreSerialize; clearing res.body earlier breaks ETag, 304, and
 // Content-Encoding (RFC 9110 Section 9.3.2).
-fn handle_head_method_suppression(req_method: const u8[:], res: http::Response&) {
-    guard req_method == rfc::METHOD_HEAD else { return; }
+inline fn handle_head_method_suppression(req_method: const u8[:], res: http::Response&) {
+    guard req_method.len == 4 && req_method == rfc::METHOD_HEAD else { return; }
     if http::header(res, rfc::HEADER_CONTENT_LENGTH).len == 0 && res.body.len > 0 {
         var cl_buf: u8[..32] = [];
         res.body.len.format_i64_dec(cl_buf);

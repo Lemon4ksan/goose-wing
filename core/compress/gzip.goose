@@ -65,8 +65,19 @@ fn gzip_compress_with_header<B>(
 
     guard write_gzip_header(out, level, filename, comment, include_fhcrc) else { return false; }
     guard deflate(src, out, level) else { return false; }
-    guard comp_try_write_le_u32(out, crc32(src)) else { return false; }
-    guard comp_try_write_le_u32(out, ((src.len as u64) & 0xFFFFFFFF) as u32) else { return false; }
+    let crc = crc32(src);
+    let src_len32 = ((src.len as u64) & 0xFFFFFFFF) as u32;
+    let trailer: u8[8] = [
+        (crc & 0xFF) as u8,
+        ((crc >> 8) & 0xFF) as u8,
+        ((crc >> 16) & 0xFF) as u8,
+        ((crc >> 24) & 0xFF) as u8,
+        (src_len32 & 0xFF) as u8,
+        ((src_len32 >> 8) & 0xFF) as u8,
+        ((src_len32 >> 16) & 0xFF) as u8,
+        ((src_len32 >> 24) & 0xFF) as u8,
+    ];
+    guard out.try_append(trailer[..]) else { return false; }
 
     committed = true;
     return true;
