@@ -61,6 +61,13 @@ extern fn native_uring_wait_cqes(
     min_complete: u32,
     timeout_ns:   i64,
 ) -> i32 = "wing_uring_wait_cqes";
+extern fn native_uring_submit_and_wait_cqes(
+    ring_fd:      i64,
+    sqes:         const UringSqe[:],
+    out_cqes:     UringCqe[:],
+    min_complete: u32,
+    timeout_ns:   i64,
+) -> i32 = "wing_uring_submit_and_wait_cqes";
 extern fn native_uring_alloc_pbuf_ring(
     ring_fd:    i64,
     bgid:       u16,
@@ -333,6 +340,18 @@ fn uring_submit_sqes(ring_fd: i64, sqes: const UringSqe[:]) -> i32 {
 fn uring_wait_cqes(ring_fd: i64, out_cqes: UringCqe[:], min_complete: u32, timeout_ns: i64) -> i32 {
     guard ring_fd >= 0 && out_cqes.len > 0 else { return -1; }
     return native_uring_wait_cqes(ring_fd, out_cqes, min_complete, timeout_ns);
+}
+
+// Stages `sqes` and waits for `min_complete` CQEs in a single `io_uring_enter`.
+fn uring_submit_and_wait_cqes(
+    ring_fd:      i64,
+    sqes:         const UringSqe[:],
+    out_cqes:     UringCqe[:],
+    min_complete: u32,
+    timeout_ns:   i64,
+) -> i32 {
+    guard ring_fd >= 0 && out_cqes.len > 0 else { return -1; }
+    return native_uring_submit_and_wait_cqes(ring_fd, sqes, out_cqes, min_complete, timeout_ns);
 }
 
 // Allocates and registers a kernel-managed `IORING_REGISTER_PBUF_RING` slab.

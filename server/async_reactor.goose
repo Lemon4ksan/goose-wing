@@ -20,6 +20,7 @@ import std;
 import core;
 import net.driver;
 import net.io_host;
+import tls;
 import realtime.websocket;
 import .router;
 import .pool;
@@ -46,7 +47,12 @@ namespace net_internal = wing_net_internal;
 namespace realtime = wing_realtime;
 namespace server = wing_server;
 namespace server_internal = wing_server_internal;
+namespace tls = wing_tls;
 namespace wire = wing_wire;
+
+const ASYNC_LISTENER_TAG_HTTP: u64 = 0;
+
+const ASYNC_LISTENER_TAG_TLS: u64 = 1;
 
 const ASYNC_REACTOR_MAX_CONNS: i64 = 1048576;
 
@@ -56,7 +62,10 @@ const ASYNC_REACTOR_MAX_PARKED: i64 = 65536;
 
 root struct AsyncServerReactor {
     listener_link:         core::IoLink                            = core::IoLink { .. },
+    tls_listener_link:     core::IoLink                            = core::IoLink { .. },
+    tls_cfg:               tls::TlsBackendConfig                   = tls::TlsBackendConfig { .. },
     cur_now_ns:            u64                                     = 0,
+    cur_date_sec:          i64                                     = 0,
     next_conn_seq:         u32                                     = 1,
     buf_items:             u8[>..]                                 = [],
     buf_free:              server_internal::PooledBufSpan[>..<]    = [],
@@ -69,6 +78,11 @@ root struct AsyncServerReactor {
     ws_sessions:           realtime::WebSocketSession[>..]         = [],
     ws_in_use:             bool[>..]                               = [],
     free_ws:               i32[>..<]                               = [],
+    tls_sessions:          tls::TlsEndpoint[>..]                   = [],
+    tls_in_use:            bool[>..]                               = [],
+    free_tls:              i32[>..<]                               = [],
+    tls_plain_scratch:     u8[16384]                               = [0; 16384],
+    tls_wire_scratch:      u8[16384]                               = [0; 16384],
     ws_pending_conns:      i32[>..]                                = [],
     http_pending_conns:    i32[>..]                                = [],
     parked:                server_internal::ParkedHttpRequest[>..] = [],
@@ -80,6 +94,8 @@ root struct AsyncServerReactor {
     total_served:          i64                                     = 0,
     total_wakes_delivered: i64                                     = 0,
     total_stale_wakes:     i64                                     = 0,
+    last_sweep_ns:         u64                                     = 0,
+    pending_tx_conns:      i64                                     = 0,
 }
 
 // Adapter combining an HTTP `<Stage>` with an external `<Driver>` for `serve_reactor_with_io`.
@@ -156,9 +172,43 @@ fn async_reactor_listen_http(
     addr:    core::ConnectAddr,
     backlog: i32 = 128,
 ) -> bool {
-    let lnk, err = core::host_listen(host, addr, core::IO_OWNER_HTTP_SERVER, 0, backlog);
+    let lnk, err = core::host_listen(
+        host, addr, core::IO_OWNER_HTTP_SERVER, ASYNC_LISTENER_TAG_HTTP, backlog,
+    );
     guard err == core::IoError.None && core::io_link_is_valid(lnk) else { return false; }
     reactor.listener_link = lnk;
+    return true;
+}
+
+// Opens a TLS/HTTPS listener managed by `reactor` on `host` using `server`'s TLS config.
+fn async_reactor_listen_tls(
+    host:      net::Host&,
+    server:    const HttpServer&,
+    reactor:   AsyncServerReactor&,
+    addr:      core::ConnectAddr,
+    alpn_wire: const u8[:] = "",
+    backlog:   i32         = 128,
+) -> bool {
+    var cfg = tls::TlsBackendConfig {
+        kind:                server.tls_backend,
+        min_version:         server.tls_min_version,
+        is_server:           true,
+        require_client_cert: server.tls_require_client_cert,
+        client_auth_mode:    server.tls_client_auth_mode,
+        ..
+    };
+    guard cfg.cert_pem_file.try_set(server.tls_cert_pem_file[..]) &&
+        cfg.key_pem_file.try_set(server.tls_key_pem_file[..]) &&
+        cfg.ca_file.try_set(server.tls_ca_file[..]) &&
+        cfg.alpn_wire.try_set(alpn_wire) else {
+        return false;
+    }
+    let lnk, err = core::host_listen(
+        host, addr, core::IO_OWNER_HTTP_SERVER, ASYNC_LISTENER_TAG_TLS, backlog,
+    );
+    guard err == core::IoError.None && core::io_link_is_valid(lnk) else { return false; }
+    reactor.tls_cfg = cfg;
+    reactor.tls_listener_link = lnk;
     return true;
 }
 
@@ -173,6 +223,7 @@ fn async_reactor_step<App>(
 ) -> i32 {
     server.pipeline.trust_proxy_headers = server.pipeline.trust_proxy_headers || server.trust_proxy_headers;
     reactor.cur_now_ns = now_ns;
+    reactor.cur_date_sec = server_internal::nanos_to_http_date_sec(now_ns);
     server_internal::sweep_async_reactor_timeouts(host, server, reactor, now_ns);
     server_internal::drain_async_ws_continuations(host, server, reactor, app);
     server_internal::drain_async_http_continuations(host, server, reactor, app);

@@ -532,13 +532,13 @@ fn poll_single_epoll_shard<D, CtxA, CtxB>(
     timeout_ms: i64,
     count:      i32&,
 ) -> i32 {
-    var raw_fds:    i64[64] = [0; 64];
-    var raw_udata:  u64[64] = [0; 64];
-    var raw_events: u32[64] = [0; 64];
+    var raw_fds:    i64[256] = [0; 256];
+    var raw_udata:  u64[256] = [0; 256];
+    var raw_events: u32[256] = [0; 256];
     let t_clamped = min(max(timeout_ms, -1), 2147483647) as i32;
     let n = epoll_wait_events_direct(shard_fd, raw_fds[..], raw_udata[..], raw_events[..], t_clamped);
     guard n > 0 else { return 0; }
-    let limit = min(n as i64, 64);
+    let limit = min(n as i64, 256);
     for k in limit {
         guard host.is_open else { break; }
         let link = core::IoLink { raw: raw_udata[k] };
@@ -848,6 +848,9 @@ inline fn handle_closing_uring_cqe(host: net::Host&, op: u64, slot: i64, cqe: co
                 host.links[slot].tx_notif_pending = true;
             }
         }
+        if !host.links[slot].tx_inflight && !host.links[slot].tx_notif_pending {
+            release_host_uring_tx_buf(host, slot);
+        }
     } else if op == HOST_URING_OP_ACCEPT {
         if (cqe.flags & URING_CQE_F_MORE) == 0 {
             host.links[slot].accept_armed = false;
@@ -923,10 +926,12 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
         guard !host.links[slot].tx_inflight else { return; }
         if host.links[slot].tx_pending_len > 0 {
             if rearm_uring_partial_tx(host, slot) < 0 {
+                release_host_uring_tx_buf(host, slot);
                 close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
             }
             return;
         }
+        release_host_uring_tx_buf(host, slot);
         emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
         return;
     }
@@ -935,6 +940,9 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
         host.links[slot].tx_notif_pending = true;
     }
     if cqe.res <= 0 {
+        if !host.links[slot].tx_notif_pending {
+            release_host_uring_tx_buf(host, slot);
+        }
         close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
         return;
     }
@@ -945,6 +953,7 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
         host.links[slot].tx_sent_off = ((host.links[slot].tx_sent_off as i64) + sent) as u16;
         host.links[slot].tx_pending_len = rem as u16;
         if !host.links[slot].tx_notif_pending && rearm_uring_partial_tx(host, slot) < 0 {
+            release_host_uring_tx_buf(host, slot);
             close_host_slot_and_emit(host, driver, arg_a, arg_b, slot, count);
         }
         return;
@@ -952,6 +961,7 @@ fn dispatch_uring_send_cqe<D, CtxA, CtxB>(
     host.links[slot].tx_sent_off = 0;
     host.links[slot].tx_pending_len = 0;
     if !host.links[slot].tx_notif_pending {
+        release_host_uring_tx_buf(host, slot);
         emit_host_writable_if_wanted(host, driver, arg_a, arg_b, slot, count);
     }
 }
@@ -1145,6 +1155,10 @@ fn dispatch_uring_cqe<D, CtxA, CtxB>(
     }
     if has_buf { uring_recycle_pbuf(host.uring_pbuf, bid); }
     guard host.is_open && slot >= 0 && slot < host.links.len else { return; }
+    if op == HOST_URING_OP_SEND {
+        dispatch_uring_send_cqe(host, driver, arg_a, arg_b, slot, cqe, count);
+        return;
+    }
     let gen = host.links[slot].gen;
     if op == HOST_URING_OP_ACCEPT {
         dispatch_uring_accept_cqe(host, driver, arg_a, arg_b, slot, gen, cqe, count);
@@ -1154,10 +1168,6 @@ fn dispatch_uring_cqe<D, CtxA, CtxB>(
         host.links[slot].connect_armed = false;
         let ev_flags: u32 = if cqe.res < 0 { core::POLL_ERROR } else { core::POLL_WRITE };
         finish_connecting_slot(host, driver, arg_a, arg_b, slot, gen, ev_flags, count);
-        return;
-    }
-    if op == HOST_URING_OP_SEND {
-        dispatch_uring_send_cqe(host, driver, arg_a, arg_b, slot, cqe, count);
         return;
     }
     if op == HOST_URING_OP_POLL_W {
@@ -1174,12 +1184,20 @@ fn poll_uring_backend<D, CtxA, CtxB>(
     count:      i32&,
 ) {
     guard host.uring_fd >= 0 else { return; }
-    var cqes: UringCqe[64] = [UringCqe { .. }; 64];
+    var cqes: UringCqe[256] = [UringCqe { .. }; 256];
     let min_c: u32 = if timeout_ms == 0 { 0 } else { 1 };
     let t_ns = timeout_ms_to_ns(timeout_ms);
-    let n = uring_wait_cqes(host.uring_fd, cqes[..], min_c, t_ns);
+    let n = uring_submit_and_wait_cqes(host.uring_fd, host.uring_sqes[..], cqes[..], min_c, t_ns);
+    host.uring_sqes.clear();
     guard n > 0 else { return; }
-    let limit = min(n as i64, 64);
+    host.uring_in_poll = true;
+    defer {
+        host.uring_in_poll = false;
+        if host.wake_queue.len > 0 || timeout_ms == 0 {
+            let _ = flush_uring_sqes(host);
+        }
+    };
+    let limit = min(n as i64, 256);
     for k in limit {
         guard host.is_open else { break; }
         dispatch_uring_cqe(host, driver, arg_a, arg_b, cqes[k], count);

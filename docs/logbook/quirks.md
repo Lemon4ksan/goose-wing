@@ -143,7 +143,7 @@ manually.
 
 ## wsapoll-sharding
 
-- [net/io_host_internal.goose:518](../../net/io_host_internal.goose#L518) (`host_epoll_shard_cap`):
+- [net/io_host_internal.goose:562](../../net/io_host_internal.goose#L562) (`host_epoll_shard_cap`):
   Returns HOST_EPFD_SHARD_CAP (4096) on non-Linux hosts (NET_HOST_MAX_LINKS on
   Linux). On Windows, shim/tcp.c allocates a dynamic WSAPoll array per handle
   inside g_win_poll_table (WING_POLL_MAX_HANDLES = 4096 handles); the inline

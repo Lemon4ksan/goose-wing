@@ -112,7 +112,8 @@ fn parse_http1_headers_stream<Req>(
 ) -> bool {
     let _prof = server_prof::lit_prof_enter("http1.headers");
     defer server_prof::lit_prof_leave(_prof);
-    if server_internal::try_restore_cached_headers_stream(rest_headers, out_req, presence_tracker) {
+    let cache_on = g_h1_parse_cache.enabled;
+    if cache_on && server_internal::try_restore_cached_headers_stream(rest_headers, out_req, presence_tracker) {
         return true;
     }
     server_internal::clear_request_headers_state(out_req);
@@ -143,7 +144,9 @@ fn parse_http1_headers_stream<Req>(
         presence_tracker = http::HeaderPresenceTracker { .. };
         return false;
     }
-    server_internal::save_cached_headers_stream(rest_headers, out_req, presence_tracker);
+    if cache_on {
+        server_internal::save_cached_headers_stream(rest_headers, out_req, presence_tracker);
+    }
     return true;
 }
 
@@ -191,7 +194,7 @@ fn parse_http1_wire_request_with_limits<Req>(
     max_body_bytes:   i64 = MAX_SERVER_BODY_LIMIT,
 ) -> H1WireParseStatus, i64 {
     let eff_hdr = if max_header_bytes > 0 { max_header_bytes } else { 16384 };
-    let pre_st = server_internal::inspect_h1_wire_header_limit(wire, eff_hdr);
+    let hdr_end, req_offset, pre_st = server_internal::inspect_h1_wire_header_end(wire, eff_hdr);
     guard pre_st == H1WireParseStatus.Ok else {
         server_internal::clear_request_headers_state(out_req);
         return pre_st, 0;
@@ -199,7 +202,9 @@ fn parse_http1_wire_request_with_limits<Req>(
 
     var presence_tracker = http::HeaderPresenceTracker { .. };
     var body_start_idx: i64 = 0;
-    guard server_internal::parse_http1_request_headers(wire, out_req, presence_tracker, body_start_idx, eff_hdr) else {
+    guard server_internal::parse_http1_request_headers_at(
+        wire, req_offset, hdr_end, out_req, presence_tracker, body_start_idx, eff_hdr,
+    ) else {
         return if presence_tracker.has_capacity_overflow {
             H1WireParseStatus.HeadersTooLarge
         } else {

@@ -51,6 +51,7 @@ structure IoLinkSlot where
   gen : UInt16 := 1
   owner : UInt16 := 0
   epfd_shard : Int16 := -1
+  uring_tx_buf : Int16 := -1
   state : LinkSlotState := LinkSlotState.Free
   kind : LinkKind := LinkKind.Tcp
   in_use : Bool := false

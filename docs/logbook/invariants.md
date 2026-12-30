@@ -81,28 +81,28 @@ manually.
 
 ## async-clock-consistency
 
-- [server/reactor_async_internal.goose:431](../../server/reactor_async_internal.goose#L431):
+- [server/reactor_async_internal.goose:507](../../server/reactor_async_internal.goose#L507):
   Uses reactor.cur_now_ns (not monotonic_now) so tx_stall_deadline_ns shares one
   clock with header/body/idle deadlines and sweep_async_reactor_timeouts.
 
 ## async-conn-close-gate
 
-- [server/reactor_async_internal.goose:95](../../server/reactor_async_internal.goose#L95) (`AsyncHttpConn`):
+- [server/reactor_async_internal.goose:97](../../server/reactor_async_internal.goose#L97) (`AsyncHttpConn`):
   close_after_tx defers teardown while tx_len > 0, pending_h1_sync is true, or
   parked_count > 0. req_seq distinguishes recycled connection slots when
   matching delayed WakeToken deliveries.
-- [server/reactor_async_internal.goose:633](../../server/reactor_async_internal.goose#L633) (`mark_async_conn_close_after_tx`):
+- [server/reactor_async_internal.goose:796](../../server/reactor_async_internal.goose#L796) (`mark_async_conn_close_after_tx`):
   Sets close_after_tx and calls close_async_http_conn immediately only when
   tx_len == 0 && !pending_h1_sync && parked_count == 0, letting queued replies
   and parked handlers finish cleanly.
-- [server/reactor_async_internal.goose:1502](../../server/reactor_async_internal.goose#L1502) (`handle_http_eof_event`):
+- [server/reactor_async_internal.goose:2010](../../server/reactor_async_internal.goose#L2010) (`handle_http_eof_event`):
   Sets close_after_tx on EOF while pending_h1_sync || tx_len > 0 || parked_count
   > 0, closing immediately only when no response bytes or parked async work
   remain.
 
 ## async-conn-teardown
 
-- [server/reactor_async_internal.goose:260](../../server/reactor_async_internal.goose#L260) (`close_async_http_conn`):
+- [server/reactor_async_internal.goose:264](../../server/reactor_async_internal.goose#L264) (`close_async_http_conn`):
   Clears link_to_conn[lslot] only if it still points to conn_idx, frees RX/TX
   pooled slices, resets the conn slot, reclaims matching parked slots, releases
   H2/WS sessions, pushes conn_idx to free_conns, and calls core::host_close last
@@ -155,7 +155,7 @@ manually.
 
 ## closing-cancel-ops
 
-- [net/io_host_internal.goose:632](../../net/io_host_internal.goose#L632) (`cancel_closing_uring_ops`):
+- [net/io_host_internal.goose:676](../../net/io_host_internal.goose#L676) (`cancel_closing_uring_ops`):
   Cancels SEND (when tx_inflight || tx_notif_pending), ACCEPT, CONNECT, and
   POLL_W (guarded by poll_w_canceling); RECV is canceled via
   sync_uring_slot_interest(..., 0) so quarantined Closing slots drain and
@@ -194,7 +194,7 @@ manually.
 
 ## expect-100-dedup
 
-- [server/reactor_async_internal.goose:1082](../../server/reactor_async_internal.goose#L1082) (`maybe_send_async_prebody_100`):
+- [server/reactor_async_internal.goose:1067](../../server/reactor_async_internal.goose#L1067) (`acquire_ready_async_h1_slot`):
   Sends HTTP/1.1 100 Continue at most once per request via sent_100_continue,
   skips emission if the full request is already buffered, and returns 417
   Expectation Failed when inspect_h1_expect_100_prebody rejects headers.
@@ -287,7 +287,7 @@ manually.
 
 ## h1-deadline-split
 
-- [server/reactor_async_internal.goose:876](../../server/reactor_async_internal.goose#L876) (`acquire_ready_async_h1_slot`):
+- [server/reactor_async_internal.goose:1064](../../server/reactor_async_internal.goose#L1064) (`acquire_ready_async_h1_slot`):
   Leaves header framing under header_deadline_ns until CRLFCRLF arrives (sending
   431 on oversize headers), then switches to body_deadline_ns once headers
   complete while request body bytes are still missing.
@@ -301,7 +301,7 @@ manually.
 
 ## h1-hol-rx-pause
 
-- [server/reactor_async_internal.goose:1014](../../server/reactor_async_internal.goose#L1014) (`step_async_h1_request`):
+- [server/reactor_async_internal.goose:1222](../../server/reactor_async_internal.goose#L1222) (`try_step_async_h1_fast_slice`):
   Sets pending_h1_sync and pauses socket RX via host_set_rx_paused when an H1
   request parks, preserving head-of-line order until run_h1_wake_egress clears
   pending_h1_sync and resumes RX.
@@ -369,7 +369,7 @@ manually.
 
 ## h2-preface-latch
 
-- [server/reactor_async_internal.goose:1183](../../server/reactor_async_internal.goose#L1183) (`detect_h2_preface_pending`):
+- [server/reactor_async_internal.goose:1434](../../server/reactor_async_internal.goose#L1434) (`detect_h2_preface_pending`):
   Arms header_deadline_ns during a partial 24-byte H2 client preface, promotes
   is_h2 and clears H1 deadlines on an exact match, and latches h2_init once
   CRLFCRLF confirms HTTP/1.1 traffic.
@@ -470,7 +470,7 @@ manually.
 
 ## host-quarantine-flags
 
-- [net/io_host_internal.goose:624](../../net/io_host_internal.goose#L624) (`host_slot_has_inflight_ops`):
+- [net/io_host_internal.goose:668](../../net/io_host_internal.goose#L668) (`host_slot_has_inflight_ops`):
   Aggregates all 7 kernel-visible inflight flags (rx_inflight, rx_armed,
   tx_inflight, tx_notif_pending, accept_armed, connect_armed, poll_w_armed). A
   Closing slot stays quarantined until every flag is false.
@@ -567,7 +567,7 @@ manually.
 
 ## idle-skip-parked
 
-- [server/reactor_async_internal.goose:1290](../../server/reactor_async_internal.goose#L1290) (`is_async_conn_idle_expired`):
+- [server/reactor_async_internal.goose:1791](../../server/reactor_async_internal.goose#L1791) (`is_async_conn_idle_expired`):
   Skips idle eviction while pending_h1_sync is true or parked_count > 0 so
   timeout sweeps do not close connections awaiting async wakes.
 
@@ -605,7 +605,7 @@ manually.
 
 ## non-zero-link-gen
 
-- [net/io_host_internal.goose:702](../../net/io_host_internal.goose#L702) (`finalize_host_slot`):
+- [net/io_host_internal.goose:749](../../net/io_host_internal.goose#L749) (`finalize_host_slot`):
   Bumps gen via next_link_gen (wrapping 65535 -> 1, never 0) before pushing slot
   onto free_link_head so prior IoLink handles and late CQEs fail generation
   checks.
@@ -625,13 +625,13 @@ manually.
 
 ## parked-conn-identity
 
-- [server/reactor_async_internal.goose:217](../../server/reactor_async_internal.goose#L217) (`parked_matches_conn`):
+- [server/reactor_async_internal.goose:221](../../server/reactor_async_internal.goose#L221) (`parked_matches_conn`):
   Requires in_use, conn_idx, link.raw, and conn_seq to match so link/stream
   reclamation cannot release a newer connection's slots.
 
 ## parked-slot-release
 
-- [server/reactor_async_internal.goose:381](../../server/reactor_async_internal.goose#L381) (`release_parked_http_slot`):
+- [server/reactor_async_internal.goose:398](../../server/reactor_async_internal.goose#L398) (`release_parked_http_slot`):
   Decrements conn.parked_count only when the owning connection still matches
   (link.raw, req_seq), then advances parked.gen via next_non_zero_gen_u16 before
   returning slot to free_parked so stale tokens fail.
@@ -836,14 +836,14 @@ manually.
 
 ## uring-accept-rearm
 
-- [net/io_host_loop_internal.goose:1043](../../net/io_host_loop_internal.goose#L1043) (`is_transient_uring_accept_err`):
+- [net/io_host_loop_internal.goose:1053](../../net/io_host_loop_internal.goose#L1053) (`is_transient_uring_accept_err`):
   Treats Linux -4 (EINTR), -11 (EAGAIN), -71 (EPROTO), and -103 (ECONNABORTED)
   as transient so dispatch_uring_accept_cqe re-arms multishot accept when F_MORE
   == 0 instead of dropping the listener.
 
 ## uring-cancel-sentinel
 
-- [net/io_host_internal.goose:432](../../net/io_host_internal.goose#L432) (`cancel_uring_op_tag`):
+- [net/io_host_internal.goose:481](../../net/io_host_internal.goose#L481) (`cancel_uring_op_tag`):
   Reserves HOST_URING_CANCEL_TAG (0xFFFFFFFFFFFFFFFF) for async cancel SQEs so
   cancel completions never match any encoded (op, gen, slot) tag in
   host_match_any_uring_tag.
@@ -864,7 +864,7 @@ manually.
 
 ## uring-multishot-rearm
 
-- [net/io_host_loop_internal.goose:963](../../net/io_host_loop_internal.goose#L963) (`dispatch_uring_recv_cqe`):
+- [net/io_host_loop_internal.goose:973](../../net/io_host_loop_internal.goose#L973) (`dispatch_uring_recv_cqe`):
   Clears rx_armed/rx_canceling and re-arms via sync_slot_interest only when
   URING_CQE_F_MORE == 0 on valid, unpaused, non-EOF slots, preventing duplicate
   SQEs and silent read stalls.
@@ -891,7 +891,7 @@ manually.
 
 ## wake-token-gen
 
-- [server/reactor_async_internal.goose:309](../../server/reactor_async_internal.goose#L309) (`reserve_parked_http_slot`):
+- [server/reactor_async_internal.goose:318](../../server/reactor_async_internal.goose#L318) (`reserve_parked_http_slot`):
   Advances parked.gen with next_non_zero_gen_u16 (never 0), binds the 4-tuple
   into parked and WakeToken, and increments conn.parked_count with saturating
   arithmetic so close teardown waits for the parked request.

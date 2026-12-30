@@ -895,6 +895,17 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
     return got;
 }
 
+int32_t wing_uring_submit_and_wait_cqes(int64_t ring_fd, wing_sqes_ro sqes, wing_cqes_rw cqes, uint32_t min_complete,
+                                        int64_t timeout_ns) {
+    if (sqes.data != NULL && sqes.len > 0) {
+        int32_t staged = wing_uring_stage_sqes(ring_fd, sqes);
+        if (staged < 0) {
+            return staged;
+        }
+    }
+    return wing_uring_wait_cqes(ring_fd, cqes, min_complete, timeout_ns);
+}
+
 static int32_t wing_uring_register(int64_t ring_fd, uint32_t opcode, const void *arg, uint32_t nr_args) {
     long ret = syscall(__NR_io_uring_register, (int)ring_fd, opcode, arg, nr_args);
     if (ret < 0) {
@@ -1422,6 +1433,16 @@ int32_t wing_uring_wait_cqes(int64_t ring_fd, wing_cqes_rw cqes, uint32_t min_co
     (void)timeout_ns;
     return -ENOSYS;
 }
+int32_t wing_uring_submit_and_wait_cqes(int64_t ring_fd, wing_sqes_ro sqes, wing_cqes_rw cqes, uint32_t min_complete,
+                                        int64_t timeout_ns) {
+    (void)ring_fd;
+    (void)sqes;
+    (void)cqes;
+    (void)min_complete;
+    (void)timeout_ns;
+    return -ENOSYS;
+}
+
 int32_t wing_uring_enter(int64_t ring_fd, uint32_t to_submit, uint32_t min_complete, uint32_t flags) {
     (void)ring_fd;
     (void)to_submit;

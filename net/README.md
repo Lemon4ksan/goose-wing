@@ -855,3 +855,7 @@ the visibility boundary for cross-file calls inside `net/`.
 | `wasm_tcp_set_nonblocking` | `net/wasm_loopback_internal.goose` | Sets the non-blocking flag on a WASM loopback socket |
 | `wasm_tcp_shutdown` | `net/wasm_loopback_internal.goose` | Sets `write_shut` on a WASM loopback socket for `how` 1 or 2 |
 | `fd_close` | `net/transport.goose` | Closes a native, virtual pipe, or tunnel file descriptor |
+| `alloc_host_uring_tx_buf` | `net/io_host_internal.goose` | Pops a pooled 4 KiB `io_uring` TX slab index from `Host.uring_tx_free` |
+| `release_host_uring_tx_buf` | `net/io_host_internal.goose` | Idempotently returns a slot's pooled `io_uring` TX slab index |
+| `flush_uring_sqes` | `net/io_host_internal.goose` | Submits queued `Host.uring_sqes` batch entries to the kernel ring |
+| `uring_submit_and_wait_cqes` | `net/driver/uring.goose` | Submits SQEs and waits for CQEs in a single `io_uring_enter` syscall |

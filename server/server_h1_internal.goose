@@ -211,23 +211,33 @@ fn headers_have_conn_token(headers: const http::HeaderMap&, token: const u8[:]) 
 // Applies "Connection: close" to response headers if close is requested or for HTTP/1.0 without keep-alive.
 fn check_and_apply_connection_close(req: const http::Request&, res: http::Response&) -> bool {
     if res.status_code == rfc::STATUS_SWITCHING_PROTOCOLS { return true; }
-    let has_res_conn = http::has_header(res, "connection") ||
-        (res.presence_mask & http::RES_PRESENCE_CONNECTION) != 0;
+    var res_mask = res.presence_mask;
+    if res_mask == 0 && res.headers.entries.len > 0 {
+        res_mask = detect_response_presence_mask(res.headers);
+        res.presence_mask = res_mask;
+    }
+    let has_res_conn = (res_mask & http::RES_PRESENCE_CONNECTION) != 0;
+    let has_res_te = (res_mask & http::RES_PRESENCE_TRANSFER_ENCODING) != 0;
     // Defense(h1-te-close-delim): Closes pipelined connection when non-chunked Transfer-Encoding
     // forces close-delimited framing (RFC 9112 Section 6.3).
-    if !rfc::is_empty_body_status(res.status_code) && response_has_te_header(res) &&
+    if has_res_te && !rfc::is_empty_body_status(res.status_code) &&
         !response_has_chunked_te(res) && !has_res_conn {
         http::set_header(res, "Connection", "close");
         return true;
     }
-    let has_conn_hdr = http::has_header(req, "connection") || has_res_conn;
+    let has_req_conn = if req.presence_mask != 0 {
+        (req.presence_mask & http::HDR_PRESENCE_CONNECTION) != 0
+    } else {
+        req.headers.entries.len > 0 && http::has_header(req, "connection")
+    };
+    let has_conn_hdr = has_req_conn || has_res_conn;
     if !has_conn_hdr && !req.is_http10 && (req.method.len == 0 || req.method[0] != 'C') {
         return false;
     }
     let wants_close = req.method[..] == "CONNECT" ||
-        headers_have_conn_token(req.headers, "close") ||
-        (req.is_http10 && !headers_have_conn_token(req.headers, "keep-alive")) ||
-        headers_have_conn_token(res.headers, "close");
+        (has_req_conn && headers_have_conn_token(req.headers, "close")) ||
+        (req.is_http10 && !(has_req_conn && headers_have_conn_token(req.headers, "keep-alive"))) ||
+        (has_res_conn && headers_have_conn_token(res.headers, "close"));
     if wants_close {
         http::set_header(res, "Connection", "close");
         return true;
@@ -737,8 +747,12 @@ inline fn reset_server_response_fast(res: http::Response&) {
     res.status_code = rfc::STATUS_OK;
     res.presence_mask = 0;
     res.headers.clear();
-    res.trailers.clear();
-    res.body.clear();
+    if res.trailers.entries.len > 0 || res.trailers.raw_buf.len > 0 {
+        res.trailers.clear();
+    }
+    if res.body.len > 0 {
+        res.body.clear();
+    }
 }
 
 fn dispatch_pipelined_request<Stage, B>(

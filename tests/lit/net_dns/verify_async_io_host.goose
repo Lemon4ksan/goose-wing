@@ -938,6 +938,19 @@ fn test_scale_320_conns_and_zero_idle_buffers() {
     print("TASK6_SCALE_320_ZERO_IDLE_BUF: OK");
 }
 
+fn test_async_reactor_tls_listener_bind() {
+    var dcfg = net_internal::auto_transport_driver_config();
+    var host = net::new_host(dcfg);
+    defer net::close_host(host);
+    var srv = server::new_http_server("127.0.0.1", 0);
+    var reactor = server::AsyncServerReactor { .. };
+    let ok = server::async_reactor_listen_tls(
+        host, srv, reactor, core::ConnectAddr.Tcp { host: "127.0.0.1", port: 0 }, "", 16,
+    );
+    assert(ok && core::io_link_is_valid(reactor.tls_listener_link));
+    print("TASK7_ASYNC_TLS_LISTENER_BIND: OK");
+}
+
 fn main() {
     let cli_args = args();
     var uds_path: u8[..104] = [];
@@ -952,6 +965,7 @@ fn main() {
     test_virtual_backpressure_and_driver_chain();
     test_http_plus_async_pg_full_integration();
     test_scale_320_conns_and_zero_idle_buffers();
+    test_async_reactor_tls_listener_bind();
 }
 
 // CHECK: TASK1_TCP_NONBLOCKING_SO_ERROR: OK
@@ -962,3 +976,4 @@ fn main() {
 // CHECK: TASK4C_STALE_WAKE_SAFETY: OK
 // CHECK: TASK5_SERVE_REACTOR_WITH_IO: OK
 // CHECK: TASK6_SCALE_320_ZERO_IDLE_BUF: OK
+// CHECK: TASK7_ASYNC_TLS_LISTENER_BIND: OK
