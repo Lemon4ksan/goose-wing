@@ -58,7 +58,7 @@ fn format_akamai(fp: const AkamaiFingerprint&) -> u8[..640] {
 fn compute_akamai_hash<B>(fp: const AkamaiFingerprint&, out: B&) {
     var raw: u8[..640] = [];
     format_akamai(fp, raw);
-    let digest = core::md5(raw[..]);
+    let digest = core::md5(raw[..]); // nosec G401 - Akamai H2 fingerprint
     out.clear();
     for &b in digest {
         goose_core::format_u8_hex(b, out, false);

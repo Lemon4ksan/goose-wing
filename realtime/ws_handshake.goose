@@ -71,7 +71,7 @@ fn compute_websocket_accept<B>(client_key: const u8[:], out: B&) {
     // Generic fallback for non-standard key lengths
     var combined: u8[..128] = [];
     guard combined.try_set(client_key) && combined.try_append(rfc::WS_HANDSHAKE_GUID) else { return; }
-    let digest = core::sha1(combined[..]);
+    let digest = core::sha1(combined[..]); // nosec G401 - RFC 6455 Sec-WebSocket-Accept
     core::base64_encode(digest[..], out);
 }
 

@@ -11,7 +11,9 @@ on:
       - '.github/actions/**'
       - '.github/dependabot.yml'
       - '.github/zizmor.yml'
+      - '.goose-sast.json'
       - '**/*.goose'
+      - 'shim/**/*.c'
   pull_request:
     branches: [ main ]
     paths:
@@ -19,7 +21,9 @@ on:
       - '.github/actions/**'
       - '.github/dependabot.yml'
       - '.github/zizmor.yml'
+      - '.goose-sast.json'
       - '**/*.goose'
+      - 'shim/**/*.c'
   workflow_dispatch:
 
 permissions:
@@ -55,6 +59,8 @@ jobs:
               - '.github/zizmor.yml'
             goose:
               - '**/*.goose'
+              - 'shim/**/*.c'
+              - '.goose-sast.json'
               - '.github/workflows/workflow-security.yml'
 
   actionlint:
@@ -123,23 +129,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install and run goose-sast v0.16.0
+      - name: Install and run goose-sast v0.2.0
         shell: bash
         run: |
           set -euo pipefail
           ASSET="sast-linux-x64"
-          EXPECTED_SHA="8be4f5dfb90a02427c70dc402a2e1cb1dcaab005740caa0c84bf1d050a4034fd"
+          EXPECTED_SHA="b76cfcfa57f5fda5e3ea74a430d46e05dfcc201060feff8d16729bb37fda3d98"
           curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
             -o "${RUNNER_TEMP}/${ASSET}" \
-            "https://github.com/rekanalar/goose-sast/releases/download/v0.16.0/${ASSET}"
+            "https://github.com/Lemon4ksan/goose-sast/releases/download/v0.2.0/${ASSET}"
           echo "${EXPECTED_SHA}  ${RUNNER_TEMP}/${ASSET}" | sha256sum -c -
           chmod +x "${RUNNER_TEMP}/${ASSET}"
-          "${RUNNER_TEMP}/${ASSET}" \
-            -exclude-path tests,bench,examples,tools,lean \
-            -severity medium -f sarif -no-fail . > "${RUNNER_TEMP}/goose-sast.sarif"
-          "${RUNNER_TEMP}/${ASSET}" \
-            -exclude-path tests,bench,examples,tools,lean \
-            -severity medium -f text -no-fail . | tail -n 25
+          "${RUNNER_TEMP}/${ASSET}" -f sarif -no-fail . > "${RUNNER_TEMP}/goose-sast.sarif"
+          "${RUNNER_TEMP}/${ASSET}" -f text -no-fail . | tail -n 25
 
       - name: Upload goose-sast SARIF
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4

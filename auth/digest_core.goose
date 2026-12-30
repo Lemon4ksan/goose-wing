@@ -116,7 +116,7 @@ fn parse_digest_param_val<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
 fn digest_hash_hex(algorithm: const u8[:], data: const u8[:]) -> u8[..64] {
     var out: u8[..64] = [];
     if algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_MD5) || algorithm.eq_ascii_fold(rfc::DIGEST_ALGO_MD5_SESS) {
-        var d = core::md5(data);
+        var d = core::md5(data); // nosec G401 - RFC 7616 MD5 Digest
         defer core::secure_zeroize_16(d);
         for b in d { goose_core::format_u8_hex(b, out, false); }
         return out;

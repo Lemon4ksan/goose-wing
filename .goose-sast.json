@@ -1,0 +1,10 @@
+{
+  "profile": "wing",
+  "min_severity": "medium",
+  "path_rules": [
+    {
+      "path": "cli/args.goose",
+      "exclude": "GS006"
+    }
+  ]
+}
