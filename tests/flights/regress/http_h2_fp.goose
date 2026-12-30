@@ -694,6 +694,16 @@ fn test_task6_http_mime_multipart_sfv_bind_misc(t: lit::T&) {
         sub.assert_true(http::has_header(dres, "Repr-Digest"), "Repr-Digest emitted on Want-Repr-Digest");
 
         var up = http::init_resumable_upload(1024);
+        var r_unknown_len = http::Response { status_code: 201, .. };
+        var st_u = http::init_resumable_upload(0);
+        http::set_header(r_unknown_len, "Location", "https://good.example/uploads/2");
+        http::set_header(r_unknown_len, "Upload-Offset", "100");
+        http::set_header(r_unknown_len, "Upload-Length", "1000");
+        http::set_header(r_unknown_len, "Upload-Complete", "?1");
+        sub.assert_false(
+            http::handle_creation_response(r_unknown_len, st_u, "https://good.example/uploads"),
+            "rejects Upload-Complete: ?1 when offset < Upload-Length header",
+        );
         var creq = http::Request { .. };
         var long_ep: u8[..900] = [];
         let _ = long_ep.try_append("https://up.test/");
@@ -848,6 +858,428 @@ fn test_http_scan_residuals(t: lit::T&) {
     };
 }
 
+struct RegressInnerSecret {
+    token: core::Secret<u8[..32]> = core::Secret<u8[..32]> { .. },
+}
+
+fn wing_http::zeroize_if_secret(s: flight_http_h2_fp::RegressInnerSecret&) {
+    http::zeroize_struct_secrets(s);
+}
+
+struct RegressOuterSecret {
+    nested: RegressInnerSecret          = RegressInnerSecret { .. },
+    fixed:  core::Secret<u8[..16]>[..4] = [],
+    kind:   http::H1ResponseParseMode   = http::H1ResponseParseMode.Strict,
+    grow:   core::Secret<u8[..24]>[>..] = [],
+}
+
+struct RegressJsonSecretDto {
+    secret: core::Secret<u8[..32]> = core::Secret<u8[..32]> { .. },
+    count:  i32                    = 0,
+}
+
+struct RegressBearerDto {
+    auth: dto::Bearer<u8[..4096]> = dto::Bearer<u8[..4096]> { .. },
+}
+
+fn test_http_scan_alerts_857_to_868(t: lit::T&) {
+    t.run("#857 Strict status line rejects bare LF") { sub =>
+        let bare = "HTTP/1.1 200 OK\nContent-Length: 0\r\n\r\n";
+        var m = http::HeaderMap { .. };
+        sub.assert_eq(
+            http::parse_response_headers(bare, m),
+            http::HeaderParseError.MalformedStatusLine,
+            "Strict parse_response_headers rejects bare LF on status line",
+        );
+        var arena = http::OverflowArena { .. };
+        sub.assert_eq(
+            http::parse_response_headers_with_overflow(bare, m, arena),
+            http::HeaderParseError.MalformedStatusLine,
+            "parse_response_headers_with_overflow rejects bare LF on status line",
+        );
+        sub.assert_eq(
+            http::parse_response_headers_with_mode(bare, m, http::H1ResponseParseMode.AllowBareLf),
+            http::HeaderParseError.None,
+            "AllowBareLf still accepts bare LF on status line",
+        );
+    };
+
+    t.run("#858 #859 Vary arena guard/value validation and custom arena replace") { sub =>
+        var m = http::HeaderMap { .. };
+        var arena = http::OverflowArena { .. };
+        var raw: u8[>..] = [];
+        for _ in 82 {
+            raw.append("X-Pad-");
+            for _ in 90 { raw.push('p'); }
+            raw.append(": v\r\n");
+        }
+        raw.append("X-Custom-Arena: old\r\nVary: Accept\r\n\r\n");
+        sub.assert_eq(
+            http::parse_headers_with_overflow(raw[..], m, arena),
+            http::HeaderParseError.None,
+            "overflow header block parsed",
+        );
+        sub.assert_false(
+            http::update_single_vary_value(m, "Origin\r\nX-Inject: 1"),
+            "update_single_vary_value rejects CRLF injection",
+        );
+        let v_idx = m.inline_slots[http::SLOT_VARY as i64] as i64;
+        if v_idx >= 0 && v_idx < m.entries.len && m.entries[v_idx].reserved == http::HEADER_SRC_ARENA {
+            sub.assert_false(
+                http::update_single_vary_value(m, "Origin"),
+                "update_single_vary_value rejects HEADER_SRC_ARENA entry",
+            );
+        }
+        var m2 = http::HeaderMap { .. };
+        var raw2: u8[>..] = [];
+        for _ in 12 {
+            raw2.append("X-Pad: ");
+            for _ in 700 { raw2.push('a'); }
+            raw2.append("\r\n");
+        }
+        raw2.append("X-Custom-Arena: old\r\n\r\n");
+        var arena2 = http::OverflowArena { .. };
+        if http::parse_headers_with_overflow(raw2[..], m2, arena2) == http::HeaderParseError.None {
+            var is_arena_entry = false;
+            for &e in m2.entries {
+                if e.reserved == http::HEADER_SRC_ARENA &&
+                   http::entry_name_spill(m2, arena2, e).eq_ascii_fold("X-Custom-Arena") {
+                    is_arena_entry = true;
+                    break;
+                }
+            }
+            if is_arena_entry {
+                sub.assert_false(
+                    http::set_or_replace(m2, "X-Custom-Arena", "new"),
+                    "set_or_replace fails closed on unverifiable HEADER_SRC_ARENA custom header",
+                );
+                sub.assert_bytes_eq(
+                    http::get_header_spill(m2, arena2, "X-Custom-Arena"),
+                    "old",
+                    "HEADER_SRC_ARENA custom header left intact on non-spill replace",
+                );
+            }
+            sub.assert_true(
+                http::set_or_replace_spill(m2, arena2, "X-Custom-Arena", "new"),
+                "set_or_replace_spill succeeds with arena",
+            );
+            sub.assert_bytes_eq(
+                http::get_header_spill(m2, arena2, "X-Custom-Arena"),
+                "new",
+                "set_or_replace_spill replaces HEADER_SRC_ARENA custom header",
+            );
+        }
+    };
+
+    t.run("#860 #861 #862 Request reset, overflow checks, and duplicate Authorization") { sub =>
+        var r = http::new_request("GET", "https://ex.test/a");
+        r.is_https = true;
+        http::reset_request(r);
+        sub.assert_false(r.is_https, "reset_request clears is_https");
+
+        let bad_req = http::new_request("VERYLONGMETHODNAME", "https://ex.test/x");
+        sub.assert_eq(bad_req.method.len, 0, "oversized method clears instead of defaulting to GET");
+        var full_req = http::new_request("POST", "https://ex.test/u");
+        var pad_buf: u8[..740] = [];
+        for _ in 740 { pad_buf.push('x'); }
+        for _ in 11 {
+            sub.assert_true(
+                http::append_header(full_req.headers, "X-P", pad_buf[..]),
+                "setup append_header fills header buffer",
+            );
+        }
+        sub.assert_false(
+            http::bytes(full_req, "body", "application/octet-stream"),
+            "request::bytes fails when Content-Type cannot fit",
+        );
+
+        var auth_req = http::new_request("GET", "https://ex.test/sec");
+        http::append_header(auth_req.headers, "Authorization", "Bearer tok1");
+        http::append_header(auth_req.headers, "Authorization", "Bearer tok2");
+        sub.assert_eq(http::bearer_token(auth_req).len, 0, "bearer_token rejects duplicate Authorization");
+        var bdto = RegressBearerDto { .. };
+        var bvp = http::ValidationProblem { .. };
+        var bparams = http::ZeroAllocParams { .. };
+        sub.assert_false(
+            http::ingest_dto(auth_req, bparams, "/sec", "127.0.0.1", bdto, bvp),
+            "ingest_dto rejects duplicate Authorization for dto::Bearer",
+        );
+        sub.assert_eq(bvp.problem.status, 401, "duplicate Authorization returns 401");
+    };
+
+    t.run("#863 #864 #865 #866 #867 #868 JSON 400, BHTTP host, resp zeroize, P-384, scheme, secret") { sub =>
+        var jdto = RegressJsonSecretDto { .. };
+        var jvp = http::ValidationProblem { .. };
+        sub.assert_false(http::bind_json("[1,2]", jdto, jvp), "non-object JSON root fails");
+        sub.assert_true(jvp.errors.len > 0, "non-object JSON root records error");
+        sub.assert_eq(
+            http::resolve_ingest_error_status(jvp, false),
+            400,
+            "non-object JSON root resolves to 400",
+        );
+
+        var breq = http::BhttpRequest { .. };
+        let _ = breq.method.try_set("GET");
+        let _ = breq.scheme.try_set("https");
+        let _ = breq.authority.try_set("good.example.com");
+        let _ = breq.target.try_set("/");
+        http::append_header(breq.headers, "Host", "evil.example.com");
+        var bwire: u8[..1024] = [];
+        sub.assert_eq(http::bhttp_encode_request(breq, bwire), -1, "BHTTP rejects mismatched Host and :authority");
+
+        var breq_def = http::BhttpRequest { .. };
+        let _ = breq_def.method.try_set("GET");
+        let _ = breq_def.scheme.try_set("https");
+        let _ = breq_def.authority.try_set("good.example.com:443");
+        let _ = breq_def.target.try_set("/");
+        http::append_header(breq_def.headers, "Host", "good.example.com");
+        sub.assert_true(
+            http::bhttp_encode_request(breq_def, bwire) > 0,
+            "BHTTP treats omitted and explicit default :443 equivalently",
+        );
+
+        var rjson = http::Response { status_code: 200, .. };
+        let _ = rjson.body.try_set("{\"secret\":\"topsecret\",\"count\":");
+        var rout = RegressJsonSecretDto { .. };
+        sub.assert_true(http::json(rjson, rout).code != 0, "malformed response JSON fails");
+        sub.assert_eq(rout.secret.val.len, 0, "rolled-back response secret zeroized");
+
+        var sig_req = http::new_request("GET", "/orders?id=1");
+        sig_req.is_https = true;
+        http::set_header(sig_req, "Host", "api.example.com:443");
+        http::set_header(sig_req, "X-Forwarded-Proto", "http");
+        var sch:   u8[..16]   = [];
+        var auth:  u8[..256]  = [];
+        var path:  u8[..2048] = [];
+        var query: u8[..2048] = [];
+        sub.assert_true(
+            http_internal::extract_req_url_parts(sig_req, sch, auth, path, query),
+            "extract_req_url_parts succeeds for origin-form HTTPS request",
+        );
+        sub.assert_bytes_eq(sch[..], "https", "ignores X-Forwarded-Proto and uses req.is_https");
+        sub.assert_bytes_eq(auth[..], "api.example.com", "strips default :443 for https");
+
+        var sec = RegressOuterSecret { .. };
+        let _ = sec.nested.token.val.try_set("nested-secret");
+        var f_item = core::Secret<u8[..16]> { .. };
+        let _ = f_item.val.try_set("fixed-sec");
+        let _ = sec.fixed.try_push(f_item);
+        var g_item = core::Secret<u8[..24]> { .. };
+        let _ = g_item.val.try_set("grow-sec");
+        sec.grow.push(g_item);
+        http::zeroize_struct_secrets(sec);
+        sub.assert_eq(sec.nested.token.val.len, 0, "nested struct secret wiped");
+        sub.assert_eq(sec.fixed[0].val.len, 0, "fixed-cap secret array wiped");
+        sub.assert_eq(sec.grow[0].val.len, 0, "non-enumerated growable secret array wiped");
+
+        var dummy_key: u8[97] = [0; 97];
+        dummy_key[0] = 0x04;
+        var der_sig: u8[72] = [0x30; 72];
+        sub.assert_false(
+            http::verify_crypto_signature(http::SIG_ALG_ECDSA_P384_SHA384, dummy_key[..], "msg", der_sig[..]),
+            "P-384 verify rejects non-96-byte DER signature",
+        );
+    };
+}
+
+fn test_http_scan_alerts_869_to_879(t: lit::T&) {
+    t.run("#869 #871 Targeted cache bare header and >256B writer flight") { sub =>
+        var hdrs = http::HeaderMap { .. };
+        http::append_header(hdrs, "Fastly", "enabled");
+        http::append_header(hdrs, "Fastly-Cache-Control", "no-store");
+        let cc = http::parse_targeted_cache_control_headers(hdrs, "fastly");
+        sub.assert_true(http::is_no_store(cc), "bare Fastly header does not shadow Fastly-Cache-Control");
+
+        var hdrs2 = http::HeaderMap { .. };
+        http::append_header(hdrs2, "Fastly", "enabled");
+        http::append_header(hdrs2, "Cache-Control", "no-store, private");
+        let cc2 = http::parse_targeted_cache_control_headers(hdrs2, "fastly");
+        sub.assert_true(http::is_no_store(cc2), "bare Fastly header does not shadow Cache-Control: no-store");
+
+        var writers = http::CacheWriters { .. };
+        var long_key: u8[..400] = [];
+        let _ = long_key.try_append("https://cache.test/");
+        for _ in 350 { let _ = long_key.try_push('k'); }
+        let idx1, lead1 = http::start_writer_or_join(writers, long_key[..]);
+        let idx2, lead2 = http::start_writer_or_join(writers, long_key[..]);
+        sub.assert_true(idx1 >= 0 && lead1 && idx2 == idx1 && !lead2, ">256B single-flight coalesces");
+        http::finish_writer(writers, idx1);
+    };
+
+    t.run("#872 #873 Compression dictionary canonical origin, TTL, and match scoping") { sub =>
+        var dcache = http::DictionaryCache { .. };
+        sub.assert_false(
+            http::dictionary_cache_insert(dcache, "http://public.example.com", "/js/*", "d0", "dict-body", 60, 1000),
+            "rejects non-loopback http:// dictionary origin",
+        );
+        sub.assert_true(
+            http::dictionary_cache_insert(dcache, "HTTPS://CDN.EXAMPLE.COM:443", "/js/*", "d1", "dict-body", 60, 1000),
+            "canonicalizes HTTPS origin with default port",
+        );
+        let h = core::sha256("dict-body");
+        var out_e = http::DictionaryEntry { .. };
+        sub.assert_false(
+            http::dictionary_lookup_by_hash(dcache, h, out_e, "https://cdn.example.com", -1),
+            "lookup_by_hash rejects negative now_sec",
+        );
+        sub.assert_false(
+            http::dictionary_lookup_by_hash(dcache, h, out_e, "https://cdn.example.com", 1010, "/other/a.js"),
+            "lookup_by_hash enforces match pattern when url_path given",
+        );
+        sub.assert_true(
+            http::dictionary_lookup_by_hash(dcache, h, out_e, "https://cdn.example.com", 1010, "/js/a.js"),
+            "lookup_by_hash matches canonicalized origin and path",
+        );
+        var canon_p0: u8[..128] = [];
+        sub.assert_true(
+            http::canonicalize_dict_origin("https://example.com:0", canon_p0),
+            "canonicalize_dict_origin accepts explicit :0",
+        );
+        sub.assert_bytes_eq(canon_p0[..], "https://example.com:0", "preserves explicit :0 port");
+        let _, found_p443 = http::dictionary_lookup_for_request(dcache, "https://cdn.example.com:443", "/js/a.js", 1010);
+        sub.assert_true(found_p443, "dictionary_lookup_for_request matches explicit :443");
+        let d_params, d_ok = http::parse_use_as_dictionary_header("match=\"/js/*\", match-dest=(\"script\")");
+        sub.assert_true(d_ok, "parse match-dest dictionary params");
+        var dcache_dest = http::DictionaryCache { .. };
+        sub.assert_true(
+            http::dictionary_cache_insert_params(dcache_dest, "https://cdn.example.com", d_params, "script-dict", 1000),
+            "insert script-scoped dictionary",
+        );
+        let h_dest = core::sha256("script-dict");
+        sub.assert_eq(
+            http::find_matching_dict_entry(dcache_dest, h_dest[..], "https://cdn.example.com/js/app.js", 1010, "style"),
+            -1,
+            "find_matching_dict_entry rejects mismatched dest",
+        );
+        sub.assert_eq(
+            http::find_matching_dict_entry(dcache_dest, h_dest[..], "https://cdn.example.com/js/app.js", 1010, "script"),
+            0,
+            "find_matching_dict_entry accepts matching script dest",
+        );
+        var res_dest = http::Response { status_code: 200, .. };
+        let _ = res_dest.effective_url.try_set("https://cdn.example.com/js/app.js");
+        http::set_header(res_dest, "Content-Encoding", "dcz");
+        let want_body = "hello script-dict payload";
+        sub.assert_true(
+            http::encode_dcz_response(res_dest.body, h_dest, want_body, "script-dict"),
+            "encode valid DCZ response with script-dict",
+        );
+        var res_dest_style = copy(res_dest);
+        sub.assert_true(
+            http::decode_body_with_dictionary(res_dest, dcache_dest, 1010, 1024, "script"),
+            "decode_body_with_dictionary succeeds with matching script dest",
+        );
+        sub.assert_bytes_eq(res_dest.body[..], want_body, "decoded DCZ body matches plaintext");
+        sub.assert_false(
+            http::decode_body_with_dictionary(res_dest_style, dcache_dest, 1010, 1024, "style"),
+            "decode_body_with_dictionary rejects mismatched style dest",
+        );
+        var dcache_t0 = http::DictionaryCache { .. };
+        sub.assert_true(
+            http::dictionary_cache_insert(dcache_t0, "https://cdn.example.com", "/t0/*", "t0", "t0-dict", 60, 0),
+            "insert dictionary at timestamp 0",
+        );
+        let h_t0 = core::sha256("t0-dict");
+        var out_t0 = http::DictionaryEntry { .. };
+        sub.assert_true(
+            http::dictionary_lookup_by_hash(dcache_t0, h_t0, out_t0, "https://cdn.example.com", 0),
+            "dictionary_lookup_by_hash accepts now_sec == 0 for non-expired entry",
+        );
+        sub.assert_eq(
+            http::find_matching_dict_entry(dcache, h[..], "https://cdn.example.com/other/a.js", 1010),
+            -1,
+            "find_matching_dict_entry enforces match pattern",
+        );
+    };
+
+    t.run("#874 #875 Resumable upload Location origin and completion guards") { sub =>
+        var st = http::init_resumable_upload(1000);
+        var r_xorig = http::Response { status_code: 201, .. };
+        http::set_header(r_xorig, "Location", "https://evil.example/upload/1");
+        http::set_header(r_xorig, "Upload-Offset", "0");
+        sub.assert_false(
+            http::handle_creation_response(r_xorig, st, "https://good.example/uploads"),
+            "rejects cross-origin Location",
+        );
+        var r_rel = http::Response { status_code: 201, .. };
+        http::set_header(r_rel, "Location", "/uploads/1");
+        http::set_header(r_rel, "Upload-Offset", "100");
+        sub.assert_true(
+            http::handle_creation_response(r_rel, st, "https://good.example/uploads"),
+            "resolves same-origin relative Location",
+        );
+        sub.assert_bytes_eq(st.upload_url[..], "https://good.example/uploads/1", "resolved upload_url stored");
+        var r_early = http::Response { status_code: 204, .. };
+        http::set_header(r_early, "Upload-Offset", "500");
+        http::set_header(r_early, "Upload-Complete", "?1");
+        sub.assert_false(
+            http::handle_chunk_response(r_early, st),
+            "rejects premature Upload-Complete: ?1 before total_size",
+        );
+        var r_done = http::Response { status_code: 204, .. };
+        http::set_header(r_done, "Upload-Offset", "1000");
+        http::set_header(r_done, "Upload-Complete", "?1");
+        sub.assert_true(http::handle_chunk_response(r_done, st) && st.complete, "accepts completion at total_size");
+        var r_unknown_len = http::Response { status_code: 201, .. };
+        var st_u = http::init_resumable_upload(0);
+        http::set_header(r_unknown_len, "Location", "https://good.example/uploads/2");
+        http::set_header(r_unknown_len, "Upload-Offset", "100");
+        http::set_header(r_unknown_len, "Upload-Length", "1000");
+        http::set_header(r_unknown_len, "Upload-Complete", "?1");
+        sub.assert_false(
+            http::handle_creation_response(r_unknown_len, st_u, "https://good.example/uploads"),
+            "rejects Upload-Complete: ?1 when offset < Upload-Length header",
+        );
+        var creq = http::Request { .. };
+        sub.assert_false(
+            http::format_upload_chunk_request(creq, st, "x", false),
+            "rejects PATCH after completion",
+        );
+    };
+
+    t.run("#876 #877 #878 #879 qvalue sign, CASPer pad, multipart split, trace/priority bounds") { sub =>
+        let _, q1 = http::parse_qvalue_token("0.+5");
+        let _, q2 = http::parse_qvalue_token("0.+");
+        let _, q3 = http::parse_qvalue_token("0.-0");
+        sub.assert_false(q1 || q2 || q3, "rejects signed fractional qvalues");
+
+        var cset = http::CasperSet { remainder_bits: 6, .. };
+        let _ = cset.keys.try_push(128);
+        var cbuf: u8[..128] = [];
+        sub.assert_true(http::encode_casper_cookie(cset, cbuf), "encode CASPer keys=[128]");
+        var cdec = http::CasperSet { remainder_bits: 6, .. };
+        sub.assert_true(http::decode_casper_cookie(cbuf[..], cdec), "decode CASPer keys=[128]");
+        sub.assert_eq(cdec.keys.len, 1, "no phantom duplicate key from trailing pad bits");
+
+        var mp, mp_err = http::init_multipart_stream_parser("bnd");
+        sub.assert_eq(mp_err, http::MultipartError.None, "init multipart stream parser");
+        mp.state = http::MultipartStreamState.PartBody;
+        mp.eof = false;
+        let _ = mp.buf.try_append("hello\r\n--bnd--");
+        var out_d: u8[>..] = [];
+        let ev = http::step_stream_body(mp, out_d);
+        sub.assert_eq(ev, http::MultipartStreamEvent.PartData, "flushes body prefix before partial closing boundary");
+        sub.assert_bytes_eq(out_d[..], "hello", "body prefix preserved");
+        sub.assert_false(mp.pending_part_end, "pending_part_end stays false on incomplete closing boundary");
+        sub.assert_bytes_eq(mp.buf[..], "\r\n--bnd--", "incomplete closing boundary stays buffered");
+        let ev2 = http::step_stream_body(mp, out_d);
+        sub.assert_eq(ev2, http::MultipartStreamEvent.NeedMore, "incomplete closing boundary returns NeedMore while !eof");
+        sub.assert_false(mp.pending_part_end, "pending_part_end stays false after NeedMore");
+        sub.assert_bytes_eq(mp.buf[..], "\r\n--bnd--", "incomplete closing boundary remains buffered");
+
+        var tiny_tp: u8[..16] = [];
+        let tid: u8[16] = [1; 16];
+        let pid: u8[8]  = [2; 8];
+        let tp = http::new_traceparent(tid, pid, true);
+        sub.assert_false(http::format_traceparent(tp, tiny_tp), "format_traceparent fails closed on small buffer");
+        sub.assert_eq(tiny_tp.len, 0, "format_traceparent leaves small buffer untouched");
+        var tiny_pr: u8[..3] = [];
+        let prio = http::PriorityParam { urgency: 1, incremental: true };
+        sub.assert_false(http::serialize_priority(prio, tiny_pr), "serialize_priority fails closed on small buffer");
+        sub.assert_eq(tiny_pr.len, 0, "serialize_priority leaves small buffer untouched");
+    };
+}
+
 fn run() -> i32 {
     var runner = lit::new_runner("http-h2-fp Uncut Corners Regression Suite", lit::Verbosity.Verbose);
     lit::run_case(runner, "1. Task 1: fingerprint/", test_task1_fingerprint_presets_wire_and_p0f);
@@ -856,6 +1288,8 @@ fn run() -> i32 {
     lit::run_case(runner, "5. Task 6: http/ core, bhttp, sigs, ohttp, dict", test_task6_http_core_bhttp_sig_ohttp_dict);
     lit::run_case(runner, "6. Task 6: http/ mime, multipart, sfv, bind, misc", test_task6_http_mime_multipart_sfv_bind_misc);
     lit::run_case(runner, "7. Code-scan residual fixes (#776, #780, #793)", test_http_scan_residuals);
+    lit::run_case(runner, "8. HTTP scan alerts (#857-#868)", test_http_scan_alerts_857_to_868);
+    lit::run_case(runner, "9. HTTP scan alerts (#869-#879)", test_http_scan_alerts_869_to_879);
     let ok = lit::finish(runner);
     return if ok { 0 } else { 1 };
 }

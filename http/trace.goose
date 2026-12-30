@@ -115,19 +115,22 @@ fn parse_traceparent(raw: const u8[:]) -> Traceparent, bool {
     return tp, true;
 }
 
-// Formats a Traceparent struct into the standard 55-byte wire string
-fn format_traceparent<B>(tp: const Traceparent&, out: B&) {
-    goose_core::format_u8_hex(tp.version, out);
-    out.push('-');
+// Formats a Traceparent struct into the standard 55-byte wire string.
+// Returns `false` without mutating `out` if `out` cannot hold all 55 bytes.
+fn format_traceparent<B>(tp: const Traceparent&, out: B&) -> bool {
+    var tmp: u8[..64] = [];
+    goose_core::format_u8_hex(tp.version, tmp);
+    guard tmp.try_push('-') else { return false; }
     for b in tp.trace_id {
-        goose_core::format_u8_hex(b, out);
+        goose_core::format_u8_hex(b, tmp);
     }
-    out.push('-');
+    guard tmp.try_push('-') else { return false; }
     for b in tp.parent_id {
-        goose_core::format_u8_hex(b, out);
+        goose_core::format_u8_hex(b, tmp);
     }
-    out.push('-');
-    goose_core::format_u8_hex(tp.trace_flags, out);
+    guard tmp.try_push('-') else { return false; }
+    goose_core::format_u8_hex(tp.trace_flags, tmp);
+    return out.try_append(tmp[..]);
 }
 
 // Constructs a new valid Traceparent

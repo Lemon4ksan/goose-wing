@@ -817,8 +817,10 @@ inline fn flush_stream_body_prefix(
 
 fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartStreamEvent {
     out_data.clear();
+    // Defense(multipart-stream-eof-close): Require CRLF/LF after `--` while !p.eof so split
+    // body bytes resembling a closing boundary are held back until the next chunk arrives.
     let delim_pos = http_internal::find_next_boundary_delim(
-        p.buf[..], 0, p.part_delim[..], p.shift_table,
+        p.buf[..], 0, p.part_delim[..], p.shift_table, p.eof,
     );
     if delim_pos >= 0 && delim_pos <= p.buf.len {
         var data_end = delim_pos;

@@ -16,6 +16,8 @@
 namespace wing_http;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .request;
 import .response;
@@ -158,12 +160,81 @@ fn parse_upload_response_headers(res: const Response&, state: const ResumableUpl
     return out;
 }
 
+fn is_http_url_no_creds(u: const url::Url&) -> bool {
+    guard u.valid && u.username().len == 0 && u.password().len == 0 else { return false; }
+    let orig = url::origin(u);
+    let sch = orig.scheme[..];
+    return sch.eq_ascii_fold("https") || sch.eq_ascii_fold("http");
+}
+
+fn validate_no_base_upload_location(loc: const u8[:], out_url: u8[..2048]&) -> bool {
+    if !goose_core::contains(loc, "://") {
+        guard loc[0] == '/' && (loc.len < 2 || loc[1] != '/') else { return false; }
+        return out_url.try_set(loc);
+    }
+    let u, err = url::parse(loc);
+    guard err == url::ParseError.None && is_http_url_no_creds(u) else { return false; }
+    return out_url.try_set(loc);
+}
+
+// Defense(upload-location-origin): Resolves relative Location URIs against base_url, rejects
+// credentials/CTLs/non-http(s) schemes, forbids https->http downgrade, and enforces same-origin.
+fn resolve_and_validate_upload_location(
+    loc:      const u8[:],
+    base_url: const u8[:],
+    out_url:  u8[..2048]&,
+) -> bool {
+    out_url.clear();
+    guard loc.len > 0 && goose_core::swar_find_ctl(loc) == loc.len else { return false; }
+    if base_url.len == 0 {
+        return validate_no_base_upload_location(loc, out_url);
+    }
+    let bu, b_err = url::parse(base_url);
+    guard b_err == url::ParseError.None && is_http_url_no_creds(bu) else { return false; }
+    let tu, t_err = url::parse_with_base(loc, bu);
+    guard t_err == url::ParseError.None && is_http_url_no_creds(tu) else { return false; }
+    let base_orig = url::origin(bu);
+    let t_orig = url::origin(tu);
+    let is_downgrade = base_orig.scheme[..].eq_ascii_fold("https") &&
+        !t_orig.scheme[..].eq_ascii_fold("https");
+    guard !is_downgrade && url::is_same_origin(base_orig, t_orig) else { return false; }
+    return out_url.try_set(tu.href[..]);
+}
+
+inline fn is_valid_upload_completion(
+    parsed:      const UploadResponseFields&,
+    state:       const ResumableUploadState&,
+    is_creation: bool,
+) -> bool {
+    guard parsed.complete else { return true; }
+    let eff_total = if state.total_size > 0 {
+        state.total_size
+    } else if parsed.has_length {
+        parsed.upload_length
+    } else {
+        0
+    };
+    if is_creation && !parsed.found_offset && eff_total > 0 {
+        return false;
+    }
+    return eff_total <= 0 || parsed.offset >= eff_total;
+}
+
 // Handles response to creation request: extracts Location, Upload-Offset, 104 interim, or 409 conflict.
-fn handle_creation_response(res: const Response&, state: ResumableUploadState&) -> bool {
+fn handle_creation_response(
+    res:      const Response&,
+    state:    ResumableUploadState&,
+    base_url: const u8[:] = "",
+) -> bool {
+    let eff_base = if base_url.len > 0 { base_url } else { state.upload_url[..] };
     let parsed = parse_upload_response_headers(res, state);
     if res.status_code == STATUS_UPLOAD_RESUMPTION_SUPPORTED {
         guard parsed.valid && parsed.has_loc else { return false; }
-        guard state.upload_url.try_set(parsed.loc[..]) else { return false; }
+        var next_url: u8[..2048] = [];
+        guard resolve_and_validate_upload_location(parsed.loc[..], eff_base, next_url) else {
+            return false;
+        }
+        guard state.upload_url.try_set(next_url[..]) else { return false; }
         if parsed.found_offset { state.offset = parsed.offset; }
         if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
         state.interrupted_104 = true;
@@ -178,8 +249,13 @@ fn handle_creation_response(res: const Response&, state: ResumableUploadState&) 
     }
     guard res.status_code == 201 || res.status_code == 200 else { return false; }
     guard parsed.valid && (parsed.has_loc || parsed.complete) else { return false; }
+    guard is_valid_upload_completion(parsed, state, true) else { return false; }
     if parsed.has_loc {
-        guard state.upload_url.try_set(parsed.loc[..]) else { return false; }
+        var next_url: u8[..2048] = [];
+        guard resolve_and_validate_upload_location(parsed.loc[..], eff_base, next_url) else {
+            return false;
+        }
+        guard state.upload_url.try_set(next_url[..]) else { return false; }
     }
     if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
     state.offset = parsed.offset;
@@ -196,6 +272,7 @@ fn format_upload_chunk_request(
     chunk:       const u8[:],
     is_complete: bool,
 ) -> bool {
+    guard state.upload_url.len > 0 && !state.complete else { return false; }
     guard req.method.try_set("PATCH") && req.url.try_set(state.upload_url[..]) else {
         req.url.clear();
         return false;
@@ -222,7 +299,11 @@ fn handle_chunk_response(res: const Response&, state: ResumableUploadState&) -> 
     if res.status_code == STATUS_UPLOAD_RESUMPTION_SUPPORTED {
         guard parsed.valid else { return false; }
         if parsed.has_loc {
-            guard state.upload_url.try_set(parsed.loc[..]) else { return false; }
+            var next_url: u8[..2048] = [];
+            guard resolve_and_validate_upload_location(parsed.loc[..], state.upload_url[..], next_url) else {
+                return false;
+            }
+            guard state.upload_url.try_set(next_url[..]) else { return false; }
         }
         if parsed.found_offset { state.offset = parsed.offset; }
         state.interrupted_104 = true;
@@ -236,6 +317,7 @@ fn handle_chunk_response(res: const Response&, state: ResumableUploadState&) -> 
     }
     guard res.status_code == 204 || res.status_code == 200 || res.status_code == 201 else { return false; }
     guard parsed.valid && parsed.found_offset && parsed.offset >= state.offset else { return false; }
+    guard is_valid_upload_completion(parsed, state, false) else { return false; }
     if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
     state.offset = parsed.offset;
     state.complete = parsed.complete;
@@ -258,6 +340,7 @@ fn handle_offset_query_response(res: const Response&, state: ResumableUploadStat
     guard res.status_code == 204 || res.status_code == 200 else { return false; }
     let parsed = parse_upload_response_headers(res, state);
     guard parsed.valid && parsed.found_offset else { return false; }
+    guard is_valid_upload_completion(parsed, state, false) else { return false; }
     if parsed.has_length && state.total_size <= 0 { state.total_size = parsed.upload_length; }
     state.offset = parsed.offset;
     state.complete = parsed.complete;

@@ -354,6 +354,11 @@ fn check_missing_required_json_fields<T>(
     return all_ok;
 }
 
+inline fn record_invalid_json_if_empty(vp: ValidationProblem&, summary: const u8[:]) {
+    guard vp.errors.len == 0 else { return; }
+    let _ = http_internal::record_field_error(vp, ValidationLocation.Body, "$", summary, "invalid_json");
+}
+
 fn bind_json_object_members<T>(
     reader:      json::Reader&,
     out:         T&,
@@ -369,7 +374,10 @@ fn bind_json_object_members<T>(
         }
     }
     let has_more, ok_b = json_obj_begin(reader);
-    guard ok_b else { return false; }
+    guard ok_b else {
+        record_invalid_json_if_empty(vp, "malformed JSON document");
+        return false;
+    }
     if !has_more {
         return !require_req || check_missing_required_json_fields(out, seen_fields, vp);
     }
@@ -378,7 +386,10 @@ fn bind_json_object_members<T>(
     var seen = JsonKeyTable { .. };
     loop {
         key_buf.clear();
-        guard json_obj_read_key(reader, key_buf) else { return false; }
+        guard json_obj_read_key(reader, key_buf) else {
+            record_invalid_json_if_empty(vp, "malformed JSON object key");
+            return false;
+        }
         guard record_unique_json_key(seen, key_buf[..]) else {
             json::fail(reader, "duplicate object key");
             let _ = http_internal::record_field_error(
@@ -399,7 +410,10 @@ fn bind_json_object_members<T>(
             skip_json_value_strict(reader);
         }
         let more, ok_n = json_obj_next_or_end(reader);
-        guard ok_n else { return false; }
+        guard ok_n else {
+            record_invalid_json_if_empty(vp, "malformed JSON object delimiter");
+            return false;
+        }
         if !more { break; }
     }
     if require_req && !(vp.abort_early && !all_ok) {
@@ -438,7 +452,7 @@ fn bind_json_impl<T>(
     var reader = json::reader(json_bytes);
     var all_ok = bind_json_object_members(reader, out, vp, require_req);
     if !json::finish(reader) {
-        if all_ok {
+        if all_ok || vp.errors.len == 0 {
             let _ = http_internal::record_field_error(
                 vp, ValidationLocation.Body, "$", "malformed JSON document", "invalid_json",
             );
@@ -687,9 +701,22 @@ fn wing_dto::bind_ingest_non_body_field<B>(
         let loc = http::ValidationLocation.Header;
         return http::check_field(vp, false, loc, "Authorization", "bearer_cap", "bearer buffer capacity < 4096");
     }
-    let auth_hdr = http::get_header(req.headers, "Authorization");
-    let tok, ok_tok = http_internal::extract_bearer_token(auth_hdr);
-    let ok_b = ok_tok && http::parse_query_field_val(dst.val, tok);
+    var auth_idx:   i64 = -1;
+    var auth_count: i64 = 0;
+    for &e, i in req.headers.entries {
+        if http::entry_name(req.headers, e).eq_ascii_fold("authorization") {
+            auth_count += 1;
+            if auth_count == 1 {
+                auth_idx = i;
+            }
+        }
+    }
+    var ok_b = false;
+    if auth_count == 1 && auth_idx >= 0 && auth_idx < req.headers.entries.len {
+        let auth_hdr = http::entry_value(req.headers, req.headers.entries[auth_idx]);
+        let tok, ok_tok = http_internal::extract_bearer_token(auth_hdr);
+        ok_b = ok_tok && http::parse_query_field_val(dst.val, tok);
+    }
     if !ok_b {
         has_auth_err = true;
     }

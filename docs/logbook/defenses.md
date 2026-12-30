@@ -215,7 +215,7 @@ manually.
 
 ## aba-wake-routing
 
-- [server/reactor_async_internal.goose:145](../../server/reactor_async_internal.goose#L145) (`ParkedHttpRequest`):
+- [server/reactor_async_internal.goose:148](../../server/reactor_async_internal.goose#L148) (`ParkedHttpRequest`):
   Identifies parked async work with the 4-tuple (conn_idx, link.raw, conn_seq,
   gen) where gen is non-zero and advances on reserve and release. Dropping any
   component allows stale wakes to hit a recycled slot.
@@ -267,6 +267,11 @@ manually.
   session.ssrf_guard before opening UDP/QUIC; removing lets Alt-Svc headers
   reach loopback or metadata IPs.
 
+## async-tx-stall
+
+- [server/reactor_async_internal.goose:1334](../../server/reactor_async_internal.goose#L1334):
+  Enforces TX-stall deadlines even when Slowloris phase limits are disabled.
+
 ## auth-retry-cookie-refresh
 
 - [client/session/hop_auth_internal.goose:436](../../client/session/hop_auth_internal.goose#L436) (`prepare_auth_retry_hop`):
@@ -314,15 +319,21 @@ manually.
   Enforces lowercase field names via is_valid_header_name_h2, decodes leading
   1xx sections on known-length responses, and resets out on request error.
 
+## bhttp-host-authority
+
+- [http/codec_internal.goose:621](../../http/codec_internal.goose#L621) (`validate_bhttp_host_matches_authority`):
+  Rejects duplicate Host headers or Host disagreeing with :authority per RFC
+  9292 Section 3.4 / RFC 9113 Section 8.3.1, normalizing default ports.
+
 ## bidi-turn-budget
 
-- [grpc/server_dispatch_internal.goose:1972](../../grpc/server_dispatch_internal.goose#L1972) (`step_mux_stream_bidi_fn`):
+- [grpc/server_dispatch_internal.goose:2011](../../grpc/server_dispatch_internal.goose#L2011) (`step_mux_stream_bidi_fn`):
   Caps per-turn bidi dispatch at 64 LPM messages before compacting consumed RX
   slabs (mirrored in step_mux_stream_bidi_stage).
 
 ## bind-cookie-fold
 
-- [http/bind.goose:654](../../http/bind.goose#L654):
+- [http/bind.goose:668](../../http/bind.goose#L668):
   Joins multiple Cookie entries with "; " per RFC 9113 Section 8.2.3 and rejects
   overflow.
 
@@ -359,13 +370,13 @@ manually.
 
 ## cache-reval-valid-check
 
-- [http/cache/internal.goose:815](../../http/cache/internal.goose#L815) (`matches_revalidated_entry`):
+- [http/cache/internal.goose:822](../../http/cache/internal.goose#L822) (`matches_revalidated_entry`):
   Requires entry.is_valid && !entry.security_zeroed so invalidated slots cannot
   resurrect on 304; sibling guards check Cache-Group origin and 5xx codes.
 
 ## cache-strip-vary-304
 
-- [http/cache/internal.goose:1397](../../http/cache/internal.goose#L1397) (`should_strip_from_cache`):
+- [http/cache/internal.goose:1404](../../http/cache/internal.goose#L1404) (`should_strip_from_cache`):
   Strips only listed private/no-cache fields, fails closed on >512 B combined
   Vary values, and merges multi-line 304 headers in two passes with rollback.
 
@@ -376,11 +387,23 @@ manually.
   rebuilds presence_mask on hits/304; removing serves cross-user Vary: Cookie
   hits.
 
+## cache-writer-hash64
+
+- [http/cache/internal.goose:413](../../http/cache/internal.goose#L413) (`cache_writer_lock_hash`):
+  Derives a 64-bit SHA-256 prefix for single-flight WriterSlot matching so
+  colliding 32-bit FNV-1a URLs cannot alias or release another URL's write lock.
+
 ## cancel-cqe-short-return
 
 - [net/poller.goose:689](../../net/poller.goose#L689):
   If every reaped CQE was a stale or canceled POLL_REMOVE completion, keep
   waiting for the remaining timeout budget.
+
+## casper-pad-ones
+
+- [http/early_hints.goose:179](../../http/early_hints.goose#L179):
+  Pad final partial byte with 1 bits so Golomb-Rice decoding sees an incomplete
+  unary prefix at EOF instead of decoding trailing 0 bits as delta=0 duplicates.
 
 ## chacha-poly-boundary
 
@@ -468,9 +491,17 @@ manually.
 
 ## comp-dict-match-bounds
 
-- [http/codec_internal.goose:806](../../http/codec_internal.goose#L806) (`find_matching_dict_entry_index`):
+- [http/codec_internal.goose:850](../../http/codec_internal.goose#L850) (`find_matching_dict_entry_index`):
   Requires non-empty id on id-match, picks longest match_pattern, enforces SFV
   types for match/ttl/type, and checks output cap in DCZ/DCB codecs.
+
+## compress-hdr-atomic
+
+- [server/pipeline_egress_internal.goose:183](../../server/pipeline_egress_internal.goose#L183) (`try_commit_compressed_response`):
+  Records Vary, Content-Encoding, Content-Length removal, and ETag suffix before
+  mutating res.body; rolls back all header edits if any step fails so a
+  compressed body is never emitted without Content-Encoding or Vary:
+  Accept-Encoding.
 
 ## compress-header-strict
 
@@ -479,7 +510,7 @@ manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:1042](../../grpc/client.goose#L1042):
+- [grpc/client.goose:1043](../../grpc/client.goose#L1043):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -528,7 +559,7 @@ manually.
 - [client/session/h1_h2_internal.goose:1418](../../client/session/h1_h2_internal.goose#L1418) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
-- [grpc/server_dispatch_internal.goose:1787](../../grpc/server_dispatch_internal.goose#L1787) (`process_one_mux_frame`):
+- [grpc/server_dispatch_internal.goose:1822](../../grpc/server_dispatch_internal.goose#L1822) (`process_one_mux_frame`):
   While mux.await_cont is true, accepts only CONTINUATION frames for
   mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending
   GOAWAY(COMPRESSION_ERROR) if exceeded.
@@ -679,9 +710,21 @@ manually.
 
 ## dict-id-sfv-escape
 
-- [http/compression_dict.goose:160](../../http/compression_dict.goose#L160) (`format_dictionary_id_header`):
+- [http/compression_dict.goose:161](../../http/compression_dict.goose#L161) (`format_dictionary_id_header`):
   Enforces ASCII printable bytes, escapes backslash and quote, and rolls back
   out on overflow (RFC 9842 Section 2.1, RFC 9651 Section 3.3.3).
+
+## dict-origin-port0
+
+- [http/compression_dict.goose:416](../../http/compression_dict.goose#L416):
+  Use url::serialize_origin so explicit :0 is preserved while default ports
+  (:443/:80) are stripped and IPv6/zone IDs are canonicalized.
+
+## dict-origin-scheme
+
+- [http/message_internal.goose:564](../../http/message_internal.goose#L564):
+  Require scheme-qualified entry.origin to prevent http/https aliasing on the
+  same host and port (RFC 9842 Section 6.1).
 
 ## dict-stage-order
 
@@ -787,7 +830,7 @@ manually.
 
 ## dpop-uniq-and-htu
 
-- [server/pipeline_internal.goose:247](../../server/pipeline_internal.goose#L247) (`evaluate_server_dpop_auth`):
+- [server/pipeline_internal.goose:244](../../server/pipeline_internal.goose#L244) (`evaluate_server_dpop_auth`):
   Rejects duplicate DPoP headers (RFC 9449 Section 4.3) and reconstructs
   absolute http(s)://host+path htu from origin-form req.url.
 
@@ -796,6 +839,11 @@ manually.
 - [net/driver/manager.goose:283](../../net/driver/manager.goose#L283) (`format_driver_summary`):
   Delegates integer formatting to core::format_i64_dec; custom while v > 0 loops
   drop negative values and emit empty strings.
+
+## dup-auth-header
+
+- [http/request.goose:473](../../http/request.goose#L473) (`bearer_token`):
+  Rejects duplicate Authorization headers so proxies cannot disagree.
 
 ## duration-ms-precision
 
@@ -876,7 +924,7 @@ manually.
 - [server/pipeline.goose:698](../../server/pipeline.goose#L698) (`client_accepts_encoding`):
   Tokenizes Accept-Encoding strictly and checks q=0 via is_zero_qvalue; removing
   falsely matches zstd;q=0 or x-br (RFC 9110 Section 12.5.3).
-- [server/pipeline_egress_internal.goose:663](../../server/pipeline_egress_internal.goose#L663) (`dispatch_egress_pipeline`):
+- [server/pipeline_egress_internal.goose:706](../../server/pipeline_egress_internal.goose#L706) (`dispatch_egress_pipeline`):
   Compresses and appends Accept-Encoding to existing Vary before computing ETag;
   removing drops Vary: Origin and miscomputes ETags.
 
@@ -895,7 +943,7 @@ manually.
 
 ## expect-100-no-dup
 
-- [server/reactor_async_internal.goose:1029](../../server/reactor_async_internal.goose#L1029):
+- [server/reactor_async_internal.goose:1043](../../server/reactor_async_internal.goose#L1043):
   Keep sent_100_continue latched until emit_h1_response_and_check_close consumes
   it (or WS upgrade clears it) so split header/body requests never emit 100
   Continue twice.
@@ -986,8 +1034,9 @@ manually.
 
 ## grpc-cget-unary-only
 
-- [grpc/server_dispatch_internal.goose:1538](../../grpc/server_dispatch_internal.goose#L1538):
-  Connect GET omits POST/Content-Type checks and is restricted to unary RPCs.
+- [grpc/server_dispatch_internal.goose:1567](../../grpc/server_dispatch_internal.goose#L1567):
+  Connect GET omits POST/Content-Type checks and is restricted to NoSideEffects
+  unary RPCs; non-NoSideEffects unary GET returns HTTP 405 with Allow: POST.
 
 ## grpc-encoding-mismatch
 
@@ -997,14 +1046,14 @@ manually.
 
 ## grpc-h2-stream-admission
 
-- [grpc/server_dispatch_internal.goose:1601](../../grpc/server_dispatch_internal.goose#L1601) (`handle_mux_headers_frame`):
+- [grpc/server_dispatch_internal.goose:1636](../../grpc/server_dispatch_internal.goose#L1636) (`handle_mux_headers_frame`):
   Rejects trailing HEADERS without END_STREAM and rejects new streams that are
   even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
   with RST_STREAM(REFUSED_STREAM) without closing the connection.
 
 ## grpc-ka-nonblocking-poll
 
-- [grpc/client.goose:1284](../../grpc/client.goose#L1284):
+- [grpc/client.goose:1319](../../grpc/client.goose#L1319):
   Never return 0 to recv_slice because blocking TCP sockets treat timeout_ms ==
   0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
 
@@ -1040,13 +1089,19 @@ manually.
 
 ## grpc-mux-method-ct
 
-- [grpc/server_dispatch_internal.goose:1483](../../grpc/server_dispatch_internal.goose#L1483):
+- [grpc/server_dispatch_internal.goose:1514](../../grpc/server_dispatch_internal.goose#L1514):
   Rejects non-POST (except Connect unary GET) and missing/unsupported
   content-type before routing built-in Health/Reflection or streaming handlers.
 
+## grpc-mux-sibling-iso
+
+- [grpc/client.goose:1941](../../grpc/client.goose#L1941):
+  Mark retiring connections no_new_exchanges and release this stream slot so
+  active sibling streams keep their socket and queued mux headers.
+
 ## grpc-mux-slot-drain
 
-- [grpc/server_dispatch_internal.goose:1709](../../grpc/server_dispatch_internal.goose#L1709):
+- [grpc/server_dispatch_internal.goose:1744](../../grpc/server_dispatch_internal.goose#L1744):
   Response already ended before client END_STREAM; drop post-response DATA,
   refund conn and stream WU, and release the slot on END_STREAM.
 
@@ -1082,7 +1137,7 @@ manually.
 
 ## grpc-stage-pipeline-admission
 
-- [grpc/server_dispatch_internal.goose:2444](../../grpc/server_dispatch_internal.goose#L2444) (`serve_web_http1_transport_stage`):
+- [grpc/server_dispatch_internal.goose:2483](../../grpc/server_dispatch_internal.goose#L2483) (`serve_web_http1_transport_stage`):
   Match serve_web_http1_transport via execute_server_unary so Stage HTTP/1.1
   gRPC/Connect requests cannot bypass pipeline middleware.
 
@@ -1197,7 +1252,7 @@ manually.
 
 ## h1-request-line-syntax
 
-- [http/headers.goose:1092](../../http/headers.goose#L1092) (`is_valid_request_line`):
+- [http/headers.goose:1091](../../http/headers.goose#L1091) (`is_valid_request_line`):
   Validates request-line = method SP request-target SP HTTP-version and requires
   CRLF so malformed request lines cannot reach body framing (RFC 9112 §3, §3.1,
   §2.3).
@@ -1604,20 +1659,26 @@ manually.
 
 ## head-suppress-after-egress
 
-- [server/pipeline_internal.goose:602](../../server/pipeline_internal.goose#L602) (`handle_head_method_suppression`):
+- [server/pipeline_internal.goose:599](../../server/pipeline_internal.goose#L599) (`handle_head_method_suppression`):
   Defers HEAD body suppression until after dispatch_egress_pipeline and
   PreSerialize; clearing res.body earlier breaks ETag, 304, and Content-Encoding
   (RFC 9110 Section 9.3.2).
 
+## header-arena-replace
+
+- [http/headers.goose:1848](../../http/headers.goose#L1848):
+  Custom HEADER_SRC_ARENA names cannot be verified without OverflowArena&; fail
+  closed instead of removing an unrelated header on FNV-1a hash collision.
+
 ## header-arena-slice-guard
 
-- [http/headers.goose:1302](../../http/headers.goose#L1302) (`resolve_entry_name_buf`):
+- [http/headers.goose:1301](../../http/headers.goose#L1301) (`resolve_entry_name_buf`):
   Dispatches HEADER_SRC_ARENA against spill_raw bounds instead of map.raw_buf so
   compaction and has_header never OOB-slice spilled entries.
 
 ## header-cap-rollback
 
-- [http/cache/internal.goose:1164](../../http/cache/internal.goose#L1164) (`try_set_range_headers`):
+- [http/cache/internal.goose:1171](../../http/cache/internal.goose#L1171) (`try_set_range_headers`):
   stage framing headers in a copied HeaderMap before mutating resp so a full
   HeaderMap cannot drop Content-Length or overwrite a prior Content-Range.
 
@@ -1648,7 +1709,7 @@ manually.
 
 ## header-presence-empty-val
 
-- [http/headers.goose:1466](../../http/headers.goose#L1466) (`has_header_slices`):
+- [http/headers.goose:1465](../../http/headers.goose#L1465) (`has_header_slices`):
   Checks inline slots and entry names instead of value length so empty first
   Host headers cannot bypass duplicate Host rejection.
 
@@ -1878,7 +1939,7 @@ manually.
 
 ## l2-ipv6-distinct-ip
 
-- [server/reactor_accel_internal.goose:2294](../../server/reactor_accel_internal.goose#L2294) (`format_l2_client_ip`):
+- [server/reactor_accel_internal.goose:2291](../../server/reactor_accel_internal.goose#L2291) (`format_l2_client_ip`):
   Formats all 16 IPv6 bytes instead of a constant "ipv6-l2" tag so distinct
   peers sharing a UDP port keep separate L2 routes and rate-limit keys.
 
@@ -1905,7 +1966,7 @@ manually.
 
 ## lpm-pre-decomp-check
 
-- [grpc/server_dispatch_internal.goose:1891](../../grpc/server_dispatch_internal.goose#L1891) (`next_mux_lpm_message`):
+- [grpc/server_dispatch_internal.goose:1926](../../grpc/server_dispatch_internal.goose#L1926) (`next_mux_lpm_message`):
   Checks the 5-byte LPM length against max_message_size and validates
   compression headers before waiting for the remaining bytes or decompressing.
 
@@ -1999,9 +2060,15 @@ manually.
 
 ## multipart-cte-and-mem
 
-- [http/multipart.goose:898](../../http/multipart.goose#L898) (`parse_multipart`):
+- [http/multipart.goose:900](../../http/multipart.goose#L900) (`parse_multipart`):
   Rejects Content-Transfer-Encoding (RFC 7578 Section 4.7) and counts part
   header bytes toward max_memory_bytes.
+
+## multipart-stream-eof-close
+
+- [http/multipart.goose:820](../../http/multipart.goose#L820):
+  Require CRLF/LF after `--` while !p.eof so split body bytes resembling a
+  closing boundary are held back until the next chunk arrives.
 
 ## nest-fifo-freelist-alias
 
@@ -2083,7 +2150,7 @@ manually.
 
 ## parked-count-u32
 
-- [server/reactor_async_internal.goose:320](../../server/reactor_async_internal.goose#L320):
+- [server/reactor_async_internal.goose:323](../../server/reactor_async_internal.goose#L323):
   Rejects overflow above u32 max instead of wrapping u16 to 0 at 65,536.
 
 ## partition-key-cap
@@ -2121,7 +2188,7 @@ manually.
 
 ## pipeline-custom-enforce
 
-- [server/pipeline_internal.goose:344](../../server/pipeline_internal.goose#L344):
+- [server/pipeline_internal.goose:341](../../server/pipeline_internal.goose#L341):
   Computes ran_mask during custom_bindings so omitted PSO security stages still
   execute instead of silently bypassing JWT/CSRF/CORS/rate limits.
 
@@ -2193,7 +2260,7 @@ manually.
 
 ## pre-1970-date
 
-- [http/cache/internal.goose:903](../../http/cache/internal.goose#L903):
+- [http/cache/internal.goose:910](../../http/cache/internal.goose#L910):
   start at I64_MIN instead of -1 so valid pre-1970 HTTP-dates (negative Unix
   seconds) are not dropped as cache misses.
 
@@ -2428,13 +2495,13 @@ manually.
 
 ## range-len-cap
 
-- [http/multipart.goose:1066](../../http/multipart.goose#L1066) (`parse_range_header`):
+- [http/multipart.goose:1068](../../http/multipart.goose#L1068) (`parse_range_header`):
   Rejects Range headers over 1024 bytes with ExceededMaxRanges to prevent
   multi-range CPU floods.
 
 ## ratelimit-route-key
 
-- [server/pipeline_internal.goose:387](../../server/pipeline_internal.goose#L387):
+- [server/pipeline_internal.goose:384](../../server/pipeline_internal.goose#L384):
   Keys per-route GCRA buckets on matched handler_id rather than raw URL path so
   parameterized routes (/users/1, /users/2) share one bucket.
 
@@ -2490,7 +2557,7 @@ manually.
 
 ## redirect-try-set
 
-- [http/response.goose:609](../../http/response.goose#L609):
+- [http/response.goose:618](../../http/response.goose#L618):
   Set Location before mutating status_code or clearing body so header-table
   overflow fails closed without corrupting the response.
 
@@ -2510,14 +2577,15 @@ manually.
 
 ## req-rollback-copy
 
-- [http/request.goose:435](../../http/request.goose#L435) (`query_param`):
+- [http/request.goose:439](../../http/request.goose#L439) (`query_param`):
   Snapshots out with copy(out) before mutation to prevent resize panic or stale
   DTO fields on error.
 
 ## resp-json-rollback
 
-- [http/response.goose:515](../../http/response.goose#L515) (`json`):
-  Snapshots and restores out on JSON decode failure or trailing tokens.
+- [http/response.goose:520](../../http/response.goose#L520) (`json`):
+  Snapshots, restores, and zeroizes Secret fields on JSON decode failure or
+  trailing tokens.
 
 ## retry-after-no-shorten
 
@@ -2566,9 +2634,9 @@ manually.
 
 ## rfc9110-range-syntax
 
-- [http/cache/internal.goose:1125](../../http/cache/internal.goose#L1125):
+- [http/cache/internal.goose:1132](../../http/cache/internal.goose#L1132):
   parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
-- [http/cache/internal.goose:1148](../../http/cache/internal.goose#L1148):
+- [http/cache/internal.goose:1155](../../http/cache/internal.goose#L1155):
   parse_dec_bounded rejects '+' signs, whitespace, and > I64_MAX.
 
 ## rfc9218-prio-setting
@@ -2577,6 +2645,12 @@ manually.
   Validates all SETTINGS atomically and forbids toggling
   H2_SETTING_NO_RFC7540_PRIORITIES once set; removing lets peers switch priority
   modes mid-connection (RFC 9218 Section 2.1).
+
+## rfc9421-scheme-trust
+
+- [http/sig_internal.goose:420](../../http/sig_internal.goose#L420):
+  Derive origin-form @scheme from :scheme or req.is_https rather than untrusted
+  X-Forwarded-Proto headers.
 
 ## ring-commit-bounds
 
@@ -2638,13 +2712,13 @@ manually.
 
 ## route-cache-hdr-preserve
 
-- [server/pipeline_egress_internal.goose:573](../../server/pipeline_egress_internal.goose#L573):
+- [server/pipeline_egress_internal.goose:616](../../server/pipeline_egress_internal.goose#L616):
   Skips caching responses carrying Content-Encoding, CSP, Cache-Control, or CORS
   headers because HttpRouteCache stores only Content-Type and ETag.
 
 ## route-cache-isolation
 
-- [server/pipeline_egress_internal.goose:415](../../server/pipeline_egress_internal.goose#L415) (`stage_server_cache_lookup`):
+- [server/pipeline_egress_internal.goose:458](../../server/pipeline_egress_internal.goose#L458) (`stage_server_cache_lookup`):
   Keys entries on handler_id and url_key, restores Content-Type/ETag on hit, and
   gates HitStaleNeedsUpdate with is_updating; removing allows cross-route
   poisoning or SWR lockup.
@@ -2742,7 +2816,7 @@ manually.
 
 ## sensitive-header-strip
 
-- [http/headers.goose:2306](../../http/headers.goose#L2306) (`remove_sensitive_headers`):
+- [http/headers.goose:2315](../../http/headers.goose#L2315) (`remove_sensitive_headers`):
   Removes entries marked sensitive or matching the credential heuristic from
   stack entries, rewriting kept bytes through a zeroized scratch buffer. ARENA
   entries whose names live in spill_raw are checked by name_hash; skipping that
@@ -2750,7 +2824,7 @@ manually.
 
 ## sensitive-header-strip-arena
 
-- [http/headers.goose:2337](../../http/headers.goose#L2337) (`remove_sensitive_headers_spill`):
+- [http/headers.goose:2346](../../http/headers.goose#L2346) (`remove_sensitive_headers_spill`):
   Same strip across map.entries and arena.spill_entries, then compacts spill_raw
   and re-adds surviving spill names to bloom. Omitting bloom re-add hides kept
   spilled headers; failing to filter either table leaves credentials reachable.
@@ -2781,13 +2855,13 @@ manually.
 
 ## sig-item-param-escape
 
-- [http/sig_internal.goose:1132](../../http/sig_internal.goose#L1132) (`append_wire_escaped_sf_string`):
+- [http/sig_internal.goose:1138](../../http/sig_internal.goose#L1138) (`append_wire_escaped_sf_string`):
   Re-escapes unescaped SfItemParam string values when emitting @signature-params
   without double-escaping raw SfItem.str_val callers (RFC 9421 / RFC 9651).
 
 ## sig-params-and-derive
 
-- [http/signatures.goose:329](../../http/signatures.goose#L329) (`verify_signature_input_label`):
+- [http/signatures.goose:331](../../http/signatures.goose#L331) (`verify_signature_input_label`):
   Verifies alg/keyid/created/expires/nonce on combined 4096 B
   Signature-Input/Signature, lowercases @scheme/@authority, and supports
   @request-target.
@@ -2800,7 +2874,7 @@ manually.
 
 ## slowloris-spill-slab
 
-- [server/reactor_async_internal.goose:1227](../../server/reactor_async_internal.goose#L1227) (`evict_expired_h2_slab_stream`):
+- [server/reactor_async_internal.goose:1241](../../server/reactor_async_internal.goose#L1241) (`evict_expired_h2_slab_stream`):
   Emits RST_STREAM CANCEL (H2_ERR_CANCEL), reclaims parked slots for sid, and
   terminates streams whose spill slab exceeds slab_lease_deadline_ns so stalled
   peers cannot pin pooled spill slabs.
@@ -2847,7 +2921,7 @@ manually.
 
 ## stale-wake-cleanup
 
-- [server/reactor_async_internal.goose:1420](../../server/reactor_async_internal.goose#L1420) (`handle_http_wake_event`):
+- [server/reactor_async_internal.goose:1463](../../server/reactor_async_internal.goose#L1463) (`handle_http_wake_event`):
   Validates (parked.in_use, parked.gen == token.gen) and (conn.in_use,
   conn.link.raw == parked.link.raw, conn.req_seq == parked.conn_seq). Stale
   wakes still invoke ResumeHandler via dispatch_stale_resume so callers can
@@ -2958,7 +3032,7 @@ manually.
 ## tls-ep-drain-all
 
 - [server/reactor_io_internal.goose:2398](../../server/reactor_io_internal.goose#L2398):
-  Drains outbound BIO until n <= 0 (bounded to 1024 iterations = 8 MiB) instead
+  Drains outbound BIO until n <= 0 (bounded to 4096 iterations = 32 MiB) instead
   of stopping at 8 iterations (64 KiB) and stranding ciphertext.
 
 ## tls-ep-overflow-close
@@ -3085,7 +3159,7 @@ manually.
 
 ## umem-leak
 
-- [server/reactor_accel_internal.goose:2399](../../server/reactor_accel_internal.goose#L2399) (`serve_h3_af_xdp`):
+- [server/reactor_accel_internal.goose:2396](../../server/reactor_accel_internal.goose#L2396) (`serve_h3_af_xdp`):
   Returns desc.addr via af_xdp_fill_push on every drop, failed decode/write, or
   failed af_xdp_tx_submit branch, and drains completed TX frames in
   recycle_af_xdp_completions. Missing any return path permanently leaks UMEM
@@ -3100,10 +3174,17 @@ manually.
 
 ## upgrade-smuggling
 
-- [server/reactor_async_internal.goose:913](../../server/reactor_async_internal.goose#L913) (`try_upgrade_async_h1_conn`):
+- [server/reactor_async_internal.goose:927](../../server/reactor_async_internal.goose#L927) (`try_upgrade_async_h1_conn`):
   Blocks h2c upgrades on HTTP/1.0 and CONNECT, requires Upgrade: h2c,
   Connection: upgrade, and non-empty HTTP2-Settings, and releases the temporary
   H2 session slot if try_upgrade_h1_to_h2c fails before WS fallback.
+
+## upload-location-origin
+
+- [http/resumable_upload.goose:170](../../http/resumable_upload.goose#L170) (`resolve_and_validate_upload_location`):
+  Resolves relative Location URIs against base_url, rejects
+  credentials/CTLs/non-http(s) schemes, forbids https->http downgrade, and
+  enforces same-origin.
 
 ## upstream-host-nonempty
 
@@ -3147,9 +3228,9 @@ manually.
 
 ## vary-token-exact
 
-- [server/pipeline_egress_internal.goose:142](../../server/pipeline_egress_internal.goose#L142):
-  Matches Vary tokens on comma boundaries and preserves header overflow safety
-  (RFC 9111 Section 4.1).
+- [server/pipeline_egress_internal.goose:162](../../server/pipeline_egress_internal.goose#L162):
+  Matches Vary tokens on comma boundaries across all linked entries, coalesces
+  on full header tables, and fails closed if Accept-Encoding cannot be recorded.
 
 ## via-dedup-and-spoof
 
@@ -3172,13 +3253,13 @@ manually.
 
 ## ws-async-oversize
 
-- [server/reactor_async_internal.goose:767](../../server/reactor_async_internal.goose#L767):
-  Detects frames exceeding rx_copy.cap via header peek and emits Close 1009
-  instead of wedging.
+- [server/reactor_async_internal.goose:781](../../server/reactor_async_internal.goose#L781):
+  Detects frames exceeding rx_copy.cap via header peek and emits Close 1009,
+  deferring teardown until queued close bytes drain.
 
 ## ws-callback-reentrancy
 
-- [server/reactor_async_internal.goose:740](../../server/reactor_async_internal.goose#L740) (`process_async_ws_conn`):
+- [server/reactor_async_internal.goose:753](../../server/reactor_async_internal.goose#L753) (`process_async_ws_conn`):
   Copies up to 65600 RX bytes onto the stack before calling
   consume_frame_view_into and on_ws_message so pooled buffer growth or
   consumption inside callbacks cannot invalidate the active frame slice. Yields

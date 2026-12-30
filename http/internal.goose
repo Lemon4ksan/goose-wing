@@ -53,9 +53,9 @@ fn validate_raw_boundary_chars(boundary: const u8[:]) -> bool {
 //
 // The boundary must be between 1 and 70 ASCII characters (RFC 2046 Section 5.1.1).
 // Validates delimiter line endings and closing dashes per RFC 2046 Section 5.1.1.
-fn is_valid_delimiter_suffix(body: const u8[:], pos: i64) -> bool {
+fn is_valid_delimiter_suffix(body: const u8[:], pos: i64, allow_eof: bool = true) -> bool {
     guard pos >= 0 && pos <= body.len else { return false; }
-    if is_closing_boundary_at(body, pos) {
+    if is_closing_boundary_at(body, pos, allow_eof) {
         return true;
     }
     let after_pad = body[pos..].trim_lws_start();
@@ -63,12 +63,12 @@ fn is_valid_delimiter_suffix(body: const u8[:], pos: i64) -> bool {
            (after_pad.len >= 1 && after_pad[0] == '\n');
 }
 
-fn is_closing_boundary_at(body: const u8[:], cursor: i64) -> bool {
+fn is_closing_boundary_at(body: const u8[:], cursor: i64, allow_eof: bool = true) -> bool {
     guard cursor >= 0 && cursor <= body.len else { return false; }
     let rem = body[cursor..];
     if rem.len >= 2 && rem[0] == '-' && rem[1] == '-' {
         let after_close = rem[2..].trim_lws_start();
-        return after_close.len == 0 ||
+        return (allow_eof && after_close.len == 0) ||
                (after_close.len >= 2 && after_close[0] == '\r' && after_close[1] == '\n') ||
                (after_close.len >= 1 && after_close[0] == '\n');
     }
@@ -162,6 +162,7 @@ fn find_next_boundary_delim(
     cursor:      i64,
     part_delim:  const u8[:],
     shift_table: const u16[256]&,
+    allow_eof:   bool = true,
 ) -> i64 {
     var search_pos = cursor;
     let body_len = body.len;
@@ -171,7 +172,7 @@ fn find_next_boundary_delim(
             return -1;
         }
         let post_pos = found + part_delim.len;
-        if is_valid_delimiter_suffix(body, post_pos) {
+        if is_valid_delimiter_suffix(body, post_pos, allow_eof) {
             return found;
         }
         search_pos = found + 1;

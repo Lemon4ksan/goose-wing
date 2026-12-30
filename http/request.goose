@@ -110,8 +110,12 @@ fn reset_request(req: Request&) {
 
 fn new_request(method: const u8[:], url: const u8[:]) -> Request {
     var req = Request { .. };
-    let _ = req.method.try_set(method);
-    let _ = req.url.try_set(url);
+    if !req.method.try_set(method) {
+        req.method.clear();
+    }
+    if !req.url.try_set(url) {
+        req.url.clear();
+    }
     return req;
 }
 
@@ -323,7 +327,7 @@ fn bytes(
     content_type: const u8[:] = "application/octet-stream",
 ) -> bool {
     guard content_type.len > 0 else { return false; }
-    set_header(req, "Content-Type", content_type);
+    guard try_set_header(req, "Content-Type", content_type) else { return false; }
     set_request_body(req, raw);
     return true;
 }
@@ -370,7 +374,7 @@ fn set_priority(req: Request&, urgency: i32, incremental: bool = false) {
     let u: u8 = if urgency >= 0 && urgency <= 7 { urgency as u8 } else { rfc::PRIORITY_URGENCY_DEFAULT };
     var p = PriorityParam { urgency: u, incremental: incremental };
     var wire_val: u8[..32] = [];
-    serialize_priority(p, wire_val);
+    guard serialize_priority(p, wire_val) else { return; }
     set_header(req, "priority", wire_val[..]);
     if incremental {
         let _ = append_incremental_header(req.headers, true);
@@ -382,7 +386,7 @@ fn enrich_tracing(req: Request&, trace_id: const u8[:], tracestate_raw: const u8
     let tp, ok_tp = parse_traceparent(trace_id);
     if ok_tp {
         var tp_wire: u8[..64] = [];
-        format_traceparent(tp, tp_wire);
+        guard format_traceparent(tp, tp_wire) else { return; }
         set_header(req, "traceparent", tp_wire[..]);
         set_header(req, "X-B3-Sampled", if traceparent_is_sampled(tp) { "1" } else { "0" });
     } else {
@@ -466,8 +470,22 @@ fn has_query_param(req: const Request&, key: const u8[:]) -> bool {
 }
 
 // Extracts the Bearer credential token from the `Authorization` request header (RFC 6750 Section 2.1).
+// Defense(dup-auth-header): Rejects duplicate Authorization headers so proxies cannot disagree.
 fn bearer_token(req: const Request&) -> const u8[:] {
-    let tok, ok = header(req, "Authorization").trim_lws().strip_prefix_fold("Bearer ");
+    var auth_idx:   i64 = -1;
+    var auth_count: i64 = 0;
+    for &e, i in req.headers.entries {
+        if entry_name(req.headers, e).eq_ascii_fold("authorization") {
+            auth_count += 1;
+            guard auth_count == 1 else { return ""; }
+            auth_idx = i;
+        }
+    }
+    guard auth_count == 1 && auth_idx >= 0 && auth_idx < req.headers.entries.len else {
+        return "";
+    }
+    let auth_val = entry_value(req.headers, req.headers.entries[auth_idx]);
+    let tok, ok = auth_val.trim_lws().strip_prefix_fold("Bearer ");
     if !ok { return ""; }
     return tok.trim_lws();
 }

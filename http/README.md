@@ -447,6 +447,7 @@ the visibility boundary for cross-file calls inside `http/`.
 | `advance_monotonic_for_age` | `http/cache/internal.goose` | Advances `now_mono_ns` by saturating elapsed wall seconds for age calculation |
 | `apply_cached_range_if_requested` | `http/cache/internal.goose` | Serves a `206` byte-range slice from a cached `200` `GET` entry when requested |
 | `apply_directive` | `http/cache/internal.goose` | Dispatches one `Cache-Control` directive token to boolean, numeric, or legacy handlers |
+| `cache_writer_lock_hash` | `http/cache/internal.goose` | Derives a 64-bit SHA-256 prefix for single-flight `WriterSlot` lock matching |
 | `canonicalize_cache_key_for_request` | `http/cache/internal.goose` | Canonicalizes a request URL and scopes origin-form keys by `Host` in shared caches |
 | `compute_expires_lifetime` | `http/cache/internal.goose` | Computes freshness lifetime from `Expires` relative to `ref_sec` (RFC 9111) |
 | `compute_last_modified_heuristic` | `http/cache/internal.goose` | Computes heuristic lifetime from `Last-Modified` and `ref_sec` (RFC 9111) |

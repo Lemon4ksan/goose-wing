@@ -29,6 +29,14 @@ manually.
   spar/h1.goose stores start-line :method/:path/:authority slots with name_len =
   0, so header presence checks use quill_find_id, never quill_name.
 
+## goose-v2026.5-reflection
+
+- [http/secret.goose:25](../../http/secret.goose#L25) (`zeroize_if_secret`):
+  Goose v2026.5 has no type_is_struct guard (`fields<T>` errors on u8[..N],
+  u8[>..], and enums) and ranks `E[..N]&` equal to `T&` (ambiguous overload).
+  Nested structs containing Secret fields must define: fn zeroize_if_secret(s:
+  MyStruct&) { http::zeroize_struct_secrets(s); }
+
 ## grpc-tx-frame-cap
 
 - [grpc/server_dispatch_internal.goose:1276](../../grpc/server_dispatch_internal.goose#L1276) (`mux_tx_slice_and_consume`):
@@ -80,7 +88,7 @@ manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2574](../../grpc/server_dispatch_internal.goose#L2574) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2613](../../grpc/server_dispatch_internal.goose#L2613) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.

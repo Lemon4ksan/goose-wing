@@ -93,10 +93,14 @@ fn priority_urgency_ascii(u: u8) -> u8 {
 }
 
 // Writes RFC 9218 Priority header value: e.g. "u=3", "u=0, i".
-fn serialize_priority<B>(prio: const PriorityParam&, out: B&) {
-    out.append("u=");
-    out.push(priority_urgency_ascii(prio.urgency));
-    if prio.incremental {
-        out.append(", i");
+// Returns `false` without mutating `out` if `out` lacks capacity.
+fn serialize_priority<B>(prio: const PriorityParam&, out: B&) -> bool {
+    var tmp: u8[..8] = [];
+    guard tmp.try_append("u=") && tmp.try_push(priority_urgency_ascii(prio.urgency)) else {
+        return false;
     }
+    if prio.incremental {
+        guard tmp.try_append(", i") else { return false; }
+    }
+    return out.try_append(tmp[..]);
 }

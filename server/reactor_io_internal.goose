@@ -2395,9 +2395,9 @@ inline fn reactor_drain_tls_ep_tx(
 ) -> bool {
     var tx_all: u8[..16384] = [];
     var tx_buf: u8[8192]    = [0; 8192];
-    // Defense(tls-ep-drain-all): Drains outbound BIO until n <= 0 (bounded to 1024 iterations = 8 MiB)
+    // Defense(tls-ep-drain-all): Drains outbound BIO until n <= 0 (bounded to 4096 iterations = 32 MiB)
     // instead of stopping at 8 iterations (64 KiB) and stranding ciphertext.
-    for _ in 1024 {
+    for _ in 4096 {
         let n, dst = tls::tls_endpoint_drain_wire(ep, tx_buf[..]);
         guard dst == tls::TlsBackendStatus.Ok else { return false; }
         if n <= 0 { break; }

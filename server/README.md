@@ -670,6 +670,7 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `emit_app_pump` | `server/reactor_async_internal.goose` | `wing_server_internal` | Invokes application pump callback on host |
 | `handle_async_reactor_event` | `server/reactor_async_internal.goose` | `wing_server_internal` | Dispatches one `NetHost` event to reactor |
 | `has_complete_ws_frame` | `server/reactor_async_internal.goose` | `wing_server_internal` | Checks if buffer holds a full WebSocket frame |
+| `calc_async_tx_stall_wait_ms` | `server/reactor_async_internal.goose` | `wing_server_internal` | Bounds poll timeout by earliest TX-stall deadline |
 | `sweep_async_reactor_timeouts` | `server/reactor_async_internal.goose` | `wing_server_internal` | Closes timed-out async HTTP connections |
 | `alloc_reactor_tls_hs_slot` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Allocates slot for in-progress TLS handshake |
 | `arm_slot_phase_deadline` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Sets phase timeout tick for an SoA slot |

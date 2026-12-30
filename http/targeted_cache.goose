@@ -22,7 +22,8 @@ import http.ext_internal;
 
 namespace http_internal = wing_http_internal;
 
-// RFC 9213 Section 2.2: Cache Behavior - Match either an exact targeted header field name or `<target_name>-cache-control`.
+// RFC 9213 Section 2.2: Cache Behavior - Match `<target_name>-cache-control` first for bare
+// target prefixes so unrelated headers (e.g. `Fastly: enabled`) cannot shadow targeted directives.
 fn check_target_cache_control(
     map:         const HeaderMap&,
     target_name: const u8[:],
@@ -33,17 +34,27 @@ fn check_target_cache_control(
           !target_name.eq_ascii_fold("cache-control") else {
         return false;
     }
-    if is_valid_header_name(target_name) && has_header(map, target_name) {
+    let is_full_hdr = target_name.ends_with_fold("-cache-control") ||
+        target_name.eq_ascii_fold("surrogate-control");
+    if is_full_hdr && is_valid_header_name(target_name) && has_header(map, target_name) {
         if http_internal::parse_named_cache_control(map, target_name, cc) {
             return true;
         }
     }
-    guard !target_name.ends_with_fold("-cache-control") && target_name.len <= 48 else {
-        return false;
+    if !target_name.ends_with_fold("-cache-control") && target_name.len <= 48 {
+        var target_hdr: u8[..64] = [];
+        guard target_hdr.try_append(target_name) && target_hdr.try_append("-cache-control") else {
+            return false;
+        }
+        if http_internal::parse_named_cache_control(map, target_hdr[..], cc) {
+            return true;
+        }
     }
-    var target_hdr: u8[..64] = [];
-    guard target_hdr.try_append(target_name) && target_hdr.try_append("-cache-control") else { return false; }
-    return http_internal::parse_named_cache_control(map, target_hdr[..], cc);
+    if !is_full_hdr && target_name.contains_byte('-') &&
+        is_valid_header_name(target_name) && has_header(map, target_name) {
+        return http_internal::parse_named_cache_control(map, target_name, cc);
+    }
+    return false;
 }
 
 // Parses targeted Cache-Control headers (RFC 9213 Section 2).

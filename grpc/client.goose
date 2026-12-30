@@ -752,7 +752,8 @@ fn calc_remaining_deadline_ms(deadline_mono_ns: u64) -> u32, bool {
     let now_ns = core::as_nanos(core::monotonic_now());
     guard now_ns <= deadline_mono_ns else { return 0, false; }
     let rem_ns = deadline_mono_ns - now_ns;
-    return max(1, (rem_ns + 999999) / 1000000) as u32, true;
+    let rem_ms = max(1, goose_core::add_sat_u64(rem_ns, 999999) / 1000000);
+    return min(rem_ms, 0xFFFFFFFF) as u32, true;
 }
 
 fn calc_stream_step_timeout_ms(stream: const ClientStream&, fallback_ms: u32 = 5000) -> u32, bool {
@@ -1198,6 +1199,42 @@ inline fn drain_queued_cli_mux_headers(stream: ClientStream&, initial_only: bool
     return true;
 }
 
+inline fn take_mux_raw_rx_into_stream(stream: ClientStream&) -> bool {
+    guard stream.hpack_idx >= 0 && stream.rx_buf.len == 0 else { return true; }
+    return client_internal::mux_raw_rx_take_all(stream.hpack_idx, stream.rx_buf);
+}
+
+inline fn drain_stream_rx_buf_frames(
+    conn:   net::PooledConnection&,
+    enc_dt: http2::DynamicTable&,
+    dec_dt: http2::DynamicTable&,
+    stream: ClientStream&,
+) -> bool {
+    var hdr = http2::FrameHeader { .. };
+    var pay: u8[..16384] = [];
+    for _ in 128 {
+        let ready, ok_pop = client_internal::try_pop_buffered_h2_frame(stream.rx_buf, hdr, pay);
+        guard ok_pop else { return false; }
+        if !ready { break; }
+        // Invariant(grpc-mux-drain-siblings): After END_STREAM closes this stream, keep draining
+        // trailing sibling-stream and control frames out of rx_buf so they are not stranded; credit
+        // any skipped same-stream DATA bytes toward the connection-level receive window.
+        let skip_same = stream.recv_closed && hdr.stream_id == stream.stream_id &&
+            hdr.frame_type != rfc::H2_FRAME_CONTINUATION;
+        if skip_same {
+            if hdr.frame_type == rfc::H2_FRAME_DATA && hdr.length > 0 {
+                let max_add = min(hdr.length, 0xFFFFFFFF - stream.pending_conn_wu);
+                stream.pending_conn_wu += max_add;
+            }
+            continue;
+        }
+        guard process_client_h2_stream_frame(conn, enc_dt, dec_dt, hdr, pay[..], stream) else {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn drain_buffered_client_h2_frames(
     conn:   net::PooledConnection&,
     enc_dt: http2::DynamicTable&,
@@ -1205,21 +1242,19 @@ fn drain_buffered_client_h2_frames(
     stream: ClientStream&,
 ) -> bool, bool {
     guard drain_queued_cli_mux_headers(stream, true) else { return false, true; }
-    if stream.recv_closed { return true, true; }
-    guard client_internal::mux_pop_frames_for_stream(stream.hpack_idx, stream.stream_id, stream.rx_buf) else {
-        return false, true;
-    }
-    var hdr = http2::FrameHeader { .. };
-    var pay: u8[..16384] = [];
-    for _ in 128 {
-        let ready, ok_pop = client_internal::try_pop_buffered_h2_frame(stream.rx_buf, hdr, pay);
-        guard ok_pop else { return false, true; }
-        if !ready { break; }
-        guard process_client_h2_stream_frame(conn, enc_dt, dec_dt, hdr, pay[..], stream) else {
+    guard drain_stream_rx_buf_frames(conn, enc_dt, dec_dt, stream) else { return false, true; }
+    // Invariant(grpc-mux-drain-order): Pop and process older complete queued frames before
+    // taking any handed-off raw tail into rx_buf so a partial frame cannot eat another frame's bytes.
+    if !stream.recv_closed && stream.rx_buf.len == 0 {
+        guard client_internal::mux_pop_frames_for_stream(stream.hpack_idx, stream.stream_id, stream.rx_buf) else {
             return false, true;
         }
-        if stream.recv_closed {
-            return true, true;
+        guard drain_stream_rx_buf_frames(conn, enc_dt, dec_dt, stream) else { return false, true; }
+    }
+    if stream.rx_buf.len == 0 {
+        guard take_mux_raw_rx_into_stream(stream) else { return false, true; }
+        if stream.rx_buf.len > 0 {
+            guard drain_stream_rx_buf_frames(conn, enc_dt, dec_dt, stream) else { return false, true; }
         }
     }
     guard drain_queued_cli_mux_headers(stream, false) else { return false, true; }
@@ -1371,6 +1406,10 @@ inline fn read_client_h2_step(
     let rem_ms, ok_dl = calc_stream_step_timeout_ms(stream, ka_ms);
     if !ok_dl {
         stream.status = StatusCode.DeadlineExceeded;
+        return ClientReadStepStatus.Error;
+    }
+    guard take_mux_raw_rx_into_stream(stream) else {
+        stream.status = StatusCode.Internal;
         return ClientReadStepStatus.Error;
     }
     var scratch: u8[4096] = [0; 4096];
@@ -1588,6 +1627,18 @@ inline fn send_window_wait_deadline_ns(stream: const ClientStream&) -> u64 {
     return goose_core::add_sat_u64(core::as_nanos(core::monotonic_now()), SEND_WINDOW_STALL_TIMEOUT_NS);
 }
 
+inline fn apply_queued_client_stream_window(stream: ClientStream&) -> bool {
+    let q_wu = client_internal::mux_take_stream_window(stream.hpack_idx, stream.stream_id);
+    guard q_wu > 0 else { return true; }
+    guard stream.stream_send_window <= rfc::H2_MAX_WINDOW_SIZE - q_wu else {
+        stream.status = StatusCode.Internal;
+        stream.retire_conn = true;
+        return false;
+    }
+    stream.stream_send_window += q_wu;
+    return true;
+}
+
 inline fn wait_for_client_send_window(
     conn:   net::PooledConnection&,
     enc_dt: http2::DynamicTable&,
@@ -1600,7 +1651,24 @@ inline fn wait_for_client_send_window(
             stream.status = StatusCode.DeadlineExceeded;
             return false;
         }
+        guard apply_queued_client_stream_window(stream) else { return false; }
         if min(stream.stream_send_window, conn.h2_peer_conn_send_window) > 0 { return true; }
+        let prev_rx_len = stream.rx_buf.len;
+        let prev_cwin = conn.h2_peer_conn_send_window;
+        let prev_swin = stream.stream_send_window;
+        let ok_dr, _ = drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, stream);
+        guard ok_dr else {
+            mark_client_stream_recv_failed(conn, stream);
+            return false;
+        }
+        guard apply_queued_client_stream_window(stream) else { return false; }
+        if stream.recv_closed { return false; }
+        if min(stream.stream_send_window, conn.h2_peer_conn_send_window) > 0 ||
+            stream.rx_buf.len < prev_rx_len ||
+            conn.h2_peer_conn_send_window != prev_cwin ||
+            stream.stream_send_window != prev_swin {
+            continue;
+        }
         let step = read_client_h2_step(conn, enc_dt, dec_dt, stream, 5000);
         if step == ClientReadStepStatus.Error {
             mark_client_stream_recv_failed(conn, stream);
@@ -1777,6 +1845,66 @@ fn recv_stream_message<B>(
     }
 }
 
+fn handoff_sibling_rx_on_close(
+    conn:   net::PooledConnection&,
+    stream: ClientStream&,
+) -> bool {
+    guard stream.rx_buf.len > 0 else { return true; }
+    if !stream.retire_conn && stream.hpack_idx >= 0 {
+        let enc_dt .= http2::hpack_enc_slot(stream.hpack_idx);
+        let dec_dt .= http2::hpack_dec_slot(stream.hpack_idx);
+        let ok_dr, _ = drain_buffered_client_h2_frames(conn, enc_dt, dec_dt, stream);
+        if !ok_dr {
+            stream.retire_conn = true;
+            conn.no_new_exchanges = true;
+            return false;
+        }
+    }
+    guard stream.rx_buf.len > 0 else { return true; }
+    let kept = if stream.hpack_idx >= 0 {
+        client_internal::mux_raw_rx_append(stream.hpack_idx, stream.rx_buf[..])
+    } else {
+        conn.rx_buf.try_append(stream.rx_buf[..])
+    };
+    if kept { stream.rx_buf.clear(); }
+    return kept;
+}
+
+fn pop_queued_stream_data_len(hpack_idx: i32, stream_id: u32) -> u32, bool {
+    var total: u32 = 0;
+    var hdr = http2::FrameHeader { .. };
+    var pay: u8[..16384] = [];
+    loop {
+        let found, ok_pop = client_internal::mux_pop_next_frame_for_stream(
+            hpack_idx, stream_id, hdr, pay,
+        );
+        guard ok_pop else { return 0, false; }
+        if !found { break; }
+        if hdr.frame_type == rfc::H2_FRAME_DATA {
+            total += min(hdr.length, 0xFFFFFFFF - total);
+        }
+    }
+    return total, true;
+}
+
+fn release_closing_stream_conn_window(
+    conn:   net::PooledConnection&,
+    stream: ClientStream&,
+) -> bool {
+    var conn_wu: u32 = stream.pending_conn_wu;
+    stream.pending_conn_wu = 0;
+    stream.pending_stream_wu = 0;
+    if stream.hpack_idx >= 0 && stream.stream_id > 0 {
+        let queued_wu, ok_q = pop_queued_stream_data_len(stream.hpack_idx, stream.stream_id);
+        guard ok_q else { return false; }
+        conn_wu = goose_core::add_sat_u32(conn_wu, queued_wu);
+    }
+    guard conn_wu > 0 else { return true; }
+    var wu_buf: u8[..16] = [];
+    guard wire::encode_window_update_frame(0, conn_wu, wu_buf) else { return false; }
+    return grpc_internal::send_transport_all(conn.transport, wu_buf[..]);
+}
+
 // Idempotently closes a live HTTP/2 client stream and returns or closes its pooled connection.
 fn close_client_stream(session: client::Session&, stream: ClientStream&) {
     guard stream.conn_id >= 0 else {
@@ -1802,8 +1930,20 @@ fn close_client_stream(session: client::Session&, stream: ClientStream&) {
         }
         stream.retire_conn = true;
     }
+    let has_siblings = conn.active_allocations > 1;
+    if has_siblings { stream.recv_closed = true; }
+    var handed_off = if has_siblings { handoff_sibling_rx_on_close(conn, stream) } else { stream.rx_buf.len == 0 };
+    if has_siblings && handed_off {
+        handed_off = release_closing_stream_conn_window(conn, stream);
+    }
     reset_cli_mux_hpack_headers(stream.hpack_idx, stream.stream_id);
-    if !stream.retire_conn && !conn.no_new_exchanges && stream.rx_buf.len == 0 {
+    if has_siblings && handed_off {
+        // Defense(grpc-mux-sibling-iso): Mark retiring connections no_new_exchanges and release
+        // this stream slot so active sibling streams keep their socket and queued mux headers.
+        if stream.retire_conn { conn.no_new_exchanges = true; }
+        let now_ns = core::as_nanos(core::monotonic_now()) as i64;
+        session.pool.release_connection(cid, now_ns);
+    } else if !stream.retire_conn && !conn.no_new_exchanges && handed_off {
         let now_ns = core::as_nanos(core::monotonic_now()) as i64;
         session.pool.release_connection(cid, now_ns);
     } else {

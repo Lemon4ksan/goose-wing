@@ -123,47 +123,85 @@ fn populate_missing_response_etag(res: http::Response&, memo: server::ServerComp
     );
 }
 
-fn append_vary_accept_encoding(res: http::Response&) {
+fn has_vary_token(headers: const http::HeaderMap&, token: const u8[:]) -> bool {
+    var idx = headers.inline_slots[http::SLOT_VARY as i64] as i64;
+    for _ in 128 {
+        guard idx >= 0 && idx < headers.entries.len else { break; }
+        let e .= headers.entries[idx];
+        var tok_it = goose_core::make_byte_tokenizer(http::entry_value(headers, e), ',');
+        loop {
+            let tok, ok_t = goose_core::token_next(tok_it);
+            guard ok_t else { break; }
+            if tok.trim_lws().eq_ascii_fold(token) {
+                return true;
+            }
+        }
+        idx = if e.next_idx == 0xFF { -1 } else { e.next_idx };
+    }
+    return false;
+}
+
+fn coalesce_vary_with_accept_encoding(headers: http::HeaderMap&) -> bool {
+    var joined: u8[..4096] = [];
+    guard headers.get_combined(rfc::HEADER_VARY, joined, 4096) else { return false; }
+    guard joined.try_append(", Accept-Encoding") else { return false; }
+    return http::set_or_replace(headers, rfc::HEADER_VARY, joined[..], false);
+}
+
+fn append_vary_accept_encoding(res: http::Response&) -> bool {
     let cur = http::get_inline(res.headers, http::WellKnownHeader.Vary);
     if cur.len == 0 {
-        set_known_pipeline_header(
-            res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING,
+        if res.headers.append_known_pipeline_header(
+            rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING,
             http::SLOT_VARY, 0, rfc::HASH_HDR_VARY, false,
-        );
-        return;
+        ) {
+            return true;
+        }
+        return http::append_header(res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING);
+    }
+    // Defense(vary-token-exact): Matches Vary tokens on comma boundaries across all linked entries,
+    // coalesces on full header tables, and fails closed if Accept-Encoding cannot be recorded.
+    if has_vary_token(res.headers, rfc::HEADER_ACCEPT_ENCODING) {
+        return true;
     }
     if cur == rfc::FETCH_METADATA_VARY_VALUE {
         let combined = "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Origin, Accept-Encoding";
-        if !res.headers.update_single_vary_value(combined) {
-            let _ = http::set_or_replace(res.headers, rfc::HEADER_VARY, combined, false);
-        }
-        return;
-    }
-    // Defense(vary-token-exact): Matches Vary tokens on comma boundaries and preserves header
-    // overflow safety (RFC 9111 Section 4.1).
-    var tok_it = goose_core::make_byte_tokenizer(cur, ',');
-    loop {
-        let tok, ok_t = goose_core::token_next(tok_it);
-        guard ok_t else { break; }
-        if tok.trim_lws().eq_ascii_fold(rfc::HEADER_ACCEPT_ENCODING) {
-            return;
+        if res.headers.update_single_vary_value(combined) { return true; }
+    } else {
+        var vbuf: u8[..256] = [];
+        if vbuf.try_set(cur) && vbuf.try_append(", Accept-Encoding") &&
+            res.headers.update_single_vary_value(vbuf[..]) {
+            return true;
         }
     }
-    var vbuf: u8[..256] = [];
-    if vbuf.try_set(cur) && vbuf.try_append(", Accept-Encoding") {
-        if !res.headers.update_single_vary_value(vbuf[..]) {
-            let _ = http::set_or_replace(res.headers, rfc::HEADER_VARY, vbuf[..], false);
-        }
-        return;
+    if http::append_header(res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING) {
+        return true;
     }
-    let _ = http::append_header(res.headers, rfc::HEADER_VARY, rfc::HEADER_ACCEPT_ENCODING);
+    return coalesce_vary_with_accept_encoding(res.headers);
 }
 
-fn finalize_compressed_response(res: http::Response&, encoding: const u8[:], suffix: const u8[:]) {
-    set_known_pipeline_header(
-        res.headers, rfc::HEADER_CONTENT_ENCODING, encoding,
-        http::SLOT_CONTENT_ENCODING, 0, http::HASH_HDR_CONTENT_ENCODING, false, PipelineHeaderWriteMode.Replace,
-    );
+// Defense(compress-hdr-atomic): Records Vary, Content-Encoding, Content-Length removal, and ETag
+// suffix before mutating res.body; rolls back all header edits if any step fails so a compressed
+// body is never emitted without Content-Encoding or Vary: Accept-Encoding.
+fn try_commit_compressed_response(
+    res:      http::Response&,
+    body:     const u8[:],
+    encoding: const u8[:],
+    suffix:   const u8[:],
+) -> bool {
+    let saved_headers = res.headers;
+    var committed = false;
+    defer if !committed { res.headers = saved_headers; };
+    guard append_vary_accept_encoding(res) else { return false; }
+    let ok_ce = if http::has_inline_slot(res.headers, http::SLOT_CONTENT_ENCODING) {
+        http::set_or_replace(res.headers, rfc::HEADER_CONTENT_ENCODING, encoding, false)
+    } else {
+        res.headers.append_known_pipeline_header(
+            rfc::HEADER_CONTENT_ENCODING, encoding,
+            http::SLOT_CONTENT_ENCODING, 0, http::HASH_HDR_CONTENT_ENCODING, false,
+        ) || http::set_or_replace(res.headers, rfc::HEADER_CONTENT_ENCODING, encoding, false)
+    };
+    guard ok_ce else { return false; }
     if http::get_inline(res.headers, http::WellKnownHeader.ContentLength).len > 0 {
         http::remove_header(res, rfc::HEADER_CONTENT_LENGTH);
     }
@@ -174,9 +212,13 @@ fn finalize_compressed_response(res: http::Response&, encoding: const u8[:], suf
         new_etag.append(body_etag);
         new_etag.append(suffix);
         new_etag.push('"');
-        let _ = http::set_or_replace(res.headers, rfc::HEADER_ETAG, new_etag[..], false);
+        guard http::set_or_replace(res.headers, rfc::HEADER_ETAG, new_etag[..], false) else {
+            return false;
+        }
     }
-    append_vary_accept_encoding(res);
+    guard res.body.try_set(body) else { return false; }
+    committed = true;
+    return true;
 }
 
 const COMPRESS_INLINE_BODY_MAX: i64 = 7680;
@@ -225,19 +267,22 @@ fn apply_compressed_encoding(
     if res.body.len <= COMPRESS_INLINE_BODY_MAX {
         memo.compress_scratch.clear();
         if run_compress_algo(res.body[..], memo.compress_scratch, algo, level) {
-            if algo == EgressCompressAlgo.Gzip {
-                maybe_store_gzip_memo(res.body[..], memo.compress_scratch[..], level, memo);
+            var orig_gzip: u8[..512] = [];
+            if algo == EgressCompressAlgo.Gzip && res.body.len <= 512 {
+                let _ = orig_gzip.try_set(res.body[..]);
             }
-            let _ = res.body.try_set(memo.compress_scratch[..]);
-            finalize_compressed_response(res, encoding, suffix);
+            guard try_commit_compressed_response(res, memo.compress_scratch[..], encoding, suffix) else {
+                return false;
+            }
+            if orig_gzip.len > 0 {
+                maybe_store_gzip_memo(orig_gzip[..], memo.compress_scratch[..], level, memo);
+            }
             return true;
         }
     }
     var large_scratch: u8[>..] = [];
     guard run_compress_algo(res.body[..], large_scratch, algo, level) else { return false; }
-    let _ = res.body.try_set(large_scratch[..]);
-    finalize_compressed_response(res, encoding, suffix);
-    return true;
+    return try_commit_compressed_response(res, large_scratch[..], encoding, suffix);
 }
 
 fn try_apply_gzip_memo(
@@ -251,9 +296,7 @@ fn try_apply_gzip_memo(
     guard res.body[..] == memo.gzip_src[..] else {
         return false;
     }
-    let _ = res.body.try_set(memo.gzip_dst[..]);
-    finalize_compressed_response(res, "gzip", "-gzip");
-    return true;
+    return try_commit_compressed_response(res, memo.gzip_dst[..], "gzip", "-gzip");
 }
 
 fn has_custom_header_hash(map: const http::HeaderMap&, name: const u8[:], hname: u32) -> bool {

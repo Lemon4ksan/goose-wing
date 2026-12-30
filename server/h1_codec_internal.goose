@@ -907,7 +907,7 @@ fn classify_partial_chunked_status(body_wire: const u8[:], eff_body: i64) -> ser
         running_total += csz;
         if csz == 0 { break; }
         let rem = body_wire.len - cur;
-        guard (csz as i64) <= rem - 2 && csz <= 0x7FFFFFFFFFFFFFFD else { break; }
+        guard csz <= 0x7FFFFFFFFFFFFFFD && (csz as i64) <= rem - 2 else { break; }
         cur += (csz as i64) + 2;
     }
     return server::H1WireParseStatus.Incomplete;
