@@ -212,8 +212,9 @@ fn test_h2_flow_control_and_stream_safety(t: lit::T&) {
         let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
 
         var tmp_s = client::ResponseStream { h2_stream_id: 1, .. };
-        var p_conn: u32 = 0;
-        var p_strm: u32 = 0;
+        var p_conn:        u32 = 0;
+        var p_strm:        u32 = 0;
+        var peer_strm_win: i64 = rfc::H2_DEFAULT_WINDOW_SIZE;
         var eof = false;
         var out_d: u8[>..] = [];
 
@@ -225,7 +226,7 @@ fn test_h2_flow_control_and_stream_safety(t: lit::T&) {
         };
         sub.assert_eq(
             client_internal::step_h2_realtime_frame(
-                conn, hpack_idx, hpack_enc, 1, other_hdr, "abc", tmp_s, p_conn, p_strm, eof, out_d,
+                conn, hpack_idx, hpack_enc, 1, other_hdr, "abc", tmp_s, p_conn, p_strm, peer_strm_win, eof, out_d,
             ),
             0,
             "other stream DATA queued cleanly",
@@ -241,7 +242,7 @@ fn test_h2_flow_control_and_stream_safety(t: lit::T&) {
         };
         sub.assert_eq(
             client_internal::step_h2_realtime_frame(
-                conn, hpack_idx, hpack_enc, 1, data_hdr, "ok", tmp_s, p_conn, p_strm, eof, out_d,
+                conn, hpack_idx, hpack_enc, 1, data_hdr, "ok", tmp_s, p_conn, p_strm, peer_strm_win, eof, out_d,
             ),
             1,
             "DATA+END_STREAM delivers bytes",
@@ -257,7 +258,7 @@ fn test_h2_flow_control_and_stream_safety(t: lit::T&) {
         let rst_pay: u8[4] = [0; 4];
         sub.assert_eq(
             client_internal::step_h2_realtime_frame(
-                conn, hpack_idx, hpack_enc, 1, rst_hdr, rst_pay[..], tmp_s, p_conn, p_strm, eof, out_d,
+                conn, hpack_idx, hpack_enc, 1, rst_hdr, rst_pay[..], tmp_s, p_conn, p_strm, peer_strm_win, eof, out_d,
             ),
             -1,
             "RST_STREAM terminates realtime receive loop",
