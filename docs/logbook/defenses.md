@@ -556,7 +556,7 @@ manually.
 
 ## continuation-flood
 
-- [client/session/h1_h2_internal.goose:1419](../../client/session/h1_h2_internal.goose#L1419) (`process_h2_continuation_frame`):
+- [client/session/h1_h2_internal.goose:1428](../../client/session/h1_h2_internal.goose#L1428) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
 - [grpc/server_dispatch_internal.goose:1822](../../grpc/server_dispatch_internal.goose#L1822) (`process_one_mux_frame`):
@@ -1174,7 +1174,7 @@ manually.
 
 ## h1-1xx-cap
 
-- [client/session/response_stream_internal.goose:428](../../client/session/response_stream_internal.goose#L428):
+- [client/session/response_stream_internal.goose:430](../../client/session/response_stream_internal.goose#L430):
   Cap consecutive interim 1xx responses at 5 (RFC 9110 Section 15.2).
 - [wire/h1_exchange.goose:1114](../../wire/h1_exchange.goose#L1114) (`execute_h1_exchange`):
   Bounds consecutive interim 1xx responses to 5 (6 iterations) and forbids TE/CL
@@ -1305,7 +1305,7 @@ manually.
 
 ## h2-1xx-cap
 
-- [client/session/h1_h2_internal.goose:1320](../../client/session/h1_h2_internal.goose#L1320) (`apply_initial_h2_response_headers`):
+- [client/session/h1_h2_internal.goose:1329](../../client/session/h1_h2_internal.goose#L1329) (`apply_initial_h2_response_headers`):
   Bounds consecutive interim 1xx responses to 5 via
   http::validate_informational_response_count; without it a peer can stream
   unlimited 1xx header blocks until the read deadline expires (RFC 9110 Section
@@ -1313,7 +1313,7 @@ manually.
 
 ## h2-batch-auth-iso
 
-- [client/session/h1_h2_internal.goose:3337](../../client/session/h1_h2_internal.goose#L3337):
+- [client/session/h1_h2_internal.goose:3346](../../client/session/h1_h2_internal.goose#L3346):
   Partition batch multiplexing by socket_auth_binding so differing
   Authorization/Proxy-Authorization headers never share one H2 socket.
 
@@ -1366,7 +1366,7 @@ manually.
 
 ## h2-fc-buffered-first
 
-- [client/session/h1_h2_internal.goose:2026](../../client/session/h1_h2_internal.goose#L2026):
+- [client/session/h1_h2_internal.goose:2035](../../client/session/h1_h2_internal.goose#L2035):
   Drain already-buffered frames in rx_accum before blocking on recv_slice so an
   early END_STREAM or WINDOW_UPDATE already read cannot stall until timeout.
 
@@ -1379,7 +1379,7 @@ manually.
 
 ## h2-frame-validation
 
-- [client/session/h1_h2_internal.goose:1584](../../client/session/h1_h2_internal.goose#L1584) (`process_h2_non_stream_frame`):
+- [client/session/h1_h2_internal.goose:1593](../../client/session/h1_h2_internal.goose#L1593) (`process_h2_non_stream_frame`):
   Rejects PUSH_PROMISE, validates stream-ID frame association, checks GOAWAY
   last_stream_id >= stream_id on the active stream, guards WINDOW_UPDATE against
   zero and 31-bit overflow, and queues frames only for odd stream IDs <
@@ -1424,6 +1424,13 @@ manually.
   Passes sess.conn.max_header_list_size to decode_hpack_to_map instead of a
   literal 16384; removing ignores server max_header_bytes settings.
 
+## h2-mux-win-cap
+
+- [client/session/h1_h2_internal.goose:573](../../client/session/h1_h2_internal.goose#L573) (`H2_MUX_MAX_WIN_ENTRIES_PER_SLOT`):
+  Bounds retained per-slot WINDOW_UPDATE entries so a peer cycling stream IDs
+  cannot grow g_h2_mux_wins without bound while existing entries still update in
+  place.
+
 ## h2-no-end-stream-wu
 
 - [server/h2_mux_frames_internal.goose:662](../../server/h2_mux_frames_internal.goose#L662) (`replenish_ingress_data_windows`):
@@ -1439,7 +1446,7 @@ manually.
 
 ## h2-pseudo-validate
 
-- [client/session/h1_h2_internal.goose:933](../../client/session/h1_h2_internal.goose#L933):
+- [client/session/h1_h2_internal.goose:942](../../client/session/h1_h2_internal.goose#L942):
   Enforce RFC 9113 Section 8.3.1 / RFC 8441 Section 4 validation on custom
   pseudo_header_order presets matching wire::encode_hpack_pseudo_fields.
 
@@ -1478,13 +1485,13 @@ manually.
 
 ## h2-rx-prepend
 
-- [client/session/h1_h2_internal.goose:1871](../../client/session/h1_h2_internal.goose#L1871) (`prepend_h2_buffered_rx`):
+- [client/session/h1_h2_internal.goose:1880](../../client/session/h1_h2_internal.goose#L1880) (`prepend_h2_buffered_rx`):
   Prepends earlier queued/raw/residual bytes ahead of newly read socket bytes so
   frame order stays intact across flow-control waits and recv entry.
 
 ## h2-server-push-reject
 
-- [client/session/h1_h2_internal.goose:1198](../../client/session/h1_h2_internal.goose#L1198) (`apply_h2_server_setting`):
+- [client/session/h1_h2_internal.goose:1207](../../client/session/h1_h2_internal.goose#L1207) (`apply_h2_server_setting`):
   Rejects ENABLE_PUSH != 0 (client disables push in preface), bounds
   INITIAL_WINDOW_SIZE <= H2_MAX_WINDOW_SIZE and MAX_FRAME_SIZE to [16384,
   16777215], clamps MAX_CONCURRENT_STREAMS to 100 (retiring on 0), and records
@@ -2048,7 +2055,7 @@ manually.
 
 ## masque-ipv6-encode
 
-- [client/session/realtime_internal.goose:1581](../../client/session/realtime_internal.goose#L1581) (`encode_masque_target_host`):
+- [client/session/realtime_internal.goose:1585](../../client/session/realtime_internal.goose#L1585) (`encode_masque_target_host`):
   Strips IPv6 brackets, validates syntax, rejects zone IDs, and encodes ':' as
   %3A per RFC 9298 Section 2; removing emits unencoded IPv6 literals rejected by
   proxies.
@@ -2287,7 +2294,7 @@ manually.
 
 ## pool-poisoning
 
-- [client/session/h1_h2_internal.goose:752](../../client/session/h1_h2_internal.goose#L752) (`dispatch_pooled_h1_hop`):
+- [client/session/h1_h2_internal.goose:761](../../client/session/h1_h2_internal.goose#L761) (`dispatch_pooled_h1_hop`):
   Returns an HTTP/1.x socket to the pool only when keep_alive holds, http1_0 is
   off, the response is HTTP/1.x and not 101 Switching Protocols, rx_buf is
   empty, and source_exhausted is false. Otherwise defer closes the socket so
@@ -3011,7 +3018,7 @@ manually.
 
 ## stream-proxy-hdr-strip
 
-- [client/session/response_stream_internal.goose:1863](../../client/session/response_stream_internal.goose#L1863):
+- [client/session/response_stream_internal.goose:1865](../../client/session/response_stream_internal.goose#L1865):
   Strips Proxy-Authorization and hop-by-hop headers before proxied stream hops.
 
 ## stream-reader-framing
@@ -3190,10 +3197,10 @@ manually.
 
 ## tunnel-cred-strip
 
-- [client/session/h1_h2_internal.goose:2814](../../client/session/h1_h2_internal.goose#L2814) (`mux_open_pending_streams`):
+- [client/session/h1_h2_internal.goose:2823](../../client/session/h1_h2_internal.goose#L2823) (`mux_open_pending_streams`):
   Strips Proxy-Authorization and hop-by-hop headers on tunneled batch HTTP/2
   requests before encoding HEADERS frames (RFC 9110 Section 7.6.1).
-- [client/session/h1_h2_internal.goose:3199](../../client/session/h1_h2_internal.goose#L3199):
+- [client/session/h1_h2_internal.goose:3208](../../client/session/h1_h2_internal.goose#L3208):
   Strip Proxy-Authorization and hop-by-hop headers (RFC 9110 Section 7.6.1).
 
 ## tx-out-rollback
@@ -3385,7 +3392,7 @@ manually.
 
 ## ws-recv-bounds
 
-- [client/session/realtime_internal.goose:1381](../../client/session/realtime_internal.goose#L1381):
+- [client/session/realtime_internal.goose:1385](../../client/session/realtime_internal.goose#L1385):
   Enforce overall deadline and control/fragment caps matching
   realtime::ws_recv_frame so H3 epoll timeouts and ping floods cannot spin
   indefinitely.

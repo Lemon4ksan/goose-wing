@@ -570,17 +570,26 @@ fn mux_pop_next_frame_for_stream<B>(
     return found, ok_pop;
 }
 
+// Defense(h2-mux-win-cap): Bounds retained per-slot WINDOW_UPDATE entries so a peer cycling
+// stream IDs cannot grow g_h2_mux_wins without bound while existing entries still update in place.
+const H2_MUX_MAX_WIN_ENTRIES_PER_SLOT: i64 = 1024;
+
 fn mux_add_stream_window(hpack_idx: i32, stream_id: u32, delta: i64) {
     guard hpack_idx >= 0 && hpack_idx < http2::MAX_POOLED_HPACK_SLOTS && stream_id > 0 && delta > 0 else {
         return;
     }
     let slot16 = hpack_idx as i16;
+    var slot_entries: i64 = 0;
     for &w in g_h2_mux_wins {
-        if w.slot == slot16 && w.sid == stream_id {
-            w.delta = if w.delta <= goose_core::I64_MAX - delta { w.delta + delta } else { goose_core::I64_MAX };
-            return;
+        if w.slot == slot16 {
+            if w.sid == stream_id {
+                w.delta = if w.delta <= goose_core::I64_MAX - delta { w.delta + delta } else { goose_core::I64_MAX };
+                return;
+            }
+            slot_entries += 1;
         }
     }
+    guard slot_entries < H2_MUX_MAX_WIN_ENTRIES_PER_SLOT else { return; }
     g_h2_mux_wins.push(H2MuxWinEntry { slot: slot16, sid: stream_id, delta: delta });
 }
 
