@@ -1799,6 +1799,7 @@ fn test_proxy_cache_h2_extended_connect_seams() {
     g_seam_session = client::Client { .. };
     g_seam_session.virtual_clock_us = 1000000;
     g_seam_session.enable_cache = true;
+    g_seam_session.ssrf_guard.enabled = false;
     let parsed_root, _ = url::parse("http://127.0.0.1:18080");
     var req_root = http::new_request("GET", "http://127.0.0.1:18080");
     var cached_resp = http::Response { status_code: 200, .. };
