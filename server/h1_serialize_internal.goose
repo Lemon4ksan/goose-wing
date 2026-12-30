@@ -382,11 +382,11 @@ inline fn try_serialize_fast_200_hdr_block<B>(
         pos = 16;
         let n = goose_core::fast_u64toa(body_len as u64, tail[pos..]);
         guard n > 0 && n <= 20 else { return false; }
-        pos += n;
-        guard pos >= 0 && pos + 1 < 112 else { return false; }
-        tail[pos] = '\r';
-        tail[pos + 1] = '\n';
-        pos += 2;
+        let cr = pos + n;
+        let cr_end = cr + 2;
+        guard cr >= 0 && cr <= cr_end && cr_end <= 112 else { return false; }
+        tail[cr..cr_end].copy_from("\r\n");
+        pos = cr_end;
     }
     if ct_line.len > 0 {
         let next = pos + ct_line.len;

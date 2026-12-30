@@ -1215,7 +1215,7 @@ manually.
 - [server/h1_codec.goose:250](../../server/h1_codec.goose#L250) (`parse_http1_wire_response`):
   Guards hdr_end + 4 <= 8192 before slicing header end; removing accepts
   oversized response headers.
-- [server/h1_serialize_internal.goose:409](../../server/h1_serialize_internal.goose#L409) (`try_serialize_http1_fast_single_ct`):
+- [server/h1_serialize_internal.goose:410](../../server/h1_serialize_internal.goose#L410) (`try_serialize_http1_fast_single_ct`):
   Verifies entry 0 is Content-Type before fast-path emission; removing emits
   wrong header names when another header occupies slot 0.
 
