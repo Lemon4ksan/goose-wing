@@ -614,6 +614,7 @@ fn test_1448_h2_rt_window_and_frag() {
         conn_id:            77,
         h2_stream_id:       3,
         h2_peer_stream_win: 1000,
+        h2_hpack_slot:      0,
         ..
     };
     client_internal::g_live_masque_slots[m_sib_i].value = client_internal::LiveMasqueSlot {
@@ -621,6 +622,25 @@ fn test_1448_h2_rt_window_and_frag() {
         conn_id:            77,
         h2_stream_id:       5,
         h2_peer_stream_win: 2000,
+        h2_hpack_slot:      0,
+        ..
+    };
+    // Cross-session slot sharing conn_id == 77 but different h2_hpack_slot == 1 must NOT be touched.
+    let ws_other_h, ok_ws_other = client_internal::alloc_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs,
+    );
+    assert(ok_ws_other);
+    defer client_internal::release_live_rt_slot(
+        client_internal::g_live_ws_slots, client_internal::g_live_ws_fs, ws_other_h,
+    );
+    let ws_other_i = core::nest_lookup(client_internal::g_live_ws_slots[..], ws_other_h);
+    assert(ws_other_i >= 0);
+    client_internal::g_live_ws_slots[ws_other_i].value = client_internal::LiveWsSlot {
+        mode:               client_internal::LIVE_MODE_H2,
+        conn_id:            77,
+        h2_stream_id:       3,
+        h2_peer_stream_win: 9000,
+        h2_hpack_slot:      1,
         ..
     };
     // SETTINGS: INITIAL_WINDOW_SIZE (0x0004) = 66535 (+1000 over default 65535).
@@ -640,6 +660,20 @@ fn test_1448_h2_rt_window_and_frag() {
     assert(strm_win == 2000);
     assert(client_internal::g_live_ws_slots[ws_sib_i].value.h2_peer_stream_win == 2000);
     assert(client_internal::g_live_masque_slots[m_sib_i].value.h2_peer_stream_win == 3000);
+    assert(client_internal::g_live_ws_slots[ws_other_i].value.h2_peer_stream_win == 9000);
+
+    // Sibling WINDOW_UPDATE (stream 3) received while stepping stream 1 is credited into mux table.
+    let sib_wu_pay: u8[4] = [0x00, 0x00, 0x04, 0xD2]; // 1234
+    let sib_wu_hdr = http2::FrameHeader {
+        length:     4,
+        frame_type: rfc::H2_FRAME_WINDOW_UPDATE,
+        flags:      0,
+        stream_id:  3,
+    };
+    assert(client_internal::step_h2_realtime_frame(
+        conn, 0, enc, 1, sib_wu_hdr, sib_wu_pay[..], tmp_s, p_conn, p_strm, strm_win, eof, set_out_d,
+    ) == 0);
+    assert(client_internal::mux_take_stream_window(0, 3) == 1234);
 
     // Pre-queue peer DATA ("PEER") + stream WINDOW_UPDATE (+48000 -> 50000) so sending 40000 B
     // pumps through flow control, preserves peer DATA in rx_out, and fragments into 2000 + 16384 + 16384 + 5232.
@@ -648,10 +682,12 @@ fn test_1448_h2_rt_window_and_frag() {
     let wu_pay: u8[4] = [0x00, 0x00, 0xBB, 0x80]; // 48000
     append_h2_frame(peer_frames, rfc::H2_FRAME_WINDOW_UPDATE, 0, 1, wu_pay[..]);
     assert(h2_rx.try_set(peer_frames[..]));
+    var tx_broken = false;
     // First send drains initial 2000 B window, then pumps h2_rx ("PEER" + WU +48000), then sends remaining 38000 B.
     assert(client_internal::send_h2_realtime_data_frames(
-        conn, 1, 500, h2_rx, p_conn, p_strm, strm_win, eof, rx_out, payload[..],
+        conn, 1, 500, h2_rx, p_conn, p_strm, strm_win, eof, tx_broken, rx_out, payload[..],
     ));
+    assert(!tx_broken);
     assert(rx_out[..] == "PEER");
     assert(conn.h2_peer_conn_send_window == 10000);
     assert(strm_win == 10000);
@@ -679,6 +715,70 @@ fn test_1448_h2_rt_window_and_frag() {
     assert(d_idx == 4);
     assert(counts[0] == 2000 && counts[1] == 16384 && counts[2] == 16384 && counts[3] == 5232);
     assert(off == total_rx);
+
+    // Mid-send SETTINGS_MAX_FRAME_SIZE decrease is respected after window-wait pump.
+    var vp_a, vp_b, ok_vp = net::open_virtual_pipe_pair();
+    assert(ok_vp);
+    defer vp_a.close();
+    defer vp_b.close();
+    assert(client_internal::ensure_h2_mux_slot(2));
+    client_internal::mux_reset_slot(2);
+    client_internal::g_h2_mux_peer_max_frame[2] = 32768;
+    var mc = net::PooledConnection {
+        conn_id:                  88,
+        transport:                vp_a,
+        protocol:                 net::NegotiatedProtocol.Http2,
+        hpack_slot:               2,
+        h2_peer_conn_send_window: 65535,
+        ..
+    };
+    var mf_swin:   i64         = 0;
+    var mf_h2_rx:  u8[..65536] = [];
+    var mf_rx_out: u8[..65536] = [];
+    var mf_pc:     u32         = 0;
+    var mf_ps:     u32         = 0;
+    var mf_eof = false;
+    var mf_broken = false;
+    // Lower peer MAX_FRAME_SIZE to 16384 and grant 1000 B window during wait.
+    let dec_set:  u8[6] = [0x00, 0x05, 0x00, 0x00, 0x40, 0x00]; // MAX_FRAME_SIZE = 16384
+    let small_wu: u8[4] = [0x00, 0x00, 0x03, 0xE8]; // 1000
+    append_h2_frame(mf_h2_rx, rfc::H2_FRAME_SETTINGS, 0, 0, dec_set[..]);
+    append_h2_frame(mf_h2_rx, rfc::H2_FRAME_WINDOW_UPDATE, 0, 1, small_wu[..]);
+    var p_1000: u8[1000] = [0x5A; 1000];
+    assert(client_internal::send_h2_realtime_data_frames(
+        mc, 1, 200, mf_h2_rx, mf_pc, mf_ps, mf_swin, mf_eof, mf_broken, mf_rx_out, p_1000[..],
+    ));
+    assert(client_internal::g_h2_mux_peer_max_frame[2] == 16384);
+    assert(!mf_broken && mf_swin == 0);
+    var drain_mf: u8[2048] = [0; 2048];
+    let _ = vp_b.recv_slice(drain_mf[..], 200);
+
+    // off == 0 timeout stays retryable (tx_broken remains false).
+    var empty_rx: u8[..65536] = [];
+    assert(!client_internal::send_h2_realtime_data_frames(
+        mc, 1, 30, empty_rx, mf_pc, mf_ps, mf_swin, mf_eof, mf_broken, mf_rx_out, "abc",
+    ));
+    assert(!mf_broken);
+
+    // Partial write (off > 0) followed by window-wait timeout sets tx_broken, emits RST_STREAM,
+    // and rejects subsequent sends even after credit is restored.
+    mf_swin = 2;
+    assert(!client_internal::send_h2_realtime_data_frames(
+        mc, 1, 30, empty_rx, mf_pc, mf_ps, mf_swin, mf_eof, mf_broken, mf_rx_out, "abcd",
+    ));
+    assert(mf_broken);
+    var rst_rx: u8[64] = [0; 64];
+    let got_rst = vp_b.recv_slice(rst_rx[..], 200);
+    assert(got_rst == 24); // DATA(9+2=11) + RST_STREAM(9+4=13)
+    let df_h, df_e = http2::parse_frame_header(rst_rx[0..11]);
+    let rf_h, rf_e = http2::parse_frame_header(rst_rx[11..24]);
+    assert(df_e == rfc::H2_ERR_NO_ERROR && df_h.frame_type == rfc::H2_FRAME_DATA && df_h.length == 2);
+    assert(rf_e == rfc::H2_ERR_NO_ERROR && rf_h.frame_type == rfc::H2_FRAME_RST_STREAM && rf_h.stream_id == 1);
+    mf_swin = 65535;
+    assert(!client_internal::send_h2_realtime_data_frames(
+        mc, 1, 200, empty_rx, mf_pc, mf_ps, mf_swin, mf_eof, mf_broken, mf_rx_out, "after",
+    ));
+
     print("regress_1448_h2_rt_window_and_frag: ok\n");
 }
 

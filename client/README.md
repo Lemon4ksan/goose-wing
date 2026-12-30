@@ -357,6 +357,7 @@ invoked by sibling files):
 | `execute_h2_batch` | `client/session/h1_h2_internal.goose` | `wing_client_internal` | Drives batched concurrent HTTP/2 client requests |
 | `get_h2_local_max_frame` | `client/session/h1_h2_internal.goose` | `wing_client_internal` | Returns local HTTP/2 max frame size for pool slot |
 | `mark_client_h2_preface_sent` | `client/session/h1_h2_internal.goose` | `wing_client_internal` | Records client HTTP/2 connection preface sent |
+| `mux_add_stream_window` | `client/session/h1_h2_internal.goose` | `wing_client_internal` | Buffers stream-window delta in sidecar |
 | `mux_pop_next_frame_for_stream` | `client/session/h1_h2_internal.goose` | `wing_client_internal` | Pops next queued mux frame for one stream ID |
 | `mux_queue_other_stream_frame` | `client/session/h1_h2_internal.goose` | `wing_client_internal` | Queues demuxed frame belonging to another stream |
 | `mux_raw_rx_append` | `client/session/h1_h2_internal.goose` | `wing_client_internal` | Appends raw RX bytes into slot sidecar buffer |

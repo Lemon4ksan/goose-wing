@@ -1458,16 +1458,23 @@ manually.
 
 ## h2-rt-flow-ctrl
 
-- [client/session/realtime_internal.goose:1003](../../client/session/realtime_internal.goose#L1003) (`send_h2_realtime_data_frames`):
-  Sends DATA in chunks bounded by peer send windows and g_h2_mux_peer_max_frame
-  (capped at 65520 B), pumping incoming H2 frames when either window <= 0 while
-  preserving received peer DATA bytes into rx_data_out.
+- [client/session/realtime_internal.goose:1031](../../client/session/realtime_internal.goose#L1031) (`send_h2_realtime_data_frames`):
+  Sends DATA in chunks bounded by peer send windows and live
+  g_h2_mux_peer_max_frame (capped at 65520 B), pumping incoming H2 frames when
+  either window <= 0 while preserving received peer DATA bytes into rx_data_out.
+
+## h2-rt-partial-tx
+
+- [client/session/realtime_internal.goose:1016](../../client/session/realtime_internal.goose#L1016) (`fail_h2_rt_partial_tx`):
+  Aborts a truncated H2 WS/MASQUE message permanently once any chunk has already
+  hit the wire (off > 0); failures at off == 0 stay retryable.
 
 ## h2-rt-win-sync
 
-- [client/session/realtime_internal.goose:885](../../client/session/realtime_internal.goose#L885) (`apply_h2_rt_initial_window_delta`):
-  Applies SETTINGS_INITIAL_WINDOW_SIZE delta to active stream once and to all
-  other active WS/MASQUE H2 slots sharing conn_id (RFC 9113 Section 6.9.2).
+- [client/session/realtime_internal.goose:894](../../client/session/realtime_internal.goose#L894) (`apply_h2_rt_initial_window_delta`):
+  Applies SETTINGS_INITIAL_WINDOW_SIZE delta to active stream once and to
+  sibling WS/MASQUE H2 slots sharing both conn_id and global hpack_idx (RFC 9113
+  §6.9.2).
 
 ## h2-rx-prepend
 
@@ -2041,7 +2048,7 @@ manually.
 
 ## masque-ipv6-encode
 
-- [client/session/realtime_internal.goose:1533](../../client/session/realtime_internal.goose#L1533) (`encode_masque_target_host`):
+- [client/session/realtime_internal.goose:1581](../../client/session/realtime_internal.goose#L1581) (`encode_masque_target_host`):
   Strips IPv6 brackets, validates syntax, rejects zone IDs, and encodes ':' as
   %3A per RFC 9298 Section 2; removing emits unencoded IPv6 literals rejected by
   proxies.
@@ -3353,7 +3360,7 @@ manually.
 
 ## ws-nonce-csprng
 
-- [client/session/realtime_internal.goose:172](../../client/session/realtime_internal.goose#L172) (`prepare_ws_upgrade_request`):
+- [client/session/realtime_internal.goose:176](../../client/session/realtime_internal.goose#L176) (`prepare_ws_upgrade_request`):
   Generates each Sec-WebSocket-Key from CSPRNG/sim_rng, fails closed on RNG
   error, and zeroizes the 16B nonce; removing produces predictable static
   handshake keys.
@@ -3371,14 +3378,14 @@ manually.
 
 ## ws-proxy-hdr-strip
 
-- [client/session/realtime_internal.goose:636](../../client/session/realtime_internal.goose#L636) (`strip_ws_proxy_headers`):
+- [client/session/realtime_internal.goose:640](../../client/session/realtime_internal.goose#L640) (`strip_ws_proxy_headers`):
   Strips Proxy-Authorization, Proxy-Connection, and non-Upgrade hop-by-hop
   headers while keeping Connection: Upgrade and Upgrade: websocket for RFC 6455
   handshake.
 
 ## ws-recv-bounds
 
-- [client/session/realtime_internal.goose:1333](../../client/session/realtime_internal.goose#L1333):
+- [client/session/realtime_internal.goose:1381](../../client/session/realtime_internal.goose#L1381):
   Enforce overall deadline and control/fragment caps matching
   realtime::ws_recv_frame so H3 epoll timeouts and ping floods cannot spin
   indefinitely.
@@ -3418,7 +3425,7 @@ manually.
 
 ## ws-subproto-exact
 
-- [client/session/realtime_internal.goose:275](../../client/session/realtime_internal.goose#L275) (`validate_ws_101_response`):
+- [client/session/realtime_internal.goose:279](../../client/session/realtime_internal.goose#L279) (`validate_ws_101_response`):
   Rejects comma-joined or case-mismatched Sec-WebSocket-Protocol tokens via
   exact has_subprotocol_token; removing violates RFC 6455 Section 4.2.2.
 
