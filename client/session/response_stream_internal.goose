@@ -555,6 +555,9 @@ fn open_h1_response_stream(
     out_stream: client::ResponseStream&,
 ) -> http::Error {
     var hop_req = http::Request { .. };
+    defer if hop_req.body.len > 0 {
+        core::secure_zeroize_slice(hop_req.body[..]);
+    };
     let _ = hop_req.method.try_set(ctx.current_method[..]);
     hop_req.url = copy(url_val.href);
     http::copy_headers(ctx.headers, hop_req.headers);
@@ -1386,10 +1389,10 @@ fn handle_h2_body_stream_frame(
             conn, stream, hdr, pay, stream.read_timeout_ms, signal, frag,
         );
         guard !ab_blk else { return 0, client::ResponseStreamReadStatus.Aborted, true; }
-        var pseudo = http2::PseudoHeaders { .. };
+        var pseudo = http2::PseudoHeaders { is_trailer: true, .. };
         let derr = wire::decode_hpack_to_map(hpack_dec, frag[..], pseudo, stream.trailers, 65535, true);
         let is_end = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
-        guard ok_blk && derr == rfc::H2_ERR_NO_ERROR && is_end &&
+        guard ok_blk && derr == rfc::H2_ERR_NO_ERROR && !pseudo.has_status && is_end &&
             h2_stream_content_length_ok(stream, true) else {
             stream.h2_retire_conn = true;
             return 0, client::ResponseStreamReadStatus.Error, true;
@@ -1918,6 +1921,9 @@ fn open_stream_with_pipeline(
     guard http::ok(prep0) else { return prep0; }
 
     var ctx = init_execution_context(session, req, url_val);
+    defer if req.is_secret_body {
+        core::secure_zeroize_slice(ctx.body[..]);
+    };
     var noop = wire::NoOpStage { .. };
     for _ in 32 {
         guard !signal.aborted else { return make_abort_error(signal); }
@@ -2409,6 +2415,9 @@ fn execute_file_upload_internal(
     guard http::ok(prep_err) else { return http::Response { .. }, prep_err; }
 
     var ctx = init_execution_context(session, req, url_val);
+    defer if req.is_secret_body {
+        core::secure_zeroize_slice(ctx.body[..]);
+    };
     var samesite_eval = cookie::SameSiteCookieContext { .. };
     var pre_resp = http::Response { .. };
     var pre_err = http::Error { .. };

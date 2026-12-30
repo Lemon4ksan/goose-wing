@@ -208,6 +208,14 @@ fn h3_quic_record_uni_stream(
     guard idx >= 0 && idx < st.uni_rx.len else { return; }
     let u .= st.uni_rx[idx];
     let end_off = goose_core::add_sat_u64(offset, data.len as u64);
+    guard !u.fin || end_off <= u.final_size else {
+        st.protocol_error = true;
+        return;
+    }
+    guard !fin || ((!u.fin || end_off == u.final_size) && end_off >= (u.buf.len as u64)) else {
+        st.protocol_error = true;
+        return;
+    }
     if data.len > 0 {
         guard end_off <= (u.buf.cap as u64) && end_off <= st.rx_data_window else {
             st.protocol_error = true;
@@ -970,10 +978,53 @@ fn h3_ep_recv_dgrams(slot: H3PooledEndpointSlot&, wait_ms: i32, now_ns: u64) -> 
     return accepted;
 }
 
+fn h3_ep_feed_chunk_bounded(
+    slot:          H3PooledEndpointSlot&,
+    stream_id:     u64,
+    is_bidi:       bool,
+    data:          const u8[:],
+    out_fin:       bool,
+    drain_sid:     u64,
+    has_drain_sid: bool,
+    out_body:      u8[>..]&,
+    max_body:      i64,
+) -> bool {
+    if data.len == 0 {
+        guard !out_fin else {
+            return http3::handle_stream_data(slot.h3_conn, stream_id, is_bidi, "", true) == rfc::H3_ERR_NO_ERROR;
+        }
+        return true;
+    }
+    let data_n = data.len;
+    var off: i64 = 0;
+    while off >= 0 && off < data_n {
+        let take = min(data_n - off, 16384);
+        let end_off = off + take;
+        guard take > 0 && end_off >= off && end_off <= data_n else { return false; }
+        let is_last_fin = out_fin && end_off >= data_n;
+        let h_err = http3::handle_stream_data(slot.h3_conn, stream_id, is_bidi, data[off..end_off], is_last_fin);
+        guard h_err == rfc::H3_ERR_NO_ERROR else { return false; }
+        if has_drain_sid && is_bidi && stream_id == drain_sid {
+            let _ = http3::drain_response_body(slot.h3_conn, stream_id, out_body);
+            guard out_body.len <= max_body else { return false; }
+        }
+        off = end_off;
+    }
+    return true;
+}
+
+// Defense(h3-fin-once): Breaks as soon as out_fin is delivered (and skips duplicate FIN on bidi
+// streams) because ep_read_stream_bytes can repeat out_fin=true past rx_final_size.
+// Defense(h3-body-drain-bounded): Slices reads to 16 KiB and drains response body into out_body
+// per slice when draining a request stream, preventing H3ConnLargeBuf (64 KiB) overflow.
 fn h3_ep_pump_readable_stream(
-    slot:      H3PooledEndpointSlot&,
-    stream_id: u64,
-    chunk:     u8[>..]&,
+    slot:          H3PooledEndpointSlot&,
+    stream_id:     u64,
+    chunk:         u8[>..]&,
+    out_body:      u8[>..]&,
+    drain_sid:     u64  = 0,
+    has_drain_sid: bool = false,
+    max_body:      i64  = H3_QUIC_DEFAULT_MAX_BODY,
 ) -> bool {
     let is_bidi = (stream_id & 0x02) == 0;
     for _ in 32 {
@@ -981,19 +1032,29 @@ fn h3_ep_pump_readable_stream(
         var out_fin = false;
         let nr = quic::quic_endpoint_stream_read(slot.qep, slot.conn_id, stream_id, chunk, out_fin);
         guard nr >= 0 else { return true; }
-        if nr > 0 || out_fin {
-            let h_err = http3::handle_stream_data(slot.h3_conn, stream_id, is_bidi, chunk[..], out_fin);
-            guard h_err == rfc::H3_ERR_NO_ERROR else { return false; }
+        let s_idx, found_s = http3::find_stream_idx(slot.h3_conn, stream_id);
+        let already_fin = is_bidi && found_s && s_idx >= 0 && s_idx < slot.h3_conn.streams.len &&
+            slot.h3_conn.streams[s_idx].fin_received;
+        let eff_fin = out_fin && !already_fin;
+        if nr > 0 || eff_fin {
+            guard h3_ep_feed_chunk_bounded(
+                slot, stream_id, is_bidi, chunk[..], eff_fin, drain_sid, has_drain_sid, out_body, max_body,
+            ) else {
+                return false;
+            }
         }
-        if !out_fin && nr == 0 { return true; }
+        if out_fin || nr == 0 { return true; }
     }
     return true;
 }
 
-fn h3_ep_drain_events(
-    slot:        H3PooledEndpointSlot&,
-    req_sid:     u64,
-    has_req_sid: bool,
+fn h3_ep_drain_events_core(
+    slot:          H3PooledEndpointSlot&,
+    req_sid:       u64,
+    has_req_sid:   bool,
+    out_body:      u8[>..]&,
+    has_drain_sid: bool,
+    max_body:      i64,
 ) -> bool {
     var ev = quic::QuicEndpointEvent { .. };
     var chunk: u8[>..] = [];
@@ -1008,7 +1069,11 @@ fn h3_ep_drain_events(
         } else if ev.kind == quic::QuicEndpointEventKind.StreamReset {
             if has_req_sid && ev.stream_id == req_sid { return false; }
         } else if ev.kind == quic::QuicEndpointEventKind.StreamReadable {
-            guard h3_ep_pump_readable_stream(slot, ev.stream_id, chunk) else { return false; }
+            guard h3_ep_pump_readable_stream(
+                slot, ev.stream_id, chunk, out_body, req_sid, has_drain_sid, max_body,
+            ) else {
+                return false;
+            }
         }
     }
     if slot.preambles_sent && slot.qdec_sid > 0 {
@@ -1022,6 +1087,15 @@ fn h3_ep_drain_events(
     return true;
 }
 
+fn h3_ep_drain_events(
+    slot:        H3PooledEndpointSlot&,
+    req_sid:     u64,
+    has_req_sid: bool,
+) -> bool {
+    var unused_body: u8[>..] = [];
+    return h3_ep_drain_events_core(slot, req_sid, has_req_sid, unused_body, false, H3_QUIC_DEFAULT_MAX_BODY);
+}
+
 fn h3_ep_calc_wait_ms(slot: const H3PooledEndpointSlot&, now_ns: u64, deadline_ns: i64) -> i32 {
     let rem_ms = div_euclid(goose_core::sub_sat_i64(deadline_ns, now_ns as! i64), 1000000);
     var cap_ms = min(max(rem_ms, 1), H3_QUIC_PTO_SLICE_MS);
@@ -1031,6 +1105,35 @@ fn h3_ep_calc_wait_ms(slot: const H3PooledEndpointSlot&, now_ns: u64, deadline_n
         cap_ms = min(cap_ms, max(q_rem_ms as i64, 1));
     }
     return max(cap_ms, 1) as i32;
+}
+
+fn h3_ep_step_io_into(
+    slot:        H3PooledEndpointSlot&,
+    deadline_ns: i64,
+    req_sid:     u64,
+    has_req_sid: bool,
+    out_body:    u8[>..]&,
+    max_body:    i64,
+) -> bool {
+    let cur_ns = max(core::sim_now_ns(), 0) as u64;
+    let q_tmo = quic::quic_endpoint_next_timeout_ns(slot.qep);
+    if q_tmo > 0 && cur_ns >= q_tmo {
+        quic::quic_endpoint_on_timeout(slot.qep, cur_ns);
+    }
+    h3_ep_flush_tx(slot, cur_ns);
+    guard h3_ep_drain_events_core(slot, req_sid, has_req_sid, out_body, has_req_sid, max_body) else { return false; }
+
+    let wait_ms = h3_ep_calc_wait_ms(slot, cur_ns, deadline_ns);
+    let rx_rc = h3_ep_recv_dgrams(slot, wait_ms, max(core::sim_now_ns(), 0) as u64);
+    guard rx_rc >= 0 else { return false; }
+
+    let after_ns = max(core::sim_now_ns(), 0) as u64;
+    let after_tmo = quic::quic_endpoint_next_timeout_ns(slot.qep);
+    if after_tmo > 0 && after_ns >= after_tmo {
+        quic::quic_endpoint_on_timeout(slot.qep, after_ns);
+    }
+    h3_ep_flush_tx(slot, after_ns);
+    return h3_ep_drain_events_core(slot, req_sid, has_req_sid, out_body, has_req_sid, max_body);
 }
 
 fn h3_ep_step_io(
@@ -1373,7 +1476,7 @@ fn h3_ep_exchange_on_slot(
         guard ok_lim else { return false; }
         if done { break; }
         guard core::sim_now_ns() < deadline_ns else { return false; }
-        guard h3_ep_step_io(slot, deadline_ns, q_sid, true) else { return false; }
+        guard h3_ep_step_io_into(slot, deadline_ns, q_sid, true, out_body, max_body) else { return false; }
     }
 
     let sc, ok_sc = http3::get_status_code(slot.h3_conn, q_sid);

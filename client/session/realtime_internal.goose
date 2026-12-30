@@ -85,6 +85,7 @@ struct LiveWsSlot {
     h2_stream_id:       u32                        = 0,
     h2_pending_conn_wu: u32                        = 0,
     h2_pending_strm_wu: u32                        = 0,
+    h2_peer_stream_win: i64                        = rfc::H2_DEFAULT_WINDOW_SIZE,
     h2_peer_eof:        bool                       = false,
     h3_slot_idx:        i64                        = -1,
     h3_slot_gen:        u64                        = 0,
@@ -105,6 +106,7 @@ struct LiveMasqueSlot {
     h2_stream_id:       u32         = 0,
     h2_pending_conn_wu: u32         = 0,
     h2_pending_strm_wu: u32         = 0,
+    h2_peer_stream_win: i64         = rfc::H2_DEFAULT_WINDOW_SIZE,
     h2_peer_eof:        bool        = false,
     h3_slot_idx:        i64         = -1,
     h3_slot_gen:        u64         = 0,
@@ -314,6 +316,13 @@ fn validate_ws_101_response(
             );
         }
     }
+    let req_ext = http::header(req, "Sec-WebSocket-Extensions");
+    let resp_ext = http::header(resp, "Sec-WebSocket-Extensions");
+    guard req_ext.len > 0 || (resp_ext.len == 0 && !http::has_header(resp.headers, "Sec-WebSocket-Extensions")) else {
+        return http::make_error(
+            rfc::STATUS_BAD_REQUEST, "websocket_handshake", "server returned unsolicited Sec-WebSocket-Extensions",
+        );
+    }
     return http::Error { .. };
 }
 
@@ -344,11 +353,13 @@ fn validate_ws_h2_h3_200_response(
 }
 
 fn release_h2_realtime_stream(
-    session:   client::Session&,
-    conn_id:   i32,
-    stream_id: u32,
-    send_rst:  bool,
-    h2_rx_buf: const u8[:] = "",
+    session:         client::Session&,
+    conn_id:         i32,
+    stream_id:       u32,
+    send_rst:        bool,
+    h2_rx_buf:       const u8[:] = "",
+    pending_conn_wu: u32         = 0,
+    pending_strm_wu: u32         = 0,
 ) {
     guard conn_id >= 0 else { return; }
     let c_idx = session.pool.find_connection_index(conn_id);
@@ -356,6 +367,13 @@ fn release_h2_realtime_stream(
         let conn .= session.pool.conns[c_idx];
         if send_rst && stream_id > 0 {
             send_h2_rst_cancel(conn, stream_id);
+        }
+        if !conn.no_new_exchanges && pending_conn_wu > 0 {
+            var p_conn = pending_conn_wu;
+            var p_strm = pending_strm_wu;
+            if !flush_h2_realtime_window_updates(conn, stream_id, p_conn, p_strm, true) {
+                conn.no_new_exchanges = true;
+            }
         }
         if h2_rx_buf.len > 0 {
             let hidx = conn.hpack_slot as i32;
@@ -368,6 +386,10 @@ fn release_h2_realtime_stream(
                 let _ = session.pool.close_pooled_connection(conn_id);
                 return;
             }
+        }
+        if conn.no_new_exchanges {
+            let _ = session.pool.close_pooled_connection(conn_id);
+            return;
         }
     }
     let now_ns = goose_core::mul_sat_i64(client::effective_clock_us(session), 1000);
@@ -705,6 +727,14 @@ fn ws_perform_handshake_h1_live(
             return ws_sess, resp, err;
         }
         ws_sess = tmp_conn.ws;
+    } else {
+        let _, ext_cnt = realtime::find_http1_header_counted(raw_head[..], "Sec-WebSocket-Extensions");
+        guard ext_cnt == 0 else {
+            let err = http::make_error(
+                rfc::STATUS_BAD_REQUEST, "websocket_handshake", "server returned unsolicited Sec-WebSocket-Extensions",
+            );
+            return ws_sess, resp, err;
+        }
     }
     let hid = pack_live_rt_handle(ls_h);
     ws_sess.user_tag = hid;
@@ -835,15 +865,66 @@ fn ws_perform_handshake(
             release_h2_realtime_stream(session, cid, sid, true, h2_left[..]);
             return realtime::new_websocket_session(true), resp2, tbl_err;
         }
+        let c_idx = session.pool.find_connection_index(cid);
+        let init_win: i64 = if c_idx >= 0 && c_idx < session.pool.conns.len {
+            session.pool.conns[c_idx].h2_peer_initial_window_size
+        } else {
+            rfc::H2_DEFAULT_WINDOW_SIZE
+        };
         g_live_ws_slots[ls_idx].value = LiveWsSlot {
-            mode:      LIVE_MODE_H2, ws: ws2,
-            conn_id:   cid, h2_stream_id: sid, timeout_ms: read_tmo,
-            h2_rx_buf: copy(h2_left), ..
+            mode:       LIVE_MODE_H2, ws: ws2,
+            conn_id:    cid, h2_stream_id: sid, h2_peer_stream_win: init_win,
+            timeout_ms: read_tmo, h2_rx_buf: copy(h2_left), ..
         };
         slot_committed = true;
         return ws2, resp2, http::Error { .. };
     }
     return ws_perform_handshake_h1_live(session, req, parsed, client_key);
+}
+
+// Defense(h2-rt-flow-ctrl): Checks and debits peer connection and stream send windows atomically
+// before sending DATA frames, and fragments payloads to g_h2_mux_peer_max_frame (capped at 65520 B).
+fn send_h2_realtime_data_frames(
+    conn:          net::PooledConnection&,
+    stream_id:     u32,
+    peer_strm_win: i64&,
+    data:          const u8[:],
+) -> bool {
+    guard data.len > 0 else { return true; }
+    let hidx = conn.hpack_slot as i64;
+    guard hidx >= 0 && hidx < g_h2_mux_peer_max_frame.len else { return false; }
+    let q_wu = mux_take_stream_window(hidx as i32, stream_id);
+    if q_wu > 0 {
+        let next_sw = goose_core::add_sat_i64(peer_strm_win, q_wu);
+        guard next_sw <= rfc::H2_MAX_WINDOW_SIZE else {
+            conn.no_new_exchanges = true;
+            return false;
+        }
+        peer_strm_win = next_sw;
+    }
+    guard data.len <= conn.h2_peer_conn_send_window && data.len <= peer_strm_win else {
+        return false;
+    }
+    let max_f = g_h2_mux_peer_max_frame[hidx] as i64;
+    let max_frame_capped = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
+    let data_n = data.len;
+    var frame: u8[..65536] = [];
+    var off:   i64         = 0;
+    while off >= 0 && off < data_n {
+        let take = min(data_n - off, max_frame_capped);
+        let end_off = off + take;
+        guard take > 0 && end_off >= off && end_off <= data_n else { return false; }
+        frame.clear();
+        guard wire::encode_data_frame(stream_id, data[off..end_off], false, frame) &&
+            wing::send_all(conn.transport, frame[..]) else {
+            conn.no_new_exchanges = true;
+            return false;
+        }
+        conn.h2_peer_conn_send_window -= take;
+        peer_strm_win -= take;
+        off = end_off;
+    }
+    return true;
 }
 
 fn send_raw_on_live_ws(session: client::Session&, slot: LiveWsSlot&, data: const u8[:]) -> bool {
@@ -854,23 +935,9 @@ fn send_raw_on_live_ws(session: client::Session&, slot: LiveWsSlot&, data: const
     if slot.mode == LIVE_MODE_H2 {
         let c_idx = session.pool.find_connection_index(slot.conn_id);
         guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
-        let conn .= session.pool.conns[c_idx];
-        let data_n = data.len;
-        var frame: u8[..65536] = [];
-        var off:   i64         = 0;
-        while off >= 0 && off < data_n {
-            let take = min(data.len - off, rfc::H2_DEFAULT_MAX_FRAME_SIZE);
-            let end_off = off + take;
-            guard take > 0 && end_off >= off && end_off <= data.len else { return false; }
-            frame.clear();
-            let chunk = data[off..end_off];
-            guard wire::encode_data_frame(slot.h2_stream_id, chunk, false, frame) &&
-                wing::send_all(conn.transport, frame[..]) else {
-                return false;
-            }
-            off = end_off;
-        }
-        return true;
+        return send_h2_realtime_data_frames(
+            session.pool.conns[c_idx], slot.h2_stream_id, slot.h2_peer_stream_win, data,
+        );
     }
     let h3i = slot.h3_slot_idx;
     guard h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
@@ -884,60 +951,91 @@ fn send_raw_on_live_ws(session: client::Session&, slot: LiveWsSlot&, data: const
 }
 
 fn step_h2_realtime_frame<B>(
-    conn:         net::PooledConnection&,
-    hpack_idx:    i32,
-    hpack_enc:    http2::DynamicTable&,
-    stream_id:    u32,
-    hdr:          const http2::FrameHeader&,
-    pay:          const u8[:],
-    tmp_s:        client::ResponseStream&,
-    pending_conn: u32&,
-    pending_strm: u32&,
-    peer_eof:     bool&,
-    out_data:     B&,
+    conn:          net::PooledConnection&,
+    hpack_idx:     i32,
+    hpack_enc:     http2::DynamicTable&,
+    stream_id:     u32,
+    hdr:           const http2::FrameHeader&,
+    pay:           const u8[:],
+    tmp_s:         client::ResponseStream&,
+    pending_conn:  u32&,
+    pending_strm:  u32&,
+    peer_strm_win: i64&,
+    peer_eof:      bool&,
+    out_data:      B&,
 ) -> i32 {
     if hdr.stream_id == 0 {
-        guard handle_h2_stream_control_frame(hdr, pay, conn, hpack_enc, tmp_s) &&
-            !tmp_s.h2_saw_goaway else {
+        let old_init = conn.h2_peer_initial_window_size;
+        let ok_ctrl = handle_h2_stream_control_frame(hdr, pay, conn, hpack_enc, tmp_s);
+        if ok_ctrl && hdr.frame_type == rfc::H2_FRAME_SETTINGS && (hdr.flags & rfc::H2_FLAG_ACK) == 0 &&
+            conn.h2_peer_initial_window_size != old_init {
+            let delta = (conn.h2_peer_initial_window_size as i64) - old_init;
+            let next_w = goose_core::add_sat_i64(peer_strm_win, delta);
+            guard next_w <= rfc::H2_MAX_WINDOW_SIZE else {
+                conn.no_new_exchanges = true;
+                return -1;
+            }
+            peer_strm_win = next_w;
+        }
+        if !ok_ctrl || tmp_s.h2_saw_goaway || tmp_s.h2_retire_conn {
+            conn.no_new_exchanges = true;
+        }
+        guard ok_ctrl && !tmp_s.h2_saw_goaway else {
             return -1;
         }
         return 0;
     }
     if hdr.stream_id != stream_id {
         if should_mux_queue_other_stream_frame(conn, hdr) {
-            guard mux_queue_other_stream_frame(hpack_idx, hdr, pay) else { return -1; }
+            guard mux_queue_other_stream_frame(hpack_idx, hdr, pay) else {
+                conn.no_new_exchanges = true;
+                return -1;
+            }
         }
+        return 0;
+    }
+    if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
+        guard pay.len == 4 else { conn.no_new_exchanges = true; return -1; }
+        let inc = (goose_core::read_be_u32(pay, 0) & rfc::H2_MAX_STREAM_ID) as i64;
+        let next_sw = goose_core::add_sat_i64(peer_strm_win, inc);
+        guard inc > 0 && next_sw <= rfc::H2_MAX_WINDOW_SIZE else {
+            conn.no_new_exchanges = true;
+            return -1;
+        }
+        peer_strm_win = next_sw;
         return 0;
     }
     if hdr.frame_type == rfc::H2_FRAME_RST_STREAM { return -1; }
     guard hdr.frame_type == rfc::H2_FRAME_DATA else { return 0; }
     let d_slice, ok_d = strip_h2_data_payload(hdr.flags, pay);
     let is_end = (hdr.flags & rfc::H2_FLAG_END_STREAM) != 0;
-    guard ok_d else { return -1; }
+    guard ok_d else { conn.no_new_exchanges = true; return -1; }
     if hdr.length > 0 {
         pending_conn = goose_core::add_sat_u32(pending_conn, hdr.length);
         pending_strm = goose_core::add_sat_u32(pending_strm, hdr.length);
         guard flush_h2_realtime_window_updates(conn, stream_id, pending_conn, pending_strm, is_end) else {
+            conn.no_new_exchanges = true;
             return -1;
         }
     }
     if d_slice.len > 0 {
-        guard out_data.try_append(d_slice) else { return -1; }
+        guard out_data.try_append(d_slice) else { conn.no_new_exchanges = true; return -1; }
     }
     if is_end { peer_eof = true; }
     return if d_slice.len > 0 { 1 } else if is_end { -1 } else { 0 };
 }
 
 fn recv_h2_realtime_chunk<B>(
-    session:      client::Session&,
-    conn_id:      i32,
-    stream_id:    u32,
-    timeout_ms:   u32,
-    h2_rx_buf:    u8[..65536]&,
-    pending_conn: u32&,
-    pending_strm: u32&,
-    peer_eof:     bool&,
-    out_data:     B&,
+    session:       client::Session&,
+    conn_id:       i32,
+    stream_id:     u32,
+    timeout_ms:    u32,
+    h2_rx_buf:     u8[..65536]&,
+    pending_conn:  u32&,
+    pending_strm:  u32&,
+    peer_strm_win: i64&,
+    peer_eof:      bool&,
+    out_data:      B&,
 ) -> bool {
     guard !peer_eof else { return false; }
     let c_idx = session.pool.find_connection_index(conn_id);
@@ -948,6 +1046,9 @@ fn recv_h2_realtime_chunk<B>(
     let hpack_enc .= http2::hpack_enc_slot(hpack_idx);
 
     var tmp_s = client::ResponseStream { h2_stream_id: stream_id, read_timeout_ms: timeout_ms, .. };
+    defer if tmp_s.h2_saw_goaway || tmp_s.h2_retire_conn {
+        conn.no_new_exchanges = true;
+    };
     if h2_rx_buf.len > 0 {
         guard tmp_s.rx_buf.try_append(h2_rx_buf[..]) else { return false; }
         h2_rx_buf.clear();
@@ -968,7 +1069,7 @@ fn recv_h2_realtime_chunk<B>(
         guard ok_f else { break; }
         let step = step_h2_realtime_frame(
             conn, hpack_idx, hpack_enc, stream_id, hdr, pay[..], tmp_s,
-            pending_conn, pending_strm, peer_eof, out_data,
+            pending_conn, pending_strm, peer_strm_win, peer_eof, out_data,
         );
         if step < 0 { break; }
         if step > 0 { got_data = true; break; }
@@ -994,7 +1095,8 @@ fn recv_more_on_live_ws(
     if slot.mode == LIVE_MODE_H2 {
         return recv_h2_realtime_chunk(
             session, slot.conn_id, slot.h2_stream_id, step_timeout_ms, slot.h2_rx_buf,
-            slot.h2_pending_conn_wu, slot.h2_pending_strm_wu, slot.h2_peer_eof, slot.rx_buf,
+            slot.h2_pending_conn_wu, slot.h2_pending_strm_wu, slot.h2_peer_stream_win,
+            slot.h2_peer_eof, slot.rx_buf,
         );
     }
     let h3i = slot.h3_slot_idx;
@@ -1029,9 +1131,16 @@ fn ws_live_send_op(
     } else {
         realtime::send_binary_with_status(slot.ws, payload, wire_out, slot.ws.permessage_deflate)
     };
-    guard st != realtime::WsSendStatus.Dropped && st != realtime::WsSendStatus.Closed else { return false; }
+    guard st != realtime::WsSendStatus.Dropped && st != realtime::WsSendStatus.Closed else {
+        ws_sess = slot.ws;
+        return false;
+    }
+    let ok_send = send_raw_on_live_ws(session, slot, wire_out[..]);
+    if ok_send {
+        let _ = realtime::notify_drained(slot.ws, wire_out.len as u64);
+    }
     ws_sess = slot.ws;
-    return send_raw_on_live_ws(session, slot, wire_out[..]);
+    return ok_send;
 }
 
 fn step_ws_rx_frame(
@@ -1135,7 +1244,12 @@ fn ws_live_close_op(
     if slot.mode == LIVE_MODE_H1 {
         slot.tr.close();
     } else if slot.mode == LIVE_MODE_H2 && slot.conn_id >= 0 {
-        release_h2_realtime_stream(session, slot.conn_id, slot.h2_stream_id, true, slot.h2_rx_buf[..]);
+        release_h2_realtime_stream(
+            session, slot.conn_id, slot.h2_stream_id, true, slot.h2_rx_buf[..],
+            slot.h2_pending_conn_wu, slot.h2_pending_strm_wu,
+        );
+        slot.h2_pending_conn_wu = 0;
+        slot.h2_pending_strm_wu = 0;
     } else if slot.mode == LIVE_MODE_H3 {
         let h3i = slot.h3_slot_idx;
         if h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {
@@ -1418,9 +1532,15 @@ fn execute_masque_connect_live(
             rfc::STATUS_SERVICE_UNAVAILABLE, "masque", "MASQUE handle table full",
         );
     }
+    let c_idx = session.pool.find_connection_index(cid);
+    let init_win: i64 = if c_idx >= 0 && c_idx < session.pool.conns.len {
+        session.pool.conns[c_idx].h2_peer_initial_window_size
+    } else {
+        rfc::H2_DEFAULT_WINDOW_SIZE
+    };
     g_live_masque_slots[m_idx].value = LiveMasqueSlot {
-        mode:       LIVE_MODE_H2, conn_id: cid, h2_stream_id: sid,
-        timeout_ms: tmo, h2_rx_buf: copy(h2_left), ..
+        mode:               LIVE_MODE_H2, conn_id: cid, h2_stream_id: sid,
+        h2_peer_stream_win: init_win, timeout_ms: tmo, h2_rx_buf: copy(h2_left), ..
     };
     slot_committed = true;
     return tunnel, resp2, http::Error { .. };
@@ -1497,10 +1617,9 @@ fn masque_live_send_capsule(
     if slot.mode == LIVE_MODE_H2 {
         let c_idx = session.pool.find_connection_index(slot.conn_id);
         guard c_idx >= 0 && c_idx < session.pool.conns.len else { return false; }
-        let conn .= session.pool.conns[c_idx];
-        var frame: u8[..65536] = [];
-        guard wire::encode_data_frame(slot.h2_stream_id, data, false, frame) else { return false; }
-        return wing::send_all(conn.transport, frame[..]);
+        return send_h2_realtime_data_frames(
+            session.pool.conns[c_idx], slot.h2_stream_id, slot.h2_peer_stream_win, data,
+        );
     }
     let h3i = slot.h3_slot_idx;
     guard h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) else {
@@ -1525,7 +1644,8 @@ fn masque_live_recv_capsule(
     if slot.mode == LIVE_MODE_H2 {
         return recv_h2_realtime_chunk(
             session, slot.conn_id, slot.h2_stream_id, slot.timeout_ms, slot.h2_rx_buf,
-            slot.h2_pending_conn_wu, slot.h2_pending_strm_wu, slot.h2_peer_eof, out_buf,
+            slot.h2_pending_conn_wu, slot.h2_pending_strm_wu, slot.h2_peer_stream_win,
+            slot.h2_peer_eof, out_buf,
         );
     }
     let h3i = slot.h3_slot_idx;
@@ -1544,7 +1664,12 @@ fn masque_live_close(session: client::Session&, tunnel: net::MasqueTunnelSession
     guard idx >= 0 && idx < g_live_masque_slots.len else { return; }
     let slot .= g_live_masque_slots[idx].value;
     if slot.mode == LIVE_MODE_H2 && slot.conn_id >= 0 {
-        release_h2_realtime_stream(session, slot.conn_id, slot.h2_stream_id, true, slot.h2_rx_buf[..]);
+        release_h2_realtime_stream(
+            session, slot.conn_id, slot.h2_stream_id, true, slot.h2_rx_buf[..],
+            slot.h2_pending_conn_wu, slot.h2_pending_strm_wu,
+        );
+        slot.h2_pending_conn_wu = 0;
+        slot.h2_pending_strm_wu = 0;
     } else if slot.mode == LIVE_MODE_H3 {
         let h3i = slot.h3_slot_idx;
         if h3i >= 0 && h3i < g_h3_ep_pool.len && is_live_h3_ep_slot(h3i, slot.h3_slot_gen) {

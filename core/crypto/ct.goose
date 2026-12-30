@@ -72,9 +72,11 @@ fn ct_eq_bytes_bit(bytes_a: const u8[:], bytes_b: const u8[:]) -> u8 {
     for i in off..bytes_a.len {
         tail_accum |= bytes_a[i] ^ bytes_b[i];
     }
-    let total_diff = diff_accum | tail_accum;
+    // Defense(ct-compare-barrier): Barrier both the OR-reduced accumulator and final decision bit
+    // so -O2/-O3/LTO cannot fold XOR/OR reductions into early-exit branches on secret bytes.
+    let total_diff = bignum::ct_barrier_u32(diff_accum | tail_accum);
     let non_zero = (total_diff | (0 - total_diff)) >> 31;
-    return (1 - non_zero) as u8;
+    return ct_barrier_u8((1 - non_zero) as u8);
 }
 
 // Constant-time slice equality check: only branches on public length before reading secret bytes.
@@ -86,9 +88,9 @@ fn ct_eq_bytes(bytes_a: const u8[:], bytes_b: const u8[:]) -> bool {
 inline fn ct_eq_tag16_bit(tag_a: const u8[16]&, tag_b: const u8[16]&) -> u8 {
     let diff0 = goose_core::read_le_u64(tag_a[..], 0) ^ goose_core::read_le_u64(tag_b[..], 0);
     let diff1 = goose_core::read_le_u64(tag_a[..], 8) ^ goose_core::read_le_u64(tag_b[..], 8);
-    let diff = diff0 | diff1;
+    let diff = bignum::ct_barrier_u64(diff0 | diff1);
     let non_zero = (diff | (0 - diff)) >> 63;
-    return (1 - non_zero) as u8;
+    return ct_barrier_u8((1 - non_zero) as u8);
 }
 
 // Constant-time 16-byte authentication tag comparison (Poly1305 / AES-GCM).
@@ -102,9 +104,9 @@ inline fn ct_is_zero_bit(data: const u8[:]) -> u8 {
     for b in data {
         acc |= b;
     }
-    let d = acc as u32;
+    let d = bignum::ct_barrier_u32(acc);
     let non_zero = (d | (0 - d)) >> 31;
-    return (1 - non_zero) as u8;
+    return ct_barrier_u8((1 - non_zero) as u8);
 }
 
 // Constant-time 32-byte MAC comparison (HMAC-SHA256).
@@ -113,9 +115,9 @@ fn ct_eq_tag32(tag_a: const u8[32]&, tag_b: const u8[32]&) -> bool {
     let diff1 = goose_core::read_le_u64(tag_a[..], 8) ^ goose_core::read_le_u64(tag_b[..], 8);
     let diff2 = goose_core::read_le_u64(tag_a[..], 16) ^ goose_core::read_le_u64(tag_b[..], 16);
     let diff3 = goose_core::read_le_u64(tag_a[..], 24) ^ goose_core::read_le_u64(tag_b[..], 24);
-    let diff = diff0 | diff1 | diff2 | diff3;
+    let diff = bignum::ct_barrier_u64(diff0 | diff1 | diff2 | diff3);
     let non_zero = (diff | (0 - diff)) >> 63;
-    return non_zero == 0;
+    return ct_barrier_u8((1 - non_zero) as u8) == 1;
 }
 
 // Constant-time 48-byte MAC comparison (HMAC-SHA384).
@@ -126,9 +128,9 @@ fn ct_eq_tag48(tag_a: const u8[48]&, tag_b: const u8[48]&) -> bool {
     let d3 = goose_core::read_le_u64(tag_a[..], 24) ^ goose_core::read_le_u64(tag_b[..], 24);
     let d4 = goose_core::read_le_u64(tag_a[..], 32) ^ goose_core::read_le_u64(tag_b[..], 32);
     let d5 = goose_core::read_le_u64(tag_a[..], 40) ^ goose_core::read_le_u64(tag_b[..], 40);
-    let diff = d0 | d1 | d2 | d3 | d4 | d5;
+    let diff = bignum::ct_barrier_u64(d0 | d1 | d2 | d3 | d4 | d5);
     let non_zero = (diff | (0 - diff)) >> 63;
-    return non_zero == 0;
+    return ct_barrier_u8((1 - non_zero) as u8) == 1;
 }
 
 extern fn native_secure_zeroize_u16(slice: u16[:]) = "wing_secure_zeroize_u16";

@@ -81,6 +81,10 @@ fn resolve_dpop_token_for_hop(
     existing_auth: const u8[:],
     out_token:     u8[..4096]&,
 ) -> bool {
+    guard is_secure_dpop_hop_url(current_url) else {
+        http::remove_header_by_name(ctx.headers, rfc::DPOP_HEADER);
+        return false;
+    }
     if existing_auth.len > 0 {
         let rest, is_dpop = existing_auth.strip_prefix_fold("dpop");
         guard is_dpop && rest.len > 0 && (rest[0] == ' ' || rest[0] == '\t') else {
@@ -91,10 +95,6 @@ fn resolve_dpop_token_for_hop(
         return trimmed_tok.len > 0 && out_token.try_set(trimmed_tok);
     }
     if session.dpop.access_token.len > 0 {
-        guard is_secure_dpop_hop_url(current_url) else {
-            http::remove_header_by_name(ctx.headers, rfc::DPOP_HEADER);
-            return false;
-        }
         return out_token.try_set(session.dpop.access_token[..]);
     }
     return true;
@@ -113,16 +113,18 @@ inline fn apply_client_early_data_and_dpop_headers(
         http::remove_header_by_name(ctx.headers, "Early-Data");
     }
     guard session.dpop.has_key else { return; }
-    guard is_same_origin_session_hop(ctx, current_url) else {
+    guard is_same_origin_session_hop(ctx, current_url) && is_secure_dpop_hop_url(current_url) else {
         http::remove_header_by_name(ctx.headers, rfc::DPOP_HEADER);
         return;
     }
     let existing_auth = http::find_header(ctx.headers, "Authorization").trim_lws();
     var token_buf: u8[..4096] = [];
+    defer core::secure_zeroize_slice(token_buf[..]);
     guard resolve_dpop_token_for_hop(session, ctx, current_url, existing_auth, token_buf) else { return; }
     let htu_no_q, _, _ = current_url.href[..].partition_byte('?');
     let htu_clean, _, _ = htu_no_q.partition_byte('#');
     var proof: u8[..4096] = [];
+    defer core::secure_zeroize_slice(proof[..]);
     guard auth::create_dpop_proof(
         session.dpop.private_key[..],
         ctx.current_method[..],
@@ -136,6 +138,7 @@ inline fn apply_client_early_data_and_dpop_headers(
     http::set_header(ctx.headers, rfc::DPOP_HEADER, proof[..], true);
     if existing_auth.len == 0 && token_buf.len > 0 {
         var auth_val: u8[..4112] = [];
+        defer core::secure_zeroize_slice(auth_val[..]);
         guard auth_val.try_append("DPoP ") && auth_val.try_append(token_buf[..]) else { return; }
         http::set_header(ctx.headers, "Authorization", auth_val[..], true);
     }
@@ -222,13 +225,21 @@ fn compute_401_digest_header<B>(
     defer core::secure_zeroize_slice(c_creds.password[..]);
 
     var active_chal = chal;
-    if chal.stale && session.creds.last_digest.valid {
-        guard auth::sync_digest_stale_challenge(
-            session.creds.last_digest, chal, c_creds, session.creds.nonce_counter,
-        ) else {
+    let is_stale_sync = chal.stale && session.creds.last_digest.valid;
+    var cand_nc = session.creds.nonce_counter;
+    if is_stale_sync {
+        var cand_digest = session.creds.last_digest;
+        guard auth::sync_digest_stale_challenge(cand_digest, chal, c_creds, cand_nc) else {
             return false;
         }
-        active_chal = session.creds.last_digest;
+        active_chal = cand_digest;
+    }
+    guard is_allowed_digest_challenge(session.allow_legacy_md5_digest, active_chal) else {
+        return false;
+    }
+    if is_stale_sync {
+        session.creds.last_digest = active_chal;
+        session.creds.nonce_counter = cand_nc;
     } else {
         // RFC 7616 Section 3.4: Reset nonce counter to 1 when adopting a fresh challenge nonce.
         let is_new_nonce = !session.creds.last_digest.valid ||
@@ -237,9 +248,6 @@ fn compute_401_digest_header<B>(
         if is_new_nonce {
             session.creds.nonce_counter = 1;
         }
-    }
-    guard is_allowed_digest_challenge(session.allow_legacy_md5_digest, active_chal) else {
-        return false;
     }
     guard session.creds.nonce_counter < 0xFFFFFFFF else { return false; }
 
@@ -484,11 +492,13 @@ fn try_handle_early_data_or_dpop_challenge(
     guard auth::extract_dpop_nonce_spill(resp.headers, arena, session.dpop.last_nonce) else { return false; }
     let existing_auth = http::find_header(ctx.headers, "Authorization").trim_lws();
     var token_buf: u8[..4096] = [];
+    defer core::secure_zeroize_slice(token_buf[..]);
     guard resolve_dpop_token_for_hop(session, ctx, current_url, existing_auth, token_buf) else { return false; }
     let now_sec = div_euclid(client::effective_clock_us(session), 1000000);
     let htu_no_q, _, _ = current_url.href[..].partition_byte('?');
     let htu_clean, _, _ = htu_no_q.partition_byte('#');
     var proof: u8[..4096] = [];
+    defer core::secure_zeroize_slice(proof[..]);
     let ok_proof = auth::create_dpop_proof(
         session.dpop.private_key[..],
         ctx.current_method[..],

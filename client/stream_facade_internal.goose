@@ -650,39 +650,43 @@ fn discover_and_cache_ech_config(
     return ech, found_ech;
 }
 
-inline fn has_exact_or_port_suffix(rest: const u8[:]) -> bool {
-    if rest.len == 0 { return true; }
-    return rest[0] == ':';
-}
-
 inline fn is_localhost_dict_authority(auth: const u8[:]) -> bool {
-    let host_part, _, _ = auth.partition_byte('/');
-    let rest_lh, is_lh = host_part.strip_prefix_fold("localhost");
-    if is_lh { return has_exact_or_port_suffix(rest_lh); }
-    let rest_v4, is_v4 = host_part.strip_prefix("127.0.0.1");
-    if is_v4 { return has_exact_or_port_suffix(rest_v4); }
-    let rest_v6, is_v6 = host_part.strip_prefix("[::1]");
-    if is_v6 { return has_exact_or_port_suffix(rest_v6); }
-    return false;
+    let no_path, _, _ = auth.partition_byte('/');
+    let no_query, _, _ = no_path.partition_byte('?');
+    let authority, _, _ = no_query.partition_byte('#');
+    guard authority.len > 0 && !authority.contains_byte('@') && !authority.contains_byte('\\') else {
+        return false;
+    }
+    var probe: u8[..288] = "http://";
+    guard probe.try_append(authority) else { return false; }
+    let parsed, p_err = url::parse(probe[..]);
+    guard p_err == url::ParseError.None && parsed.valid else { return false; }
+    guard parsed.username().len == 0 && parsed.password().len == 0 else { return false; }
+    let host = parsed.hostname();
+    return host.eq_ascii_fold("localhost") || host == "127.0.0.1" || host == "[::1]" || host == "::1";
 }
 
 inline fn is_secure_dict_origin(origin: const u8[:]) -> bool {
     guard origin.len > 0 else { return false; }
-    if origin.starts_with_fold("https://") {
-        return origin.len > 8;
-    }
+    let rest_https, is_https = origin.strip_prefix_fold("https://");
     let rest_http, is_http = origin.strip_prefix_fold("http://");
-    if is_http {
-        return is_localhost_dict_authority(rest_http);
-    }
-    if goose_core::contains(origin, "://") {
+    guard is_https || is_http else { return false; }
+    let after_scheme = if is_https { rest_https } else { rest_http };
+    let no_path, _, _ = after_scheme.partition_byte('/');
+    let no_query, _, _ = no_path.partition_byte('?');
+    let authority, _, _ = no_query.partition_byte('#');
+    guard authority.len > 0 && !authority.contains_byte('@') && !authority.contains_byte('\\') else {
         return false;
     }
-    guard origin[0] != ':' else { return false; }
-    if goose_core::ends_with(origin, ":80") {
-        return is_localhost_dict_authority(origin);
+    let parsed, p_err = url::parse(origin);
+    guard p_err == url::ParseError.None && parsed.valid else { return false; }
+    guard parsed.username().len == 0 && parsed.password().len == 0 else { return false; }
+    let host = parsed.hostname();
+    guard host.len > 0 else { return false; }
+    if is_https {
+        return true;
     }
-    return true;
+    return is_localhost_dict_authority(authority);
 }
 
 inline fn is_dict_entry_usable_for_session(
