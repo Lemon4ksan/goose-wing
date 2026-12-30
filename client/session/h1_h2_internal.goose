@@ -843,6 +843,7 @@ struct H2RecvState {
     got_hdrs:             bool               = false,
     saw_goaway:           bool               = false,
     retire_conn:          bool               = false,
+    resp_complete:        bool               = false,
     await_cont:           bool               = false,
     defer_window_updates: bool               = false,
     body_limit_exceeded:  bool               = false,
@@ -1710,13 +1711,13 @@ fn process_h2_response_frame<B>(
     if state.await_cont {
         return process_h2_continuation_frame(hdr, payload, stream_id, is_head, dec_dt, resp, out_arena, state);
     }
-    guard hdr.frame_type != rfc::H2_FRAME_CONTINUATION else { return H2RecvStatus.Error; }
     let ctrl_st, handled = process_h2_non_stream_frame(
         hdr, payload, stream_id, conn, enc_dt, resp, state, out_ctrl,
     );
     if handled {
         return ctrl_st;
     }
+    guard hdr.frame_type != rfc::H2_FRAME_CONTINUATION else { return H2RecvStatus.Error; }
     if hdr.frame_type == rfc::H2_FRAME_DATA {
         return process_h2_data_frame_tx(hdr, payload, stream_id, is_head, resp, out_arena, state, out_ctrl);
     }
@@ -1830,6 +1831,7 @@ fn run_h2_recv_frame_loop(
     out_arena:   http::OverflowArena&,
     state:       H2RecvState&,
 ) -> bool {
+    if state.resp_complete { return true; }
     let deadline_ns = wing::calc_body_deadline_ns(eff_timeout);
     var chunk:    u8[32768]  = [0; 32768];
     var ctrl_out: u8[..4096] = [];
@@ -1866,9 +1868,42 @@ fn run_h2_recv_frame_loop(
     return false;
 }
 
+// Defense(h2-rx-prepend): Prepends earlier queued/raw/residual bytes ahead of newly read
+// socket bytes so frame order stays intact across flow-control waits and recv entry.
+fn prepend_h2_buffered_rx(
+    conn:      net::PooledConnection&,
+    hpack_idx: i32,
+    stream_id: u32,
+    rx_accum:  u8[>..]&,
+) -> bool {
+    if rx_accum.len == 0 {
+        guard mux_pop_frames_for_stream(hpack_idx, stream_id, rx_accum) else { return false; }
+        guard mux_raw_rx_take_all(hpack_idx, rx_accum) else { return false; }
+        if conn.rx_buf.len > 0 {
+            rx_accum.append(conn.rx_buf[..]);
+            conn.rx_buf.clear();
+        }
+        return true;
+    }
+    var prefix: u8[>..] = [];
+    guard mux_pop_frames_for_stream(hpack_idx, stream_id, prefix) else { return false; }
+    guard mux_raw_rx_take_all(hpack_idx, prefix) else { return false; }
+    if conn.rx_buf.len > 0 {
+        prefix.append(conn.rx_buf[..]);
+        conn.rx_buf.clear();
+    }
+    if prefix.len > 0 {
+        prefix.append(rx_accum[..]);
+        rx_accum.clear();
+        rx_accum.append(prefix[..]);
+    }
+    return true;
+}
+
 // Invariant(h2-residual-demux): When trailing rx_accum exceeds conn.rx_buf.cap after a stream
 // finishes, parses complete frames with local_max_frame_size and demuxes them into
-// g_h2_mux_frames before storing any partial tail in conn.rx_buf.
+// g_h2_mux_frames; any tail exceeding conn.rx_buf.cap (e.g. starting at a stream-0 frame) is
+// routed to mux_raw_rx_append so a completed response is never rolled back.
 fn recv_h2_response_loop_with_state(
     conn:        net::PooledConnection&,
     stream_id:   u32,
@@ -1894,12 +1929,7 @@ fn recv_h2_response_loop_with_state(
         http::reset_overflow_arena(out_arena);
         conn.no_new_exchanges = true;
     };
-    guard mux_pop_frames_for_stream(hpack_idx, stream_id, rx_accum) else { return false; }
-    guard mux_raw_rx_take_all(hpack_idx, rx_accum) else { return false; }
-    if conn.rx_buf.len > 0 {
-        rx_accum.append(conn.rx_buf[..]);
-        conn.rx_buf.clear();
-    }
+    guard prepend_h2_buffered_rx(conn, hpack_idx, stream_id, rx_accum) else { return false; }
     let is_done = run_h2_recv_frame_loop(
         conn, rx_accum, stream_id, is_head, eff_timeout, hpack_enc, hpack_dec, resp, out_arena, state,
     );
@@ -1925,7 +1955,12 @@ fn recv_h2_response_loop_with_state(
             r_off = pay_end;
         }
         guard r_off >= 0 && r_off <= rx_accum.len else { return false; }
-        guard conn.rx_buf.try_set(rx_accum[r_off..]) else { return false; }
+        let tail = rx_accum[r_off..];
+        if tail.len <= conn.rx_buf.cap {
+            guard conn.rx_buf.try_set(tail) else { return false; }
+        } else {
+            guard mux_raw_rx_append(hpack_idx, tail) else { return false; }
+        }
     }
     if state.saw_goaway || state.retire_conn {
         conn.no_new_exchanges = true;
@@ -1984,6 +2019,10 @@ fn pump_h2_flow_control_wait(
             conn, rx_accum, tx.stream_id, tx.is_head, hpack_enc, hpack_dec, resp, out_arena, state, ctrl_out,
         );
         guard st != H2RecvStatus.Error && st != H2RecvStatus.BodyTooLarge else { return false; }
+        if st == H2RecvStatus.Complete {
+            state.resp_complete = true;
+            return true;
+        }
         let q_wu = mux_take_stream_window(tx.hpack_idx, tx.stream_id);
         let inc_a = state.peer_stream_wu_inc;
         let inc_total = if q_wu > 0 && inc_a > goose_core::I64_MAX - q_wu { goose_core::I64_MAX } else { inc_a + q_wu };
@@ -2030,6 +2069,10 @@ fn send_h2_chunked_request_body(
                 conn, tx, rx_accum, hpack_enc, hpack_dec, resp, out_arena, state, stream_win,
             ) else {
                 return false;
+            }
+            if state.resp_complete {
+                state.retire_conn = true;
+                return true;
             }
         }
         let hidx = tx.hpack_idx;
@@ -2156,6 +2199,9 @@ fn dispatch_pooled_h2_hop(
     var rx_accum: u8[>..] = [];
     let is_head = target.method == "HEAD";
     if eff_body.len > 0 {
+        guard prepend_h2_buffered_rx(conn, hpack_idx, stream_id, rx_accum) else {
+            return false;
+        }
         var tx_ctx = H2StreamTxCtx {
             hpack_idx:         hpack_idx,
             stream_id:         stream_id,
@@ -2171,7 +2217,7 @@ fn dispatch_pooled_h2_hop(
             return false;
         }
     }
-    if has_trailers {
+    if has_trailers && !state.resp_complete {
         var tr_wire: u8[..65536] = [];
         guard hpack_idx < g_h2_mux_peer_max_frame.len && send_h2_trailers_block(
             hpack_enc, stream_id, req_trailers, g_h2_mux_peer_max_frame[hpack_idx], tr_wire,
@@ -2239,6 +2285,7 @@ struct H2MuxStreamSlot {
     phase:             H2MuxStreamPhase = H2MuxStreamPhase.Pending,
     is_head:           bool             = false,
     got_hdrs:          bool             = false,
+    interim_count:     i32              = 0,
     body_sent_off:     i64              = 0,
     peer_send_win:     i64              = rfc::H2_DEFAULT_WINDOW_SIZE,
     pending_stream_wu: u32              = 0,
@@ -2441,6 +2488,10 @@ fn mux_apply_decoded_initial_headers(
     }
     if pseudo.status >= 100 && pseudo.status < 200 {
         guard (hdr_flags & rfc::H2_FLAG_END_STREAM) == 0 else { return false; }
+        slot.interim_count += 1;
+        guard http::validate_informational_response_count(slot.interim_count) else {
+            return false;
+        }
         item.headers.clear();
         return true;
     }

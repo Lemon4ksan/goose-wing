@@ -149,57 +149,75 @@ inline fn append_single_query_param<B>(
 }
 
 // Appends query parameters to a URL buffer, preserving trailing fragment if present (RFC 3986 Section 4.1).
+// Rolls back `out` on capacity overflow and returns `false`.
 fn append_query_params_preserving_fragment<B>(
     out:          B&,
     query_params: const http::QueryItem[:],
-) {
-    guard query_params.len > 0 else { return; }
+) -> bool {
+    guard query_params.len > 0 else { return true; }
 
     let hash_pos = out[..].index_of_byte('#');
     var has_query_mark = false;
     var hash_buf: u8[..2048] = [];
     if hash_pos >= 0 && hash_pos <= out.len {
         has_query_mark = out[..hash_pos].contains_byte('?');
-        let _ = hash_buf.try_set(out[hash_pos..]);
+        guard hash_buf.try_set(out[hash_pos..]) else { return false; }
         out.resize(hash_pos);
     } else {
         has_query_mark = out[..].contains_byte('?');
     }
 
+    // Invariant(query-rollback): Only shrink back to base_len (never grow via resize), then restore hash_buf.
+    let base_len = out.len;
+    var committed = false;
+    defer if !committed {
+        out.resize(base_len);
+        if hash_buf.len > 0 {
+            let _ = out.try_append(hash_buf[..]);
+        }
+    };
+
     for &query_item, param_idx in query_params {
         let sep: u8 = if param_idx == 0 && !has_query_mark { '?' } else { '&' };
-        guard append_single_query_param(query_item, sep, out) else { break; }
+        guard append_single_query_param(query_item, sep, out) else { return false; }
     }
 
     if hash_buf.len > 0 {
-        let _ = out.try_append(hash_buf[..]);
+        guard out.try_append(hash_buf[..]) else { return false; }
     }
+    committed = true;
+    return true;
 }
 
 // Builds the effective request URL from base_url, req_url, and query_params.
 // Fragments are preserved and appended after query parameters (RFC 3986 Section 4.1).
+// Clears `out` and returns `false` if the effective URL or query string exceeds buffer capacity.
 fn build_effective_url<B>(
     base_url:     const u8[:],
     req_url:      const u8[:],
     query_params: const http::QueryItem[:],
     out:          B&,
-) {
+) -> bool {
     out.clear();
+    var committed = false;
+    defer if !committed { out.clear(); };
     let parsed_base, _ = url::parse(base_url);
     if parsed_base.valid {
         let eff_url = parsed_base.resolve_endpoint(req_url);
-        let _ = out.try_append(eff_url.href[..]);
+        guard eff_url.valid && out.try_append(eff_url.href[..]) else { return false; }
     } else if req_url.starts_with_fold("http://") || req_url.starts_with_fold("https://") {
-        let _ = out.try_append(req_url);
+        guard out.try_append(req_url) else { return false; }
     } else {
-        let _ = out.try_append(base_url);
+        guard out.try_append(base_url) else { return false; }
         if base_url.len > 0 && !goose_core::ends_with(base_url, "/") && !goose_core::starts_with(req_url, "/") {
-            let _ = out.try_push('/');
+            guard out.try_push('/') else { return false; }
         }
-        let _ = out.try_append(req_url);
+        guard out.try_append(req_url) else { return false; }
     }
 
-    append_query_params_preserving_fragment(out, query_params);
+    guard append_query_params_preserving_fragment(out, query_params) else { return false; }
+    committed = true;
+    return true;
 }
 
 fn validate_hop_prerequisites(session: const client::Session&, current_url: const url::Url&) -> http::Error {
@@ -260,9 +278,24 @@ fn sanitize_initial_request_referrer(
     ctx:            RequestExecutionContext&,
     parsed_initial: const url::Url&,
 ) {
-    guard ctx.current_referrer.len > 0 else { return; }
+    if !session.enable_referer {
+        ctx.current_referrer.clear();
+        http::remove_header_by_name(ctx.headers, "Referer");
+        return;
+    }
+    let hdr_ref = http::find_header(ctx.headers, "Referer");
+    guard hdr_ref.len > 0 || ctx.current_referrer.len > 0 else { return; }
+    if hdr_ref.len > 0 && !ctx.current_referrer.try_set(hdr_ref) {
+        ctx.current_referrer.clear();
+        http::remove_header_by_name(ctx.headers, "Referer");
+        return;
+    }
     let parsed_ref, _ = url::parse(ctx.current_referrer[..]);
-    guard parsed_ref.valid else { return; }
+    guard parsed_ref.valid else {
+        ctx.current_referrer.clear();
+        http::remove_header_by_name(ctx.headers, "Referer");
+        return;
+    }
     let rel = classify_redirect_origin_relation(parsed_ref, parsed_initial);
     var sanitized_ref: u8[..2048] = [];
     compute_new_referrer(
@@ -275,10 +308,10 @@ fn sanitize_initial_request_referrer(
         },
         sanitized_ref,
     );
-    let _ = ctx.current_referrer.try_set(sanitized_ref[..]);
-    if session.enable_referer && sanitized_ref.len > 0 {
+    if sanitized_ref.len > 0 && ctx.current_referrer.try_set(sanitized_ref[..]) {
         http::set_header(ctx.headers, "Referer", sanitized_ref[..]);
     } else {
+        ctx.current_referrer.clear();
         http::remove_header_by_name(ctx.headers, "Referer");
     }
 }
@@ -295,9 +328,10 @@ fn init_execution_context(
     } else {
         0
     };
+    let is_rewindable = !req.is_secret_body && req.rewindable;
     var ctx = RequestExecutionContext {
         current_method:          copy(req.method),
-        rewindable:              req.rewindable || req.rewind_buf.len > 0,
+        rewindable:              is_rewindable,
         body_consumed:           false,
         body_prechunked:         req.body_prechunked,
         early_data_disabled:     req.disallow_early_data,
@@ -316,13 +350,13 @@ fn init_execution_context(
     };
 
     let req_ref = http::header(req, "Referer");
-    if req_ref.len > 0 {
-        let _ = ctx.current_referrer.try_set(req_ref);
+    if req_ref.len > 0 && !ctx.current_referrer.try_set(req_ref) {
+        ctx.current_referrer.clear();
     }
 
     if req.body.len > 0 {
         ctx.body.append(req.body[..]);
-    } else if req.rewind_buf.len > 0 {
+    } else if is_rewindable && req.rewind_buf.len > 0 {
         ctx.body.append(req.rewind_buf[..]);
     }
 
@@ -512,9 +546,9 @@ fn prepare_hop_cookie_header(
         cookie::is_trustworthy_non_crypto_host(current_url.hostname());
     var part_key: u8[..256] = [];
     compute_hop_partition_key(ctx, current_url, part_key);
-    let allow_lax = (ctx.is_main_frame && samesite_eval.context_type != cookie::SameSiteContextType.CrossSite) ||
-        samesite_eval.context_type == cookie::SameSiteContextType.SameSiteLax ||
-        samesite_eval.context_type == cookie::SameSiteContextType.SameSiteLaxMethodUnsafe;
+    let allow_lax = ctx.is_main_frame &&
+        samesite_eval.context_type != cookie::SameSiteContextType.CrossSite &&
+        samesite_eval.context_type != cookie::SameSiteContextType.SameSiteLaxMethodUnsafe;
     let _ = cookie::encode_cookie_header_to_map(
         session.jar,
         current_url.hostname(),

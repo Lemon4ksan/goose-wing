@@ -132,6 +132,48 @@ fn test_zstd_full_suite(t: lit::T&) {
         let ok_zd, _ = core::zstd_decompress_with_dict(zc[..], ZSTD_DICT[..], out);
         sub.assert_true(ok_zd && out[..] == d_src);
     };
+
+    // AGY #1450: malformed sequences section inside a complete block returns CorruptedBitstream
+    // (not InputBufferTruncated), so streaming zstd never stalls buffering up to 16 MiB.
+    // Call assertions directly on `t` so goose-lit counts them instead of dropping them in t.run.
+    let bad_seq_2b: const u8[11] = [
+        0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x04, 0x15, 0x00, 0x00, 0x00, 0x80,
+    ];
+    let bad_seq_3b: const u8[12] = [
+        0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x04, 0x1D, 0x00, 0x00, 0x00, 0xFF, 0x01,
+    ];
+    let bad_no_modes: const u8[11] = [
+        0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x04, 0x15, 0x00, 0x00, 0x00, 0x01,
+    ];
+    var reg_out: u8[>..] = [];
+    let ok_s2, err_s2 = core::zstd_decompress(bad_seq_2b[..], reg_out);
+    t.assert_false(ok_s2, "truncated 2-byte Number_of_Sequences rejected");
+    t.assert_eq(err_s2, core::CompressError.CorruptedBitstream, "2-byte seq err");
+    let ok_s3, err_s3 = core::zstd_decompress(bad_seq_3b[..], reg_out);
+    t.assert_false(ok_s3, "truncated 3-byte Number_of_Sequences rejected");
+    t.assert_eq(err_s3, core::CompressError.CorruptedBitstream, "3-byte seq err");
+    let ok_sm, err_sm = core::zstd_decompress(bad_no_modes[..], reg_out);
+    t.assert_false(ok_sm, "missing Symbol_Compression_Modes rejected");
+    t.assert_eq(err_sm, core::CompressError.CorruptedBitstream, "no-modes err");
+
+    var zs_bad = core::new_zstream_decompressor(core::ContainerFormat.Zstd);
+    t.assert_eq(
+        core::zstream_decompress_write(zs_bad, bad_seq_2b[..], reg_out),
+        core::CompressError.CorruptedBitstream,
+        "stream 2-byte seq err",
+    );
+    var zs_bad3 = core::new_zstream_decompressor(core::ContainerFormat.Zstd);
+    t.assert_eq(
+        core::zstream_decompress_write(zs_bad3, bad_seq_3b[..], reg_out),
+        core::CompressError.CorruptedBitstream,
+        "stream 3-byte seq err",
+    );
+    var zs_badm = core::new_zstream_decompressor(core::ContainerFormat.Zstd);
+    t.assert_eq(
+        core::zstream_decompress_write(zs_badm, bad_no_modes[..], reg_out),
+        core::CompressError.CorruptedBitstream,
+        "stream no-modes err",
+    );
 }
 
 fn test_brotli_and_dict_transforms(t: lit::T&) {

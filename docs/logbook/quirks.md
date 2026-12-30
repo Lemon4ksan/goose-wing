@@ -46,21 +46,21 @@ manually.
 
 ## h2-data-frame-65520
 
-- [client/session/h1_h2_internal.goose:2001](../../client/session/h1_h2_internal.goose#L2001) (`send_h2_chunked_request_body`):
+- [client/session/h1_h2_internal.goose:2040](../../client/session/h1_h2_internal.goose#L2040) (`send_h2_chunked_request_body`):
   Caps outbound DATA payload at 65520 B (below H2_MAX_FRAME_SIZE_LIMIT) to leave
   16 B headroom in data_frame: u8[..65536] for the 9-byte H2 frame header.
   mux_queue_sending_bodies applies the same 65520 B cap.
 
 ## h2-outbound-frame-cap
 
-- [client/session/h1_h2_internal.goose:1132](../../client/session/h1_h2_internal.goose#L1132) (`encode_h2_request`):
+- [client/session/h1_h2_internal.goose:1133](../../client/session/h1_h2_internal.goose#L1133) (`encode_h2_request`):
   Ignores max_send_window and splits outbound DATA and trailers at
   rfc::H2_DEFAULT_MAX_FRAME_SIZE (16384 B) instead of the peer
   SETTINGS_MAX_FRAME_SIZE. On any error, defer clears out and restores saved_dt.
 
 ## h2-rst-trailer-channel
 
-- [client/session/h1_h2_internal.goose:1776](../../client/session/h1_h2_internal.goose#L1776) (`reset_h2_response_preserving_rst`):
+- [client/session/h1_h2_internal.goose:1777](../../client/session/h1_h2_internal.goose#L1777) (`reset_h2_response_preserving_rst`):
   Preserves the peer RST_STREAM error code across http::reset_response by
   copying synthetic trailer x-wing-h2-rst-code back into resp.trailers.
 

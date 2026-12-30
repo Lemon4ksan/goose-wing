@@ -93,7 +93,22 @@ fn run_request_attempt(
     );
     let resp, err = client_internal::execute_request_inner_with_arena(session, final_req, out_arena);
     let post_ns = goose_core::mul_sat_i64(effective_clock_us(session), 1000);
-    client_internal::evaluate_response_retry_after(session, target_host, resp, post_ns);
+    var ra_url_buf: u8[..2048] = [];
+    var has_ra_url = false;
+    if resp.effective_url.len > 0 {
+        has_ra_url = ra_url_buf.try_set(resp.effective_url[..]);
+    } else {
+        for &hop_u in resp.url_chain {
+            has_ra_url = ra_url_buf.try_set(hop_u[..]);
+        }
+    }
+    let parsed_resp_url, resp_url_err = url::parse(ra_url_buf[..]);
+    let ra_host = if has_ra_url && resp_url_err == url::ParseError.None && parsed_resp_url.valid {
+        parsed_resp_url.host()
+    } else {
+        target_host
+    };
+    client_internal::evaluate_response_retry_after(session, ra_host, resp, post_ns);
     return resp, err;
 }
 
@@ -144,6 +159,7 @@ fn run_retry_attempt_loop(
         if attempt_idx > 0 {
             zeroize_secret_request_bufs(final_req, req.is_secret_body);
             var reset_req = copy(req);
+            defer zeroize_secret_request_bufs(reset_req, req.is_secret_body);
             final_req = copy(reset_req);
         }
         guard apply_attempt_deadline_budget(loop_ctx.deadline_ns, now_ns, final_req, final_err) else { break; }
@@ -204,9 +220,14 @@ fn execute_request_with_arena(
     };
 
     var eff_url_buf: u8[..2048] = [];
-    client_internal::build_effective_url(
+    if !client_internal::build_effective_url(
         session.base_url[..], req.url[..], req.query_params[..], eff_url_buf,
-    );
+    ) {
+        let err_url = http::make_error(
+            rfc::STATUS_BAD_REQUEST, "url_parse", "effective request url exceeds capacity",
+        );
+        return http::Response { status_code: rfc::STATUS_BAD_REQUEST, .. }, err_url;
+    }
     let parsed_url, url_err = url::parse(eff_url_buf[..]);
     let target_host = if url_err == url::ParseError.None { parsed_url.host() } else { "" };
     if target_host.len > 0 && net::is_host_circuit_broken(session.circuit_breaker, target_host, now_ns) {

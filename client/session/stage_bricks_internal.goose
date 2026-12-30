@@ -514,6 +514,7 @@ fn stage_client_auth_challenge(
         return wire::StageVerdict.Continue;
     }
     var auth_header_val: u8[..4096] = [];
+    defer core::secure_zeroize_slice(auth_header_val[..]);
     guard find_auth_header_from_response(session, ctx, current_url, resp, arena, auth_header_val) else {
         return wire::StageVerdict.Continue;
     }

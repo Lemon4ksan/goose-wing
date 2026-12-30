@@ -274,7 +274,7 @@ manually.
 
 ## auth-retry-cookie-refresh
 
-- [client/session/hop_auth_internal.goose:436](../../client/session/hop_auth_internal.goose#L436) (`prepare_auth_retry_hop`):
+- [client/session/hop_auth_internal.goose:444](../../client/session/hop_auth_internal.goose#L444) (`prepare_auth_retry_hop`):
   Removes existing Cookie header before reloading jar after 401 Set-Cookie
   ingestion; removing keeps stale cookies when a 401 expires them.
 
@@ -302,7 +302,7 @@ manually.
 
 ## basic-auth-bounds-reset
 
-- [client/session/hop_auth_internal.goose:262](../../client/session/hop_auth_internal.goose#L262) (`compute_401_basic_header`):
+- [client/session/hop_auth_internal.goose:270](../../client/session/hop_auth_internal.goose#L270) (`compute_401_basic_header`):
   Sizes buffers for 128+1+128B credentials (zeroized on exit), checks
   auth-scheme delimiter boundaries, and resets auth_retried across redirects;
   removing truncates valid creds.
@@ -476,7 +476,7 @@ manually.
 
 ## client-egress-complete
 
-- [client/session/pipeline_internal.goose:419](../../client/session/pipeline_internal.goose#L419) (`dispatch_client_egress_stage`):
+- [client/session/pipeline_internal.goose:430](../../client/session/pipeline_internal.goose#L430) (`dispatch_client_egress_stage`):
   Dispatches both STAGE_ID_CLI_OUT_ALT_SVC and STAGE_ID_CLI_OUT_DECOMPRESS
   registered in DEFAULT_CLI_OUT_STAGES; omitting either silently skips
   HSTS/Alt-Svc/dict or decompression.
@@ -556,7 +556,7 @@ manually.
 
 ## continuation-flood
 
-- [client/session/h1_h2_internal.goose:1418](../../client/session/h1_h2_internal.goose#L1418) (`process_h2_continuation_frame`):
+- [client/session/h1_h2_internal.goose:1419](../../client/session/h1_h2_internal.goose#L1419) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
 - [grpc/server_dispatch_internal.goose:1822](../../grpc/server_dispatch_internal.goose#L1822) (`process_one_mux_frame`):
@@ -582,7 +582,7 @@ manually.
 
 ## cookie-jar-disabled
 
-- [client/session/hop_context_internal.goose:562](../../client/session/hop_context_internal.goose#L562) (`ingest_hop_response_cookies`):
+- [client/session/hop_context_internal.goose:596](../../client/session/hop_context_internal.goose#L596) (`ingest_hop_response_cookies`):
   Enforces session.enable_cookie_jar across all callers including
   streaming/upload hops.
 
@@ -659,6 +659,12 @@ manually.
   Canonicalizes extracted paths through server::canonicalize_route_path
   (clearing ctx.path on failure) to match RadixTree routing.
 
+## ct-compare-barrier
+
+- [core/crypto/ct.goose:75](../../core/crypto/ct.goose#L75):
+  Barrier both the OR-reduced accumulator and final decision bit so -O2/-O3/LTO
+  cannot fold XOR/OR reductions into early-exit branches on secret bytes.
+
 ## cve-2019-9512
 
 - [server/h2_mux_streams_internal.goose:123](../../server/h2_mux_streams_internal.goose#L123):
@@ -704,7 +710,7 @@ manually.
 
 ## dict-decode-before-store
 
-- [client/session/hop_auth_internal.goose:638](../../client/session/hop_auth_internal.goose#L638) (`process_dictionary_response`):
+- [client/session/hop_auth_internal.goose:648](../../client/session/hop_auth_internal.goose#L648) (`process_dictionary_response`):
   Decompresses dcz/dcb and verifies magic/hash before inserting out[prev_len..]
   into dict_cache; inserting raw_body poisons the cache on decode failure.
 
@@ -744,7 +750,7 @@ manually.
 
 ## digest-no-basic-downgrade
 
-- [client/session/hop_auth_internal.goose:425](../../client/session/hop_auth_internal.goose#L425):
+- [client/session/hop_auth_internal.goose:433](../../client/session/hop_auth_internal.goose#L433):
   Refuse cleartext Basic fallback when the caller requested Digest-only auth
   (--digest) or when the server offered a Digest challenge that failed.
 
@@ -1299,7 +1305,7 @@ manually.
 
 ## h2-1xx-cap
 
-- [client/session/h1_h2_internal.goose:1319](../../client/session/h1_h2_internal.goose#L1319) (`apply_initial_h2_response_headers`):
+- [client/session/h1_h2_internal.goose:1320](../../client/session/h1_h2_internal.goose#L1320) (`apply_initial_h2_response_headers`):
   Bounds consecutive interim 1xx responses to 5 via
   http::validate_informational_response_count; without it a peer can stream
   unlimited 1xx header blocks until the read deadline expires (RFC 9110 Section
@@ -1307,7 +1313,7 @@ manually.
 
 ## h2-batch-auth-iso
 
-- [client/session/h1_h2_internal.goose:3260](../../client/session/h1_h2_internal.goose#L3260):
+- [client/session/h1_h2_internal.goose:3311](../../client/session/h1_h2_internal.goose#L3311):
   Partition batch multiplexing by socket_auth_binding so differing
   Authorization/Proxy-Authorization headers never share one H2 socket.
 
@@ -1367,7 +1373,7 @@ manually.
 
 ## h2-frame-validation
 
-- [client/session/h1_h2_internal.goose:1583](../../client/session/h1_h2_internal.goose#L1583) (`process_h2_non_stream_frame`):
+- [client/session/h1_h2_internal.goose:1584](../../client/session/h1_h2_internal.goose#L1584) (`process_h2_non_stream_frame`):
   Rejects PUSH_PROMISE, validates stream-ID frame association, checks GOAWAY
   last_stream_id >= stream_id on the active stream, guards WINDOW_UPDATE against
   zero and 31-bit overflow, and queues frames only for odd stream IDs <
@@ -1427,7 +1433,7 @@ manually.
 
 ## h2-pseudo-validate
 
-- [client/session/h1_h2_internal.goose:932](../../client/session/h1_h2_internal.goose#L932):
+- [client/session/h1_h2_internal.goose:933](../../client/session/h1_h2_internal.goose#L933):
   Enforce RFC 9113 Section 8.3.1 / RFC 8441 Section 4 validation on custom
   pseudo_header_order presets matching wire::encode_hpack_pseudo_fields.
 
@@ -1444,9 +1450,22 @@ manually.
   Charges DATA on reset streams to conn_recv_window and fails with
   FLOW_CONTROL_ERROR on underflow (RFC 9113 Section 6.9).
 
+## h2-rt-flow-ctrl
+
+- [client/session/realtime_internal.goose:885](../../client/session/realtime_internal.goose#L885) (`send_h2_realtime_data_frames`):
+  Checks and debits peer connection and stream send windows atomically before
+  sending DATA frames, and fragments payloads to g_h2_mux_peer_max_frame (capped
+  at 65520 B).
+
+## h2-rx-prepend
+
+- [client/session/h1_h2_internal.goose:1871](../../client/session/h1_h2_internal.goose#L1871) (`prepend_h2_buffered_rx`):
+  Prepends earlier queued/raw/residual bytes ahead of newly read socket bytes so
+  frame order stays intact across flow-control waits and recv entry.
+
 ## h2-server-push-reject
 
-- [client/session/h1_h2_internal.goose:1197](../../client/session/h1_h2_internal.goose#L1197) (`apply_h2_server_setting`):
+- [client/session/h1_h2_internal.goose:1198](../../client/session/h1_h2_internal.goose#L1198) (`apply_h2_server_setting`):
   Rejects ENABLE_PUSH != 0 (client disables push in preface), bounds
   INITIAL_WINDOW_SIZE <= H2_MAX_WINDOW_SIZE and MAX_FRAME_SIZE to [16384,
   16777215], clamps MAX_CONCURRENT_STREAMS to 100 (retiring on 0), and records
@@ -1536,6 +1555,12 @@ manually.
   payload overflow; removing masks 0x80000000 to stream 0 (RFC 9113 Section
   4.1).
 
+## h3-body-drain-bounded
+
+- [client/session/h3_quic_internal.goose:1018](../../client/session/h3_quic_internal.goose#L1018) (`h3_ep_pump_readable_stream`):
+  Slices reads to 16 KiB and drains response body into out_body per slice when
+  draining a request stream, preventing H3ConnLargeBuf (64 KiB) overflow.
+
 ## h3-connect-only-data
 
 - [http3/server_session.goose:3420](../../http3/server_session.goose#L3420) (`mark_edge_connect_tunnel_open`):
@@ -1556,6 +1581,13 @@ manually.
 - [server/reactor_accel_internal.goose:1574](../../server/reactor_accel_internal.goose#L1574):
   Handles control/reset events before allocating stream slots and resets
   overflowed streams.
+
+## h3-fin-once
+
+- [client/session/h3_quic_internal.goose:1016](../../client/session/h3_quic_internal.goose#L1016) (`h3_ep_pump_readable_stream`):
+  Breaks as soon as out_fin is delivered (and skips duplicate FIN on bidi
+  streams) because ep_read_stream_bytes can repeat out_fin=true past
+  rx_final_size.
 
 ## h3-header-name-cap
 
@@ -1587,14 +1619,14 @@ manually.
 
 ## h3-pool-isolation
 
-- [client/session/h3_quic_internal.goose:867](../../client/session/h3_quic_internal.goose#L867):
+- [client/session/h3_quic_internal.goose:875](../../client/session/h3_quic_internal.goose#L875):
   Mirror build_live_hop_pool_key (NIK, tenant_id_hash, socket_auth_binding) so
   cross-site, cross-tenant, and differently-authed H3 requests never coalesce
   onto one QUIC connection.
 
 ## h3-pool-isolation-race
 
-- [client/session/h3_quic_internal.goose:785](../../client/session/h3_quic_internal.goose#L785) (`has_pooled_h3_endpoint`):
+- [client/session/h3_quic_internal.goose:793](../../client/session/h3_quic_internal.goose#L793) (`has_pooled_h3_endpoint`):
   Matches isolation_hash on pooled H3 endpoint checks when non-zero.
 
 ## h3-push-qpack-sid
@@ -1990,7 +2022,7 @@ manually.
 
 ## masque-ipv6-encode
 
-- [client/session/realtime_internal.goose:1285](../../client/session/realtime_internal.goose#L1285) (`encode_masque_target_host`):
+- [client/session/realtime_internal.goose:1399](../../client/session/realtime_internal.goose#L1399) (`encode_masque_target_host`):
   Strips IPv6 brackets, validates syntax, rejects zone IDs, and encodes ':' as
   %3A per RFC 9298 Section 2; removing emits unencoded IPv6 literals rejected by
   proxies.
@@ -2550,7 +2582,7 @@ manually.
 
 ## redirect-hsts-multi-loc
 
-- [client/session/hop_context_internal.goose:731](../../client/session/hop_context_internal.goose#L731) (`process_redirect_hop`):
+- [client/session/hop_context_internal.goose:765](../../client/session/hop_context_internal.goose#L765) (`process_redirect_hop`):
   Rejects conflicting Location headers and applies HSTS upgrade before
   compute_redirect_info; removing accepts ambiguous redirects or misclassifies
   HSTS targets as downgrades.
@@ -2784,7 +2816,7 @@ manually.
 
 ## samesite-cross-site-hop
 
-- [client/session/hop_context_internal.goose:361](../../client/session/hop_context_internal.goose#L361) (`classify_main_frame_samesite`):
+- [client/session/hop_context_internal.goose:395](../../client/session/hop_context_internal.goose#L395) (`classify_main_frame_samesite`):
   Evaluates NEVER_CHANGE_FIRST_PARTY_URL and had_cross_site_hop before granting
   SameSiteStrict; removing leaks Strict cookies after cross-site redirect
   chains.
@@ -2849,7 +2881,7 @@ manually.
 
 ## shared-session-tag
 
-- [client/session/h3_quic_internal.goose:723](../../client/session/h3_quic_internal.goose#L723):
+- [client/session/h3_quic_internal.goose:731](../../client/session/h3_quic_internal.goose#L731):
   Use client::alloc_client_session_tag so eager factory sessions and lazy
   zero-tag sessions never collide on the same session_tag.
 
@@ -2953,7 +2985,7 @@ manually.
 
 ## stream-proxy-hdr-strip
 
-- [client/session/response_stream_internal.goose:1860](../../client/session/response_stream_internal.goose#L1860):
+- [client/session/response_stream_internal.goose:1863](../../client/session/response_stream_internal.goose#L1863):
   Strips Proxy-Authorization and hop-by-hop headers before proxied stream hops.
 
 ## stream-reader-framing
@@ -3132,10 +3164,10 @@ manually.
 
 ## tunnel-cred-strip
 
-- [client/session/h1_h2_internal.goose:2737](../../client/session/h1_h2_internal.goose#L2737) (`mux_open_pending_streams`):
+- [client/session/h1_h2_internal.goose:2788](../../client/session/h1_h2_internal.goose#L2788) (`mux_open_pending_streams`):
   Strips Proxy-Authorization and hop-by-hop headers on tunneled batch HTTP/2
   requests before encoding HEADERS frames (RFC 9110 Section 7.6.1).
-- [client/session/h1_h2_internal.goose:3122](../../client/session/h1_h2_internal.goose#L3122):
+- [client/session/h1_h2_internal.goose:3173](../../client/session/h1_h2_internal.goose#L3173):
   Strip Proxy-Authorization and hop-by-hop headers (RFC 9110 Section 7.6.1).
 
 ## tx-out-rollback
@@ -3302,7 +3334,7 @@ manually.
 
 ## ws-nonce-csprng
 
-- [client/session/realtime_internal.goose:170](../../client/session/realtime_internal.goose#L170) (`prepare_ws_upgrade_request`):
+- [client/session/realtime_internal.goose:172](../../client/session/realtime_internal.goose#L172) (`prepare_ws_upgrade_request`):
   Generates each Sec-WebSocket-Key from CSPRNG/sim_rng, fails closed on RNG
   error, and zeroizes the 16B nonce; removing produces predictable static
   handshake keys.
@@ -3320,14 +3352,14 @@ manually.
 
 ## ws-proxy-hdr-strip
 
-- [client/session/realtime_internal.goose:614](../../client/session/realtime_internal.goose#L614) (`strip_ws_proxy_headers`):
+- [client/session/realtime_internal.goose:636](../../client/session/realtime_internal.goose#L636) (`strip_ws_proxy_headers`):
   Strips Proxy-Authorization, Proxy-Connection, and non-Upgrade hop-by-hop
   headers while keeping Connection: Upgrade and Upgrade: websocket for RFC 6455
   handshake.
 
 ## ws-recv-bounds
 
-- [client/session/realtime_internal.goose:1090](../../client/session/realtime_internal.goose#L1090):
+- [client/session/realtime_internal.goose:1199](../../client/session/realtime_internal.goose#L1199):
   Enforce overall deadline and control/fragment caps matching
   realtime::ws_recv_frame so H3 epoll timeouts and ping floods cannot spin
   indefinitely.
@@ -3367,7 +3399,7 @@ manually.
 
 ## ws-subproto-exact
 
-- [client/session/realtime_internal.goose:273](../../client/session/realtime_internal.goose#L273) (`validate_ws_101_response`):
+- [client/session/realtime_internal.goose:275](../../client/session/realtime_internal.goose#L275) (`validate_ws_101_response`):
   Rejects comma-joined or case-mismatched Sec-WebSocket-Protocol tokens via
   exact has_subprotocol_token; removing violates RFC 6455 Section 4.2.2.
 
@@ -3463,9 +3495,17 @@ manually.
   `256 << cinfo`; skipping this allows invalid `max_window_dist` values over 32
   KiB.
 
+## zstd-block-complete
+
+- [core/compress/zstd.goose:2258](../../core/compress/zstd.goose#L2258):
+  Callers verify p + block_size <= src.len before entering decode_sequences, so
+  short Number_of_Sequences or missing Symbol_Compression_Modes is a malformed
+  block, not an incomplete stream frame (returning InputBufferTruncated stalls
+  zstream_decompress_zstd_step indefinitely).
+
 ## zstd-empty-input
 
-- [core/compress/zstd.goose:2953](../../core/compress/zstd.goose#L2953) (`zstd_decompress_frames_core`):
+- [core/compress/zstd.goose:2957](../../core/compress/zstd.goose#L2957) (`zstd_decompress_frames_core`):
   Rejects 0-byte input with InputBufferTruncated instead of treating empty data
   as zero valid frames.
 

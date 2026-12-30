@@ -2255,8 +2255,12 @@ fn decode_sequences<B>(
     var committed = false;
     defer if !committed { offset = saved_offset; };
 
+    // Defense(zstd-block-complete): Callers verify p + block_size <= src.len before entering
+    // decode_sequences, so short Number_of_Sequences or missing Symbol_Compression_Modes is a
+    // malformed block, not an incomplete stream frame (returning InputBufferTruncated stalls
+    // zstream_decompress_zstd_step indefinitely).
     let nb_seq, ok_seq = parse_number_of_sequences(src, offset, block_end);
-    guard ok_seq else { return CompressError.InputBufferTruncated; }
+    guard ok_seq else { return CompressError.CorruptedBitstream; }
 
     if nb_seq == 0 {
         guard offset == block_end else { return CompressError.CorruptedBitstream; }
@@ -2269,7 +2273,7 @@ fn decode_sequences<B>(
     }
 
     let p = offset;
-    guard p >= 0 && p < block_end && p < src.len else { return CompressError.InputBufferTruncated; }
+    guard p >= 0 && p < block_end && p < src.len else { return CompressError.CorruptedBitstream; }
     let comp_modes = src[p];
     // RFC 8878 Section 3.1.1.3.2.1: Symbol_Compression_Modes - reserved low 2 bits must be zero.
     guard (comp_modes & 3) == 0 else { return CompressError.CorruptedBitstream; }

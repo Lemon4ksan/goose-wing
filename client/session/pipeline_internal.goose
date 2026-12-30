@@ -204,6 +204,17 @@ fn run_client_preflight_stages<UserStage>(
         }
     }
 
+    if wire::is_ingress_stage_enabled(session.wire_pipeline, wire::STAGE_ID_CLI_IN_SSRF_GUARD) {
+        let v_ssrf = stage_client_ssrf_guard(parsed_initial, session.https_only, session.ssrf_guard);
+        match v_ssrf {
+            Abort ab => {
+                out_err = validate_hop_prerequisites(session, parsed_initial);
+                return wire::StageVerdict.Abort { err_code: ab.err_code };
+            },
+            _ => {},
+        };
+    }
+
     ctx = init_execution_context(session, req, parsed_initial);
     let v_user = run_preflight_user_hook(session, parsed_initial, ctx, out_resp, out_err, user_stage);
     var up = wire::begin_pipeline();
