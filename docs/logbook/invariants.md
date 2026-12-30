@@ -334,20 +334,20 @@ manually.
 
 ## h2-goaway-retry
 
-- [client/session/h1_h2_internal.goose:2422](../../client/session/h1_h2_internal.goose#L2422) (`mux_apply_goaway_frame`):
+- [client/session/h1_h2_internal.goose:2448](../../client/session/h1_h2_internal.goose#L2448) (`mux_apply_goaway_frame`):
   Latches goaway_last_id = min(goaway_last_id, last_sid), marks
   conn.no_new_exchanges = true, and transitions Pending or stream_id >
   goaway_last_id live slots to Retryable so they replay on a new connection.
 
 ## h2-hpack-sync-discard
 
-- [client/session/h1_h2_internal.goose:2526](../../client/session/h1_h2_internal.goose#L2526) (`mux_finish_header_block`):
+- [client/session/h1_h2_internal.goose:2552](../../client/session/h1_h2_internal.goose#L2552) (`mux_finish_header_block`):
   Decodes HEADERS blocks targeting unknown or non-live slots into temporary maps
   through hpack_dec so the connection-level HPACK dynamic table stays in sync.
 
 ## h2-mux-conn-wu-first
 
-- [client/session/h1_h2_internal.goose:2643](../../client/session/h1_h2_internal.goose#L2643) (`mux_handle_data_frame`):
+- [client/session/h1_h2_internal.goose:2669](../../client/session/h1_h2_internal.goose#L2669) (`mux_handle_data_frame`):
   Credits g_h2_mux_pending_conn_wu via credit_h2_slot_conn_window before
   checking whether the target stream slot exists or is live, preventing closed
   or unknown streams from stalling the connection receive window.
@@ -399,7 +399,7 @@ manually.
 
 ## h2-stream-id-sentinel
 
-- [client/session/h1_h2_internal.goose:2112](../../client/session/h1_h2_internal.goose#L2112) (`dispatch_pooled_h2_hop`):
+- [client/session/h1_h2_internal.goose:2138](../../client/session/h1_h2_internal.goose#L2138) (`dispatch_pooled_h2_hop`):
   Advances next_h2_stream_id by 2; past H2_MAX_STREAM_ID (0x7FFFFFFF), writes
   sentinel 0x80000001 and sets no_new_exchanges = true so stream IDs are never
   reused (same sentinel in mux_open_pending_streams).
@@ -454,6 +454,19 @@ manually.
 - [http/headers.goose:1795](../../http/headers.goose#L1795) (`shift_raw_buf_left`):
   Shifts values_begin/values_end independently of name_begin so obs-folded
   values relocated past from_offset stay in bounds after compaction.
+
+## hiss-pure-kernel
+
+- [core/crypto/ct.goose:102](../../core/crypto/ct.goose#L102) (`ct_is_zero_bit`):
+  Kept pure without FFI barriers so hiss v0.7.0 translates and proves
+  `lean/WingProofs/Gen/CoreCryptoCt.lean` and `CoreCryptoCtProps.lean`. Secret
+  callers must wrap the return value in `ct_barrier_u8` or `ct_declassify_u8`.
+- [quic/migration.goose:190](../../quic/migration.goose#L190) (`verify_path_response_token`):
+  Single-word 64-bit XOR has no loop or byte-by-byte short-circuit and keeps
+  `WingProofs.Gen.QuicMigration` free of extern FFI barriers for hiss v0.7.0.
+- [tls/handshake.goose:116](../../tls/handshake.goose#L116) (`is_hello_retry_request`):
+  Both operands are public RFC 8446 §4.1.3 values; pure 4x u64 XOR-OR keeps
+  `WingProofs.Gen.TlsHandshake` free of extern FFI barriers for hiss v0.7.0.
 
 ## host-quarantine-flags
 

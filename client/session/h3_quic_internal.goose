@@ -995,6 +995,11 @@ fn h3_ep_feed_chunk_bounded(
         }
         return true;
     }
+    // Defense(h3-uni-no-slice): Keep unidirectional streams (e.g. QPACK encoder) intact in one
+    // handle_stream_data call so instructions spanning 16 KiB cannot overflow the 8448 B work_buf.
+    if !is_bidi {
+        return http3::handle_stream_data(slot.h3_conn, stream_id, false, data, out_fin) == rfc::H3_ERR_NO_ERROR;
+    }
     let data_n = data.len;
     var off: i64 = 0;
     while off >= 0 && off < data_n {

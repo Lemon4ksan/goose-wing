@@ -74,6 +74,27 @@ fn compute_effective_retry_delay_ms(
     return max(backoff_ms, wait_ms);
 }
 
+fn resolve_final_hop_host(resp: const http::Response&, fallback: const u8[:]) -> u8[..280] {
+    var ra_url_buf: u8[..2048] = [];
+    var has_ra_url = false;
+    if resp.effective_url.len > 0 {
+        has_ra_url = ra_url_buf.try_set(resp.effective_url[..]);
+    } else {
+        for &hop_u in resp.url_chain {
+            has_ra_url = ra_url_buf.try_set(hop_u[..]);
+        }
+    }
+    var out: u8[..280] = [];
+    let parsed, p_err = url::parse(ra_url_buf[..]);
+    if has_ra_url && p_err == url::ParseError.None && parsed.valid && out.try_set(parsed.host()) {
+        return out;
+    }
+    if !out.try_set(fallback) {
+        out.clear();
+    }
+    return out;
+}
+
 fn run_request_attempt(
     session:     Client&,
     eff_url:     const u8[:],
@@ -93,22 +114,8 @@ fn run_request_attempt(
     );
     let resp, err = client_internal::execute_request_inner_with_arena(session, final_req, out_arena);
     let post_ns = goose_core::mul_sat_i64(effective_clock_us(session), 1000);
-    var ra_url_buf: u8[..2048] = [];
-    var has_ra_url = false;
-    if resp.effective_url.len > 0 {
-        has_ra_url = ra_url_buf.try_set(resp.effective_url[..]);
-    } else {
-        for &hop_u in resp.url_chain {
-            has_ra_url = ra_url_buf.try_set(hop_u[..]);
-        }
-    }
-    let parsed_resp_url, resp_url_err = url::parse(ra_url_buf[..]);
-    let ra_host = if has_ra_url && resp_url_err == url::ParseError.None && parsed_resp_url.valid {
-        parsed_resp_url.host()
-    } else {
-        target_host
-    };
-    client_internal::evaluate_response_retry_after(session, ra_host, resp, post_ns);
+    let ra_host = resolve_final_hop_host(resp, target_host);
+    client_internal::evaluate_response_retry_after(session, ra_host[..], resp, post_ns);
     return resp, err;
 }
 
@@ -171,10 +178,12 @@ fn run_retry_attempt_loop(
         final_err = err;
         let clk_us2 = effective_clock_us(session);
         now_ns = if clk_us2 >= max_us_to_ns { goose_core::I64_MAX } else if clk_us2 <= 0 { 0 } else { clk_us2 * 1000 };
-        guard loop_ctx.target_host.len == 0 ||
-            !net::is_host_circuit_broken(session.circuit_breaker, loop_ctx.target_host, now_ns) else {
-            break;
-        }
+        let ra_host = resolve_final_hop_host(final_resp, "");
+        let target_cb = loop_ctx.target_host.len > 0 &&
+            net::is_host_circuit_broken(session.circuit_breaker, loop_ctx.target_host, now_ns);
+        let final_cb = ra_host.len > 0 &&
+            net::is_host_circuit_broken(session.circuit_breaker, ra_host[..], now_ns);
+        guard !target_cb && !final_cb else { break; }
         let retry = client_internal::should_retry_request(
             final_resp.status_code, final_err, final_req.method[..], final_req,
             attempts, loop_ctx.has_retry, loop_ctx.retry_pol,

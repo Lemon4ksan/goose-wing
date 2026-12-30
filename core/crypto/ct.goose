@@ -99,14 +99,17 @@ fn ct_eq_tag16(tag_a: const u8[16]&, tag_b: const u8[16]&) -> bool {
 }
 
 // Constant-time all-zero check returning 1 if every byte of `data` is 0, 0 otherwise.
+// Invariant(hiss-pure-kernel): Kept pure without FFI barriers so hiss v0.7.0 translates and proves
+// `lean/WingProofs/Gen/CoreCryptoCt.lean` and `CoreCryptoCtProps.lean`. Secret callers must wrap
+// the return value in `ct_barrier_u8` or `ct_declassify_u8`.
 inline fn ct_is_zero_bit(data: const u8[:]) -> u8 {
     var acc: u8 = 0;
     for b in data {
         acc |= b;
     }
-    let d = bignum::ct_barrier_u32(acc);
+    let d = acc as u32;
     let non_zero = (d | (0 - d)) >> 31;
-    return ct_barrier_u8((1 - non_zero) as u8);
+    return (1 - non_zero) as u8;
 }
 
 // Constant-time 32-byte MAC comparison (HMAC-SHA256).
