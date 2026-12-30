@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.9.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.8.0...v0.9.0) (2026-12-30)
+
+
+### Features
+
+* **cli:** unbounded multi-transfer CliPlan, curl parity, and wing engine flags ([#78](https://github.com/Lemon4ksan/goose-wing/issues/78)) ([212891f](https://github.com/Lemon4ksan/goose-wing/commit/212891f9794133b582752e710065d494680ad7c1))
+* **proxy,tls:** drop underscore request headers by default and add pure TLS SNI rejection ([71b6310](https://github.com/Lemon4ksan/goose-wing/commit/71b6310fa13c2ee79c6b89bd7ef14034f1705664))
+
+
+### Bug Fixes
+
+* **bce:** prove tail and shifted-unmask bounds for zero-bce gate ([72bad46](https://github.com/Lemon4ksan/goose-wing/commit/72bad4639385121eeefe52ff7890fc6bed30578c))
+* **cli,grpc,http,server:** resolve security alerts and review findings ([4b4d2c2](https://github.com/Lemon4ksan/goose-wing/commit/4b4d2c2f6a3d1a837ccc8f128aedd691727509a9))
+* **client:** isolate H2 realtime SETTINGS by HPACK slot, keep sibling WINDOW_UPDATE, and close partial writes ([49561bf](https://github.com/Lemon4ksan/goose-wing/commit/49561bf90251f71f63ff0657f7645c17accab540))
+* **client:** prove 0-BCE in H2 realtime loop, retire conn on RST fail, and cap mux windows ([a112978](https://github.com/Lemon4ksan/goose-wing/commit/a112978325f407518ea347e54009be328ada54aa))
+* **cookie,net,http3:** fix deceptive defaults, REP fallback, and ALPN probe ([#79](https://github.com/Lemon4ksan/goose-wing/issues/79)) ([5359f87](https://github.com/Lemon4ksan/goose-wing/commit/5359f87c32581b7db809dda14c4d1fd80da7c406))
+* **core,client,tests:** address PR [#96](https://github.com/Lemon4ksan/goose-wing/issues/96) CI and CodeRabbit review findings ([1afe7ce](https://github.com/Lemon4ksan/goose-wing/commit/1afe7ce8c18db964d9fb963eb168a160a708ddd2))
+* **core,client:** resolve Antigravity security alerts [#1425](https://github.com/Lemon4ksan/goose-wing/issues/1425)-[#1451](https://github.com/Lemon4ksan/goose-wing/issues/1451) ([3a8b3f9](https://github.com/Lemon4ksan/goose-wing/commit/3a8b3f953e5edf48c977af25c03beb3a093dc152))
+* **lean:** pass required trailers field in ClientStreamProps guards ([6ee5af5](https://github.com/Lemon4ksan/goose-wing/commit/6ee5af5d4d6861bc654dff3b0902d4bfafc4e9bb))
+* resolve goosew cyclic default and borrow-shrink checks ([f6c5a2d](https://github.com/Lemon4ksan/goose-wing/commit/f6c5a2dab6f36e54145e7eab656d9b061dfe48fb))
+* **security:** resolve Python CodeQL and Dockerfile Scorecard pinning alerts ([a789231](https://github.com/Lemon4ksan/goose-wing/commit/a7892318cddc435618c82e6d0e0b960ef431efd9))
+* **shim:** remove lstat+unlink TOCTOU in wing_unix_seq_listen (CodeQL [#1027](https://github.com/Lemon4ksan/goose-wing/issues/1027)) ([47d5d3d](https://github.com/Lemon4ksan/goose-wing/commit/47d5d3de8d12c10f89912f548d04adc3a11e795a))
+* **tls:** reject QUIC transport_parameters (0x0039) in deferred-SNI fast scanner ([0abacaa](https://github.com/Lemon4ksan/goose-wing/commit/0abacaa6a7a0c68465b4ec6ad5e5e10ba5a3a12c))
+* **wing_base,docs:** add h1_loop shims to wing_base.build and clarify wing_h1_crypto namespaces ([dfe1a34](https://github.com/Lemon4ksan/goose-wing/commit/dfe1a340efbf438442f65f58432276d7eba658aa))
+
+
+### Performance Improvements
+
+* optimize async io_uring reactor, TLS listener, H1 fast path, and Brotli ([#97](https://github.com/Lemon4ksan/goose-wing/issues/97)) ([c7d0c4c](https://github.com/Lemon4ksan/goose-wing/commit/c7d0c4cbedaf99d4cf781459a0a0422a50fd7b38))
+* **simd:** add checkfree simd fn kernels for ws, base64, blake3, hdr_val, and ct_eq ([b5c6425](https://github.com/Lemon4ksan/goose-wing/commit/b5c642532b8b10573d8ac77daf1e004a4466ee25))
+* **tls:** coalesce server encrypted flight, skip deferred-SNI double parse, and batch CSPRNG ([49b1f2e](https://github.com/Lemon4ksan/goose-wing/commit/49b1f2ea03c575d031f908df1ffe59c81801e130))
+
 ## [0.8.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.7.0...v0.8.0) (2026-12-27)
 
 
