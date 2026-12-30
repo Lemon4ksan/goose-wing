@@ -17,7 +17,7 @@ anchor on `wing_base` and add `import wing_base.rfc;`):
 ```goose
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
-import rfc from "Lemon4ksan/goose-wing@v0.8.0";
+import rfc from "Lemon4ksan/goose-wing@v0.9.0";
 
 if wing_rfc::is_safe_http_method(wing_rfc::METHOD_GET) &&
     wing_rfc::is_redirect_status(302) {

@@ -31,7 +31,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
-import wing from "Lemon4ksan/goose-wing@v0.8.0";
+import wing from "Lemon4ksan/goose-wing@v0.9.0";
 ```
 
 ### 2. Composable subsystems (`wing_base` + dotted imports)
@@ -46,7 +46,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
-import wing_base from "Lemon4ksan/goose-wing@v0.8.0";
+import wing_base from "Lemon4ksan/goose-wing@v0.9.0";
 import wing_base.dns;
 import wing_base.tls;
 import wing_base.http2;
@@ -84,7 +84,7 @@ MiB `.c` / 1.66 s vs `wing`'s 2.42 MiB / 44.38 s on `gcc 14.2 -O2`):
 ```goose
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
-import wing_dns from "Lemon4ksan/goose-wing@v0.8.0";
+import wing_dns from "Lemon4ksan/goose-wing@v0.9.0";
 
 namespace dns = wing_dns;
 ```
@@ -125,7 +125,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
-import wing from "Lemon4ksan/goose-wing@v0.8.0";
+import wing from "Lemon4ksan/goose-wing@v0.9.0";
 
 namespace client = wing_client;
 namespace fingerprint = wing_fingerprint;
@@ -155,7 +155,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import url from "Lemon4ksan/goose-url@v0.1.0";
-import wing from "Lemon4ksan/goose-wing@v0.8.0";
+import wing from "Lemon4ksan/goose-wing@v0.9.0";
 
 namespace net = wing_net;
 namespace server = wing_server;
