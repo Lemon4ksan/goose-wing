@@ -576,6 +576,7 @@ fn test_1448_h2_rt_window_and_frag() {
         transport:                a,
         protocol:                 net::NegotiatedProtocol.Http2,
         hpack_slot:               0,
+        next_h2_stream_id:        5,
         h2_peer_conn_send_window: 50000,
         ..
     };
@@ -675,6 +676,19 @@ fn test_1448_h2_rt_window_and_frag() {
     ) == 0);
     assert(client_internal::mux_take_stream_window(0, 3) == 1234);
 
+    // Idle/unopened stream ID WINDOW_UPDATE (stream 9 when next_h2_stream_id == 5) fails & retires conn.
+    let idle_wu_hdr = http2::FrameHeader {
+        length:     4,
+        frame_type: rfc::H2_FRAME_WINDOW_UPDATE,
+        flags:      0,
+        stream_id:  9,
+    };
+    assert(client_internal::step_h2_realtime_frame(
+        conn, 0, enc, 1, idle_wu_hdr, sib_wu_pay[..], tmp_s, p_conn, p_strm, strm_win, eof, set_out_d,
+    ) < 0);
+    assert(conn.no_new_exchanges);
+    conn.no_new_exchanges = false;
+
     // Pre-queue peer DATA ("PEER") + stream WINDOW_UPDATE (+48000 -> 50000) so sending 40000 B
     // pumps through flow control, preserves peer DATA in rx_out, and fragments into 2000 + 16384 + 16384 + 5232.
     var peer_frames: u8[..128] = [];
@@ -717,18 +731,27 @@ fn test_1448_h2_rt_window_and_frag() {
     assert(off == total_rx);
 
     // Mid-send SETTINGS_MAX_FRAME_SIZE decrease is respected after window-wait pump.
-    var vp_a, vp_b, ok_vp = net::open_virtual_pipe_pair();
-    assert(ok_vp);
-    defer vp_a.close();
-    defer vp_b.close();
+    let lfd2 = net::tcp_listen("127.0.0.1", 0, 4);
+    assert(lfd2 > 0);
+    defer net::tcp_close(lfd2);
+    let port2 = net::tcp_getsockname_port(lfd2);
+    let cfd2 = net::tcp_connect("127.0.0.1", port2, 2000);
+    assert(cfd2 > 0);
+    let tcp_c2 = net::Transport.Tcp { fd: cfd2 };
+    defer tcp_c2.close();
+    let sfd2 = net::tcp_accept(lfd2, 2000);
+    assert(sfd2 > 0);
+    var tcp_s2: net::Transport = net::Transport.Tcp { fd: sfd2 };
+    defer tcp_s2.close();
     assert(client_internal::ensure_h2_mux_slot(2));
     client_internal::mux_reset_slot(2);
     client_internal::g_h2_mux_peer_max_frame[2] = 32768;
-    var mc = net::PooledConnection {
-        conn_id:                  88,
-        transport:                vp_a,
+    var mc2 = net::PooledConnection {
+        conn_id:                  89,
+        transport:                tcp_c2,
         protocol:                 net::NegotiatedProtocol.Http2,
         hpack_slot:               2,
+        next_h2_stream_id:        3,
         h2_peer_conn_send_window: 65535,
         ..
     };
@@ -739,21 +762,54 @@ fn test_1448_h2_rt_window_and_frag() {
     var mf_ps:     u32         = 0;
     var mf_eof = false;
     var mf_broken = false;
-    // Lower peer MAX_FRAME_SIZE to 16384 and grant 1000 B window during wait.
-    let dec_set:  u8[6] = [0x00, 0x05, 0x00, 0x00, 0x40, 0x00]; // MAX_FRAME_SIZE = 16384
-    let small_wu: u8[4] = [0x00, 0x00, 0x03, 0xE8]; // 1000
+    // Lower peer MAX_FRAME_SIZE to 16384 and grant 20000 B window during wait.
+    let dec_set: u8[6] = [0x00, 0x05, 0x00, 0x00, 0x40, 0x00]; // MAX_FRAME_SIZE = 16384
+    let wu_20k:  u8[4] = [0x00, 0x00, 0x4E, 0x20]; // 20000
     append_h2_frame(mf_h2_rx, rfc::H2_FRAME_SETTINGS, 0, 0, dec_set[..]);
-    append_h2_frame(mf_h2_rx, rfc::H2_FRAME_WINDOW_UPDATE, 0, 1, small_wu[..]);
-    var p_1000: u8[1000] = [0x5A; 1000];
+    append_h2_frame(mf_h2_rx, rfc::H2_FRAME_WINDOW_UPDATE, 0, 1, wu_20k[..]);
+    var p_20k: u8[20000] = [0x5A; 20000];
     assert(client_internal::send_h2_realtime_data_frames(
-        mc, 1, 200, mf_h2_rx, mf_pc, mf_ps, mf_swin, mf_eof, mf_broken, mf_rx_out, p_1000[..],
+        mc2, 1, 200, mf_h2_rx, mf_pc, mf_ps, mf_swin, mf_eof, mf_broken, mf_rx_out, p_20k[..],
     ));
     assert(client_internal::g_h2_mux_peer_max_frame[2] == 16384);
     assert(!mf_broken && mf_swin == 0);
-    var drain_mf: u8[2048] = [0; 2048];
-    let _ = vp_b.recv_slice(drain_mf[..], 200);
+    // Drain SETTINGS ACK (9 B) + DATA frames (16384 + 3616 = 20000 B payload + 18 B headers = 20027 B).
+    var mf_wire: u8[22000] = [0; 22000];
+    var mf_tot:  i64       = 0;
+    while mf_tot < 20027 {
+        let nr = tcp_s2.recv_slice(mf_wire[mf_tot..], 2000);
+        assert(nr > 0);
+        mf_tot += nr;
+    }
+    var mf_off:      i64 = 0;
+    var mf_data_sum: u32 = 0;
+    var mf_max_len:  u32 = 0;
+    while mf_off < mf_tot {
+        let fh, ferr = http2::parse_frame_header(mf_wire[mf_off..mf_tot]);
+        assert(ferr == rfc::H2_ERR_NO_ERROR);
+        if fh.frame_type == rfc::H2_FRAME_DATA {
+            assert(fh.stream_id == 1 && fh.length <= 16384);
+            mf_data_sum += fh.length;
+            if fh.length > mf_max_len { mf_max_len = fh.length; }
+        }
+        mf_off += 9 + (fh.length as i64);
+    }
+    assert(mf_data_sum == 20000 && mf_max_len == 16384 && mf_off == mf_tot);
 
     // off == 0 timeout stays retryable (tx_broken remains false).
+    var vp_a, vp_b, ok_vp = net::open_virtual_pipe_pair();
+    assert(ok_vp);
+    defer vp_a.close();
+    defer vp_b.close();
+    var mc = net::PooledConnection {
+        conn_id:                  88,
+        transport:                vp_a,
+        protocol:                 net::NegotiatedProtocol.Http2,
+        hpack_slot:               2,
+        next_h2_stream_id:        3,
+        h2_peer_conn_send_window: 65535,
+        ..
+    };
     var empty_rx: u8[..65536] = [];
     assert(!client_internal::send_h2_realtime_data_frames(
         mc, 1, 30, empty_rx, mf_pc, mf_ps, mf_swin, mf_eof, mf_broken, mf_rx_out, "abc",

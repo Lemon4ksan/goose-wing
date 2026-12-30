@@ -192,7 +192,9 @@ fn send_h2_rst_cancel(conn: net::PooledConnection&, stream_id: u32) {
     guard stream_id > 0 else { return; }
     var frame: u8[..32] = [];
     if wire::encode_rst_stream_frame(stream_id, rfc::H2_ERR_CANCEL, frame) {
-        let _ = wing::send_all(conn.transport, frame[..]);
+        if !wing::send_all(conn.transport, frame[..]) {
+            conn.no_new_exchanges = true;
+        }
     }
 }
 

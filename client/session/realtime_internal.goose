@@ -1069,6 +1069,9 @@ fn send_h2_realtime_data_frames<B>(
                 return fail_h2_rt_partial_tx(conn, stream_id, off, tx_broken);
             }
         }
+        guard hidx >= 0 && hidx < g_h2_mux_peer_max_frame.len else {
+            return fail_h2_rt_partial_tx(conn, stream_id, off, tx_broken);
+        }
         let max_f = g_h2_mux_peer_max_frame[hidx] as i64;
         let max_frame_capped = min(max(max_f, rfc::H2_DEFAULT_MAX_FRAME_SIZE), 65520);
         let avail_win = min(conn.h2_peer_conn_send_window, peer_strm_win);
@@ -1153,7 +1156,8 @@ fn step_h2_realtime_frame<B>(
     }
     if hdr.stream_id != stream_id {
         if hdr.frame_type == rfc::H2_FRAME_WINDOW_UPDATE {
-            guard pay.len == 4 else { conn.no_new_exchanges = true; return -1; }
+            let is_valid_other = (hdr.stream_id & 1) == 1 && hdr.stream_id < conn.next_h2_stream_id;
+            guard is_valid_other && pay.len == 4 else { conn.no_new_exchanges = true; return -1; }
             let inc = (goose_core::read_be_u32(pay, 0) & rfc::H2_MAX_STREAM_ID) as i64;
             guard inc > 0 else { conn.no_new_exchanges = true; return -1; }
             mux_add_stream_window(hpack_idx, hdr.stream_id, inc);
