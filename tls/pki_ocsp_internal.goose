@@ -553,7 +553,7 @@ inline fn x509_verify_ocsp_issuer_name_hash(
         return core::ct_eq_bytes(ocsp_nh, h[..]);
     }
     if alg_oid == rfc::OID_OCSP_SHA1[..] && ocsp_nh.len == 20 {
-        let h = core::sha1(dn_tlv[..]);
+        let h = core::sha1(dn_tlv[..]); // nosec G401 - RFC 6960 OCSP CertID
         return core::ct_eq_bytes(ocsp_nh, h[..]);
     }
     return false;
@@ -580,8 +580,8 @@ fn x509_verify_ocsp_cert_id_material(
     }
     if alg_oid == rfc::OID_OCSP_SHA1[..] {
         guard ocsp_nh.len == 20 && ocsp_kh.len == 20 else { return false; }
-        let nh = core::sha1(dn_tlv[..]);
-        let kh = core::sha1(issuer_pubkey_val);
+        let nh = core::sha1(dn_tlv[..]); // nosec G401 - RFC 6960 OCSP CertID
+        let kh = core::sha1(issuer_pubkey_val); // nosec G401 - RFC 6960 OCSP CertID
         return core::ct_eq_bytes(ocsp_nh, nh[..]) && core::ct_eq_bytes(ocsp_kh, kh[..]);
     }
     return false;
@@ -645,7 +645,7 @@ fn ocsp_responder_id_matches_cert(
         guard rid.len == 20 else { return false; }
         let pk_bits = tls::span_slice(responder_der, responder_cert.spki_pubkey);
         guard pk_bits.len >= 2 && pk_bits[0] == 0 else { return false; }
-        let kh = core::sha1(pk_bits[1..]);
+        let kh = core::sha1(pk_bits[1..]); // nosec G401 - RFC 6960 ResponderID
         return core::ct_eq_bytes(rid, kh[..]);
     }
     return false;
@@ -739,8 +739,8 @@ fn x509_encode_ocsp_request_core<B>(
 
     var issuer_dn_tlv: u8[..1024] = [];
     guard encode_der_name_tlv(issuer_dn, issuer_dn_tlv) else { return false; }
-    let name_hash = core::sha1(issuer_dn_tlv[..]);
-    let key_hash = core::sha1(pk_bits[1..]);
+    let name_hash = core::sha1(issuer_dn_tlv[..]); // nosec G401 - RFC 6960 CertID
+    let key_hash = core::sha1(pk_bits[1..]); // nosec G401 - RFC 6960 CertID
 
     var alg_body: u8[..32] = [];
     guard append_der_tlv(rfc::ASN1_TAG_OID, rfc::OID_OCSP_SHA1[..], alg_body) &&

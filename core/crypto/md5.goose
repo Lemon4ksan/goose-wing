@@ -13,5 +13,5 @@ import core.crypto.ct;
 // Computes 16-byte MD5 digest.
 fn md5(data: const u8[:]) -> u8[16] {
     defer secure_scrub_stack();
-    return bignum::md5(data);
+    return bignum::md5(data); // nosec G401 - legacy protocol hash wrapper
 }

@@ -1052,8 +1052,13 @@ int64_t wing_tcp_listen(wing_bytes_ro host, uint16_t port, int32_t backlog) {
 #endif
 #if defined(TCP_DEFER_ACCEPT)
     const char *def_env = getenv("WING_DEFER_ACCEPT");
-    if (def_env && atoi(def_env) > 0) {
-        wing_setsockopt_int(s, IPPROTO_TCP, TCP_DEFER_ACCEPT, atoi(def_env));
+    if (def_env && def_env[0] != '\0') {
+        char *endptr = NULL;
+        errno = 0;
+        long def_val = strtol(def_env, &endptr, 10);
+        if (errno == 0 && endptr != def_env && *endptr == '\0' && def_val > 0 && def_val <= INT_MAX) {
+            wing_setsockopt_int(s, IPPROTO_TCP, TCP_DEFER_ACCEPT, (int)def_val);
+        }
     }
 #endif
 #endif

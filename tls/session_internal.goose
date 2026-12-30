@@ -355,7 +355,7 @@ fn ocsp_responder_id_matches_anchor(
     }
     if resp.responder_id_tag == 0xA2 {
         guard rid.len == 20 && anchor.spki_pubkey.len > 0 else { return false; }
-        let kh = core::sha1(anchor.spki_pubkey[..]);
+        let kh = core::sha1(anchor.spki_pubkey[..]); // nosec G401 - RFC 6960 ResponderID
         return core::ct_eq_bytes(rid, kh[..]);
     }
     return false;

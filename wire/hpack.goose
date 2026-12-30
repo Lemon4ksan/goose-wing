@@ -652,7 +652,7 @@ fn make_h2_response_pseudo(status: i32) -> WireH2PseudoHeaders, bool {
     return WireH2PseudoHeaders { status: status, has_status: true, .. }, true;
 }
 
-fn to_internal_h2_pseudo(src: const WireH2PseudoHeaders&) -> http2::PseudoHeaders {
+fn to_internal_h2_pseudo(src: const WireH2PseudoHeaders&) -> http2::PseudoHeaders, bool {
     var dst = http2::PseudoHeaders {
         status:             src.status,
         has_method:         src.has_method,
@@ -668,12 +668,14 @@ fn to_internal_h2_pseudo(src: const WireH2PseudoHeaders&) -> http2::PseudoHeader
         wireframe_size:     src.wireframe_size,
         ..
     };
-    dst.method.try_set(src.method[..]);
-    dst.scheme.try_set(src.scheme[..]);
-    dst.authority.try_set(src.authority[..]);
-    dst.path.try_set(src.path[..]);
-    dst.protocol.try_set(src.protocol[..]);
-    return dst;
+    guard dst.method.try_set(src.method[..]) &&
+        dst.scheme.try_set(src.scheme[..]) &&
+        dst.authority.try_set(src.authority[..]) &&
+        dst.path.try_set(src.path[..]) &&
+        dst.protocol.try_set(src.protocol[..]) else {
+        return http2::PseudoHeaders { is_trailer: src.is_trailer, .. }, false;
+    }
+    return dst, true;
 }
 
 fn from_internal_h2_pseudo(src: const http2::PseudoHeaders&) -> WireH2PseudoHeaders, bool {
@@ -723,7 +725,8 @@ fn hpack_encode_header_block<B>(
         state.table = saved_table;
     };
 
-    let int_pseudo = to_internal_h2_pseudo(pseudo);
+    let int_pseudo, ok_conv = to_internal_h2_pseudo(pseudo);
+    guard ok_conv else { return false; }
     guard encode_hpack_from_map(state.table, int_pseudo, headers, out, use_huffman) else {
         return false;
     }

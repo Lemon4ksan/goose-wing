@@ -889,7 +889,7 @@ manually.
 
 ## ech-slot-reset
 
-- [tls/ech_internal.goose:520](../../tls/ech_internal.goose#L520) (`zeroize_ech_client_state`):
+- [tls/ech_internal.goose:526](../../tls/ech_internal.goose#L526) (`zeroize_ech_client_state`):
   Wipes HPKE and inner transcript secrets and resets all EchClientState fields
   so pooled PureTlsHsExt reuse cannot leak prior ECH mode, SNI, or transcript
   state.

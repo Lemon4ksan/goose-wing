@@ -302,5 +302,5 @@ fn sha1_compress(state: u32[5]&, chunk: const u8[:]) {
 
 fn sha1(data: const u8[:]) -> u8[20] {
     defer secure_scrub_stack_bytes(1024);
-    return bignum::sha1(data);
+    return bignum::sha1(data); // nosec G401 - legacy protocol hash wrapper
 }

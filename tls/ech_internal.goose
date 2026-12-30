@@ -219,13 +219,19 @@ fn read_ech_config_entry(list_cursor: core::ByteCursor&, out: tls::EchConfigList
     let total_entry = 4 + (elen as i64);
     guard total_entry <= entry_start.len else { return false; }
 
-    if ver == rfc::ECH_VERSION_RFC9849 {
-        var cfg = tls::EchConfig { .. };
-        let st = parse_ech_config_entry(entry_start[..total_entry], cfg);
-        guard st != EchEntryStatus.Invalid else { return false; }
-        if st == EchEntryStatus.Accepted && out.configs.len < out.configs.cap {
-            guard out.configs.try_push(cfg) else { return false; }
-        }
+    guard ver == rfc::ECH_VERSION_RFC9849 else {
+        list_cursor.buf = entry_start[total_entry..];
+        return true;
+    }
+
+    var cfg = tls::EchConfig { .. };
+    let st = parse_ech_config_entry(entry_start[..total_entry], cfg);
+    guard st != EchEntryStatus.Invalid else { return false; }
+    if st == EchEntryStatus.Accepted && out.configs.len < out.configs.cap {
+        guard out.configs.try_push(cfg) else { return false; }
+    } else {
+        // RFC 9849 Section 4: Encrypted ClientHello Configuration - skip unsupported
+        // extensions and keep at most 4 accepted configs while validating all entries.
     }
     list_cursor.buf = entry_start[total_entry..];
     return true;
