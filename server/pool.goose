@@ -224,13 +224,17 @@ struct SpillSlabPool {
 
 var g_spill_slabs: SpillSlab[>..] = [];
 
-inline fn spill_slab_global_idx(pool: const SpillSlabPool&, idx: i32) -> i64 {
-    guard pool.owner_tag != 0 && pool.owner_tag == current_pool_thread_tag() else { return -1; }
+type SpillIndex = u32 in g_spill_slabs;
+type SpillGlobalId = u32 in? g_spill_slabs;
+
+inline fn spill_slab_global_idx(pool: const SpillSlabPool&, idx: i32) -> SpillGlobalId {
+    guard pool.owner_tag != 0 && pool.owner_tag == current_pool_thread_tag() else { return null; }
     let i: i64 = idx;
-    guard i >= 0 && i < 16 else { return -1; }
+    guard i >= 0 && i < 16 else { return null; }
     let g_idx = pool.slab_slots[i] as i64;
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return -1; }
-    return g_idx;
+    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return null; }
+    let slab_idx = g_idx as SpillIndex;
+    return slab_idx;
 }
 
 inline fn count_active_spill_slabs(pool: const SpillSlabPool&) -> i64 {
@@ -246,32 +250,32 @@ inline fn count_active_spill_slabs(pool: const SpillSlabPool&) -> i64 {
 
 inline fn spill_slab_data(pool: const SpillSlabPool&, idx: i32) -> const u8[:] {
     let g_idx = spill_slab_global_idx(pool, idx);
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return ""; }
+    if !g_idx { return ""; }
     let slab .= g_spill_slabs[g_idx];
     return slab.data[..];
 }
 
 inline fn spill_slab_next(pool: const SpillSlabPool&, idx: i32) -> i32 {
     let g_idx = spill_slab_global_idx(pool, idx);
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return -1; }
+    if !g_idx { return -1; }
     return g_spill_slabs[g_idx].next_slab_idx;
 }
 
 inline fn spill_slab_set_next(pool: SpillSlabPool&, idx: i32, next_idx: i32) {
     let g_idx = spill_slab_global_idx(pool, idx);
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return; }
+    if !g_idx { return; }
     g_spill_slabs[g_idx].next_slab_idx = next_idx;
 }
 
 inline fn spill_slab_clear_data(pool: SpillSlabPool&, idx: i32) {
     let g_idx = spill_slab_global_idx(pool, idx);
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return; }
+    if !g_idx { return; }
     g_spill_slabs[g_idx].data.clear();
 }
 
 inline fn spill_slab_try_set_data(pool: SpillSlabPool&, idx: i32, data: const u8[:]) -> bool {
     let g_idx = spill_slab_global_idx(pool, idx);
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return false; }
+    if !g_idx { return false; }
     return g_spill_slabs[g_idx].data.try_set(data);
 }
 
@@ -281,7 +285,7 @@ inline fn spill_slab_try_set_data(pool: SpillSlabPool&, idx: i32, data: const u8
 //   src = "hello" -> returns (5, true) when slab has >= 5 bytes free, or (0, true) when full
 fn spill_slab_append_avail(pool: SpillSlabPool&, idx: i32, src: const u8[:]) -> i64, bool {
     let g_idx = spill_slab_global_idx(pool, idx);
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return 0, false; }
+    if !g_idx { return 0, false; }
     let slab .= g_spill_slabs[g_idx];
     let avail = if slab.data.len < slab.data.cap { slab.data.cap - slab.data.len } else { 0 };
     if avail <= 0 {
@@ -294,7 +298,7 @@ fn spill_slab_append_avail(pool: SpillSlabPool&, idx: i32, src: const u8[:]) -> 
 
 inline fn spill_slab_compact_data(pool: SpillSlabPool&, idx: i32, consumed: i64) {
     let g_idx = spill_slab_global_idx(pool, idx);
-    guard g_idx >= 0 && g_idx < g_spill_slabs.len else { return; }
+    if !g_idx { return; }
     g_spill_slabs[g_idx].data.compact_wire_buffer(consumed);
 }
 

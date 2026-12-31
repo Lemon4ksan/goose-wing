@@ -112,7 +112,7 @@ struct IngressRamBudget {
     max_concurrent_streams:  u32             = 1,
 }
 
-checkfree fn h1_connection_ram_budget() -> IngressRamBudget {
+abortfree fn h1_connection_ram_budget() -> IngressRamBudget {
     return IngressRamBudget {
         protocol:                IngressProtocol.Http1,
         per_connection_bytes:    H1_PER_CONNECTION_MAX_BYTES,
@@ -124,7 +124,7 @@ checkfree fn h1_connection_ram_budget() -> IngressRamBudget {
     };
 }
 
-checkfree fn h2_connection_ram_budget() -> IngressRamBudget {
+abortfree fn h2_connection_ram_budget() -> IngressRamBudget {
     return IngressRamBudget {
         protocol:                IngressProtocol.Http2,
         per_connection_bytes:    H2_PER_CONNECTION_MAX_BYTES,
@@ -136,7 +136,7 @@ checkfree fn h2_connection_ram_budget() -> IngressRamBudget {
     };
 }
 
-checkfree fn h3_connection_ram_budget() -> IngressRamBudget {
+abortfree fn h3_connection_ram_budget() -> IngressRamBudget {
     return IngressRamBudget {
         protocol:                IngressProtocol.Http3Quic,
         per_connection_bytes:    H3_PER_CONNECTION_MAX_BYTES,
@@ -148,7 +148,7 @@ checkfree fn h3_connection_ram_budget() -> IngressRamBudget {
     };
 }
 
-checkfree fn tls_connection_ram_budget() -> IngressRamBudget {
+abortfree fn tls_connection_ram_budget() -> IngressRamBudget {
     return IngressRamBudget {
         protocol:                IngressProtocol.Tls13,
         per_connection_bytes:    TLS_PER_CONNECTION_MAX_BYTES,
@@ -160,7 +160,7 @@ checkfree fn tls_connection_ram_budget() -> IngressRamBudget {
     };
 }
 
-checkfree fn dns_packet_ram_budget() -> IngressRamBudget {
+abortfree fn dns_packet_ram_budget() -> IngressRamBudget {
     return IngressRamBudget {
         protocol:                IngressProtocol.Dns,
         per_connection_bytes:    DNS_PER_PACKET_MAX_BYTES,
@@ -172,7 +172,7 @@ checkfree fn dns_packet_ram_budget() -> IngressRamBudget {
     };
 }
 
-checkfree inline fn is_budget_within_envelope(b: const IngressRamBudget&, max_conn_cap: u64) -> bool {
+abortfree inline fn is_budget_within_envelope(b: const IngressRamBudget&, max_conn_cap: u64) -> bool {
     guard b.per_request_bytes > 0 && b.per_connection_bytes >= b.per_request_bytes else { return false; }
     guard b.per_connection_bytes <= max_conn_cap else { return false; }
     return b.max_frame_or_record_len > 0 && b.max_payload_bytes > 0 && b.max_concurrent_streams >= 1;
@@ -180,7 +180,7 @@ checkfree inline fn is_budget_within_envelope(b: const IngressRamBudget&, max_co
 
 // Verifies that all 5 ingress protocol RAM budgets stay within compile-time envelopes
 // and remain synchronized with the live parser capacity constants across protocol modules.
-checkfree fn verify_ingress_budget_bounds() -> bool {
+abortfree fn verify_ingress_budget_bounds() -> bool {
     let h1 = h1_connection_ram_budget();
     let h2 = h2_connection_ram_budget();
     let h3 = h3_connection_ram_budget();

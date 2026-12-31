@@ -25,7 +25,7 @@ namespace http = wing_http;
 
 // ---- http/headers/chunked.goose internal helpers ----
 
-checkfree fn skip_bws(s: const u8[:], cursor: i64&) {
+abortfree fn skip_bws(s: const u8[:], cursor: i64&) {
     var pos = cursor;
     let total = s.len;
     guard pos >= 0 else { return; }
@@ -41,7 +41,7 @@ checkfree fn skip_bws(s: const u8[:], cursor: i64&) {
 // Example:
 //   s = "ext_name=val", cursor = 0
 //   returns: true, cursor = 8
-checkfree fn parse_chunk_ext_name(s: const u8[:], cursor: i64&) -> bool {
+abortfree fn parse_chunk_ext_name(s: const u8[:], cursor: i64&) -> bool {
     var pos = cursor;
     let total = s.len;
     guard pos >= 0 else { return false; }
@@ -58,7 +58,7 @@ checkfree fn parse_chunk_ext_name(s: const u8[:], cursor: i64&) -> bool {
 // Example:
 //   s = "token; next", cursor = 0
 //   returns: ChunkedDecodeError.None
-checkfree fn parse_chunk_ext_param_val(s: const u8[:], cursor: i64&) -> http::ChunkedDecodeError {
+abortfree fn parse_chunk_ext_param_val(s: const u8[:], cursor: i64&) -> http::ChunkedDecodeError {
     var pos = cursor;
     let total = s.len;
     guard pos >= 0 && pos < total else { return http::ChunkedDecodeError.InvalidChunkExtension; }
@@ -85,7 +85,7 @@ checkfree fn parse_chunk_ext_param_val(s: const u8[:], cursor: i64&) -> http::Ch
 // Example:
 //   s = ";name=val", cursor = 0
 //   returns: ChunkedDecodeError.None, cursor = 9
-checkfree fn parse_chunk_ext_param(s: const u8[:], cursor: i64&) -> http::ChunkedDecodeError {
+abortfree fn parse_chunk_ext_param(s: const u8[:], cursor: i64&) -> http::ChunkedDecodeError {
     let saved_cursor = cursor;
     var committed = false;
     defer if !committed { cursor = saved_cursor; };
@@ -128,7 +128,7 @@ checkfree fn parse_chunk_ext_param(s: const u8[:], cursor: i64&) -> http::Chunke
 // Example:
 //   chunk_size_line = "1a;ext", sig_start = 0, hex_len = 2
 //   returns: ChunkedDecodeError.None, out_size = 26
-checkfree fn parse_hex_chunk_value(
+abortfree fn parse_hex_chunk_value(
     chunk_size_line: const u8[:],
     sig_start:       i64,
     hex_len:         i64,
@@ -152,7 +152,7 @@ checkfree fn parse_hex_chunk_value(
     return http::ChunkedDecodeError.None;
 }
 
-checkfree fn validate_chunk_size_line_chars(chunk_size_line: const u8[:]) -> http::ChunkedDecodeError {
+abortfree fn validate_chunk_size_line_chars(chunk_size_line: const u8[:]) -> http::ChunkedDecodeError {
     guard chunk_size_line.len > 0 else {
         return http::ChunkedDecodeError.InvalidChunkSizeHex;
     }
@@ -175,7 +175,7 @@ checkfree fn validate_chunk_size_line_chars(chunk_size_line: const u8[:]) -> htt
 // Example:
 //   s = "1a2b;ext", cursor = 0
 //   returns: 4, cursor = 4
-checkfree fn scan_hex_digits(s: const u8[:], cursor: i64&) -> i64 {
+abortfree fn scan_hex_digits(s: const u8[:], cursor: i64&) -> i64 {
     var pos = cursor;
     let total = s.len;
     guard pos >= 0 else { return pos; }
@@ -186,7 +186,7 @@ checkfree fn scan_hex_digits(s: const u8[:], cursor: i64&) -> i64 {
     return pos;
 }
 
-checkfree fn find_significant_hex_start(s: const u8[:], hex_len: i64) -> i64 {
+abortfree fn find_significant_hex_start(s: const u8[:], hex_len: i64) -> i64 {
     let limit = if hex_len < s.len { hex_len } else { s.len };
     guard limit > 0 && limit <= s.len else { return 0; }
     for i in limit {
@@ -203,7 +203,7 @@ checkfree fn find_significant_hex_start(s: const u8[:], hex_len: i64) -> i64 {
 // Example:
 //   raw = "Wiki\r\n", cursor = 0, chunk_size = 4, out_body = []
 //   returns: ChunkedDecodeError.None, cursor = 6, out_body = "Wiki"
-checkfree fn consume_chunk_data(
+abortfree fn consume_chunk_data(
     raw:        const u8[:],
     cursor:     i64&,
     chunk_size: u64,
@@ -280,7 +280,7 @@ fn is_valid_rfc9110_quoted_string(v: const u8[:]) -> bool {
     return !escaped;
 }
 
-checkfree fn is_line_whitespace_only(line: const u8[:]) -> bool {
+abortfree fn is_line_whitespace_only(line: const u8[:]) -> bool {
     for b in line {
         if b != ' ' && b != '\t' {
             return false;
@@ -290,7 +290,7 @@ checkfree fn is_line_whitespace_only(line: const u8[:]) -> bool {
 }
 
 // Maps a `WellKnownHeader` variant to its canonical lowercase wire name.
-checkfree fn well_known_header_name(id: http::WellKnownHeader) -> const u8[:] {
+abortfree fn well_known_header_name(id: http::WellKnownHeader) -> const u8[:] {
     let slot = http::well_known_to_slot(id);
     return if slot >= 0 && slot < 63 { http::WELL_KNOWN_HEADER_NAMES[slot] } else { "" };
 }
@@ -350,11 +350,11 @@ inline fn well_known_header_hash(id: http::WellKnownHeader, name: const u8[:]) -
     return http::hash_header_name(name);
 }
 
-checkfree fn has_no_comma_fold(entry: const http::HeaderEntry&) -> bool {
+abortfree fn has_no_comma_fold(entry: const http::HeaderEntry&) -> bool {
     return (entry.flags & http::HEADER_FLAG_NO_COMMA_FOLD) != 0;
 }
 
-checkfree fn append_to_entry_chain(map: http::HeaderMap&, head: u8, new_idx: u8) {
+abortfree fn append_to_entry_chain(map: http::HeaderMap&, head: u8, new_idx: u8) {
     var cur: i64 = head;
     for _ in map.entries.len {
         guard cur >= 0 && cur < map.entries.len else { return; }

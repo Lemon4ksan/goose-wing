@@ -545,14 +545,14 @@ fn send_http1_end_without_body<Res, B>(
     return net::tcp_send(fd, wire_headers[..]);
 }
 
-checkfree fn is_h2_client_preface(raw_stream: const u8[:]) -> bool {
+abortfree fn is_h2_client_preface(raw_stream: const u8[:]) -> bool {
     return raw_stream.len >= 24 && raw_stream[..24] == rfc::H2_CLIENT_PREFACE[..];
 }
 
 // True while a short read is still a strict prefix of the 24-byte H2 preface.
 // The preface contains "\r\n\r\n" at offset 14, so a sliced first TCP segment
 // must not fall through to the HTTP/1.1 parser (found by Toxiproxy SlicerToxic).
-checkfree fn is_partial_h2_client_preface(raw_stream: const u8[:]) -> bool {
+abortfree fn is_partial_h2_client_preface(raw_stream: const u8[:]) -> bool {
     return raw_stream.len > 0 && raw_stream.len < 24 && raw_stream == rfc::H2_CLIENT_PREFACE[..raw_stream.len];
 }
 

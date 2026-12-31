@@ -915,7 +915,7 @@ wing_tls from "..."; import wing_http2 from "...";`). Anchor once on `wing_base`
   and restore on error if a caller continues after a decode failure; the encoder
   in [`http2/server_session.goose`](../http2/server_session.goose) already does
   this.
-- Goose `v2026.5` vs `v2026.6` compatibility: CI pins `aardappel/goose v2026.5`
+- Goose `v2026.8+` minimum: CI pins `aardappel/goose v2026.8`
   ([`.github/actions/setup-goose/action.yml`](../.github/actions/setup-goose/action.yml)).
   Write no integer suffixes (`1u64`, `0xFFu32`) and no `usize`/`isize`; cast
   narrowing or sign-changing expressions with `as!` (including hex literals

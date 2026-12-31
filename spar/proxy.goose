@@ -188,7 +188,7 @@ inline fn proxy_activate_stream(p: ProxyBridge&, sid: u32, end_s: bool) {
     p.resp_end_seen = false;
 }
 
-checkfree inline fn proxy_check_req_pseudo_syntax(view: const QuillView&) -> ProtoError {
+abortfree inline fn proxy_check_req_pseudo_syntax(view: const QuillView&) -> ProtoError {
     let m_idx = quill_find_id(view, KnownId.Method);
     guard m_idx >= 0 && m_idx < view.entries.len else { return ProtoError.InvalidHeader; }
     guard is_valid_h2_method(quill_val(view, view.entries[m_idx])) else {
@@ -212,7 +212,7 @@ checkfree inline fn proxy_check_req_pseudo_syntax(view: const QuillView&) -> Pro
 
 // Defense(Authority/Host Confusion): RFC 9113 Section 8.3.1 requires valid authority
 //   syntax on :authority and Host, and ASCII case-insensitive equality when both exist.
-checkfree inline fn proxy_check_req_authority(view: const QuillView&) -> ProtoError {
+abortfree inline fn proxy_check_req_authority(view: const QuillView&) -> ProtoError {
     let a_idx = quill_find_id(view, KnownId.Authority);
     let h_idx = quill_find_id(view, KnownId.Host);
     if a_idx >= 0 && a_idx < view.entries.len {
@@ -448,7 +448,7 @@ fn proxy_on_h1_data(
 
 // RFC 9110 Section 9.3.6: 2xx CONNECT responses establish a tunnel; strip framing headers
 //   before forwarding to H2 so the peer never rejects raw tunnel bytes against Content-Length.
-checkfree fn proxy_strip_framing_headers(src: const QuillView&, dst: Quill&) -> QuillView {
+abortfree fn proxy_strip_framing_headers(src: const QuillView&, dst: Quill&) -> QuillView {
     let cl_slot = known_id_slot(KnownId.ContentLength);
     let te_slot = known_id_slot(KnownId.TransferEncoding);
     let strip_mask = ((1 as u64) << cl_slot) | ((1 as u64) << te_slot);
@@ -532,7 +532,7 @@ fn proxy_handle_h1_event(
 }
 
 // Caps inbound H1 body reads to what H2 can send in a single DATA frame without aborting.
-checkfree inline fn proxy_h2_send_cap(p: const ProxyBridge&, sid: u32, out_len: i64) -> i64 {
+abortfree inline fn proxy_h2_send_cap(p: const ProxyBridge&, sid: u32, out_len: i64) -> i64 {
     guard out_len > H2_FRAME_HEADER_LEN else { return 0; }
     let slot = h2_find_stream(p.h2, sid);
     guard slot >= 0 && slot < MAX_H2_STREAMS else { return 0; }

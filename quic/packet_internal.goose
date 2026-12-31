@@ -26,19 +26,19 @@ namespace rfc = wing_rfc;
 
 // ---- Variable-Length Integer Bit Helpers (RFC 9000 Section 16) -----------
 
-checkfree inline fn quic_read_be_u16(s: const u8[:]) -> u16 {
+abortfree inline fn quic_read_be_u16(s: const u8[:]) -> u16 {
     if s.len < 2 { return 0; }
     return ((s[0] as u16) << 8) | s[1];
 }
 
-checkfree inline fn quic_read_be_u32(s: const u8[:]) -> u32 {
+abortfree inline fn quic_read_be_u32(s: const u8[:]) -> u32 {
     if s.len < 4 { return 0; }
     let hi = quic_read_be_u16(s) as u32;
     let lo = quic_read_be_u16(s[2..]) as u32;
     return (hi << 16) | lo;
 }
 
-checkfree inline fn quic_set_cid(dst: u8[..20]&, src: const u8[:]) -> bool {
+abortfree inline fn quic_set_cid(dst: u8[..20]&, src: const u8[:]) -> bool {
     if src.len < 0 || src.len > dst.cap { return false; }
     dst.clear();
     dst.append(src);
@@ -64,7 +64,7 @@ struct QuicHeaderOptions {
 // Example:
 //   src = [0x80, 0x00, 0x00, 0x00, 0x00, 0x04, ...], in_hdr = initial header
 //   returns: QuicHeader { header_type: VersionNegotiation, version: 0 }, ok = true
-checkfree fn parse_quic_version_negotiation(
+abortfree fn parse_quic_version_negotiation(
     src:    const u8[:],
     in_hdr: const quic::QuicHeader&,
 ) -> quic::QuicHeader, bool {
@@ -104,7 +104,7 @@ checkfree fn parse_quic_version_negotiation(
 // Example:
 //   src = [0x04, 1, 2, 3, 4, 0x00], idx = 0
 //   returns: true, idx = 6, dcid = [1, 2, 3, 4], scid = []
-checkfree fn parse_quic_long_cids(
+abortfree fn parse_quic_long_cids(
     src:  const u8[:],
     idx:  i64&,
     dcid: u8[..20]&,
@@ -141,25 +141,19 @@ checkfree fn parse_quic_long_cids(
 // Example:
 //   src = [0x04, 't', 'o', 'k', 'n'], idx = 0
 //   returns: true, idx = 5, token = "tokn"
-checkfree fn parse_quic_initial_token(src: const u8[:], idx: i64&, token: u8[..512]&) -> bool {
+abortfree fn parse_quic_initial_token(src: const u8[:], idx: i64&, token: u8[..512]&) -> bool {
     let initial_idx = idx;
-    let initial_len = token.len;
-    var committed = false;
-    defer if !committed {
-        token.resize(initial_len);
-        idx = initial_idx;
-    };
     let tok_len, ok_tok = rfc::decode_varint_cursor(src, idx);
     let pos = idx;
     let itok = tok_len as i64;
     let tok_end = pos + itok;
-    guard ok_tok && pos >= 0 && pos <= src.len && itok >= 0 else { return false; }
+    guard ok_tok && pos >= 0 && pos <= src.len && itok >= 0 else { idx = initial_idx; return false; }
     let tail = src[pos..];
-    guard itok <= tail.len && quic_append_token(token, tail[..itok]) else {
-        return false;
-    }
+    guard itok <= tail.len else { idx = initial_idx; return false; }
+    let part = tail[..itok];
+    guard token.len + part.len <= 512 else { idx = initial_idx; return false; }
+    token.append(part);
     idx = tok_end;
-    committed = true;
     return true;
 }
 
@@ -172,7 +166,7 @@ checkfree fn parse_quic_initial_token(src: const u8[:], idx: i64&, token: u8[..5
 //   version = 0x00000001, two_bits = 0b00 -> Initial, true
 //   version = 0x6b3343cf, two_bits = 0b01 -> Initial, true
 //   version = 0x6b3343cf, two_bits = 0b00 -> Retry, true
-checkfree fn quic_long_header_type(version: u32, two_bits: u8) -> quic::QuicHeaderType, bool {
+abortfree fn quic_long_header_type(version: u32, two_bits: u8) -> quic::QuicHeaderType, bool {
     guard two_bits <= 0x03 else { return quic::QuicHeaderType.Retry, false; }
     if version == rfc::QUIC_VERSION_2 {
         if two_bits == 0x01 { return quic::QuicHeaderType.Initial, true; }
@@ -194,7 +188,7 @@ checkfree fn quic_long_header_type(version: u32, two_bits: u8) -> quic::QuicHead
 // Example:
 //   src = [0x01, 0x02], idx = 0, pn_len = 2
 //   returns: 0x0102
-checkfree inline fn decode_unmasked_pn(src: const u8[:], idx: i64, pn_len: i64) -> u64 {
+abortfree inline fn decode_unmasked_pn(src: const u8[:], idx: i64, pn_len: i64) -> u64 {
     if idx < 0 || idx > src.len || pn_len < 0 || pn_len > 4 { return 0; }
     let tail = src[idx..];
     if pn_len > tail.len { return 0; }
@@ -210,11 +204,15 @@ checkfree inline fn decode_unmasked_pn(src: const u8[:], idx: i64, pn_len: i64) 
 // Example:
 //   src = [..., 't', 'o', 'k', <16-byte tag>], idx = header_len
 //   returns: true, token = "tok"
-checkfree inline fn parse_quic_retry_token(src: const u8[:], idx: i64, token: u8[..512]&) -> bool {
-    guard idx >= 0 && idx <= src.len else { return false; }
+abortfree fn parse_quic_retry_token(src: const u8[:], idx: i64, token: u8[..512]&) -> bool {
+    guard idx >= 0 else { return false; }
+    guard idx <= src.len else { return false; }
     let tail = src[idx..];
     guard tail.len >= 17 else { return false; }
-    return quic_append_token(token, tail[..^16]);
+    let part = tail[..^16];
+    guard token.len + part.len <= 512 else { return false; }
+    token.append(part);
+    return true;
 }
 
 // Parses a QUIC Long Header (RFC 9000 §17.2).
@@ -222,7 +220,7 @@ checkfree inline fn parse_quic_retry_token(src: const u8[:], idx: i64, token: u8
 // Example:
 //   src = [0xC0, 0x00, 0x00, 0x00, 0x01, ...], first = 0xC0
 //   returns: QuicHeader { header_type: Initial, version: 1 }, ok = true
-checkfree fn parse_quic_long_header(
+abortfree fn parse_quic_long_header(
     src:   const u8[:],
     first: u8,
     opts:  QuicHeaderOptions = QuicHeaderOptions { .. },
@@ -266,11 +264,15 @@ checkfree fn parse_quic_long_header(
     }
 
     if hdr.header_type == quic::QuicHeaderType.Initial {
-        guard parse_quic_initial_token(src, idx, hdr.token) else { return hdr, false; }
+        var tok_buf: u8[..512] = [];
+        guard parse_quic_initial_token(src, idx, tok_buf) else { return hdr, false; }
+        hdr.token = copy(tok_buf);
     }
 
     if hdr.header_type == quic::QuicHeaderType.Retry {
-        guard parse_quic_retry_token(src, idx, hdr.token) else { return hdr, false; }
+        var tok_buf: u8[..512] = [];
+        guard parse_quic_retry_token(src, idx, tok_buf) else { return hdr, false; }
+        hdr.token = copy(tok_buf);
         hdr.header_len = idx as u32;
         return hdr, true;
     }
@@ -300,7 +302,7 @@ checkfree fn parse_quic_long_header(
 // Example:
 //   src = [0x40, 0x01, 0x02, 0x03, 0x04, 0x05], first = 0x40, dcid_len_short = 4
 //   returns: QuicHeader { header_type: OneRtt, dcid: [1, 2, 3, 4] }, ok = true
-checkfree fn parse_quic_short_header(
+abortfree fn parse_quic_short_header(
     src:            const u8[:],
     first:          u8,
     dcid_len_short: u8,
@@ -325,7 +327,10 @@ checkfree fn parse_quic_short_header(
     let d_end = idx + dlen;
     guard d_end >= 1 && d_end <= src.len else { return hdr, false; }
     if dlen > 0 {
-        hdr.dcid.append(src[idx..d_end]);
+        let cid = src[idx..d_end];
+        for b in cid {
+            guard hdr.dcid.try_push(b) else { return hdr, false; }
+        }
         idx = d_end;
     }
     hdr.pn_offset = idx as u32;
@@ -350,7 +355,7 @@ checkfree fn parse_quic_short_header(
 // Example:
 //   ht = QuicHeaderType.Initial, pn_bits = 0, version = 1
 //   returns: 0xC0, ok = true
-checkfree fn build_long_header_first_byte(
+abortfree fn build_long_header_first_byte(
     ht:      quic::QuicHeaderType,
     pn_bits: u8,
     version: u32 = rfc::QUIC_VERSION_1,
@@ -514,7 +519,7 @@ inline fn compute_batch_aes256_masks(
     return count;
 }
 
-checkfree inline fn toggle_first_byte_protection(pkt: u8[:], is_long: bool, m0: u8) {
+abortfree inline fn toggle_first_byte_protection(pkt: u8[:], is_long: bool, m0: u8) {
     guard pkt.len > 0 else { return; }
     let mask = if is_long { m0 & 0x0F } else { m0 & 0x1F };
     pkt[0] = pkt[0] ^ mask;
@@ -529,10 +534,10 @@ const ARENA_MAX_BYTES:        u64 = 16384;
 
 // Allocates a single 1024-byte chunk inside the bounded 16-chunk arena.
 // Rejects allocation past 16 chunks (16384 bytes) per Invariant 13.
-checkfree fn arena_alloc_chunk(arena: quic::SegmentedArena&) -> bool {
+abortfree fn arena_alloc_chunk(arena: quic::SegmentedArena&) -> bool {
     guard arena.allocated_chunks < ARENA_MAX_CHUNKS else { return false; }
     let next_len = arena.chunks.len + ARENA_CHUNK_SIZE;
-    guard next_len <= arena.chunks.cap else { return false; }
+    guard next_len >= 0 && next_len <= 16384 else { return false; }
     arena.chunks.resize(next_len, 0);
     arena.allocated_chunks = arena.allocated_chunks + 1;
     return true;
@@ -540,7 +545,7 @@ checkfree fn arena_alloc_chunk(arena: quic::SegmentedArena&) -> bool {
 
 // Ensures at least `needed_bytes` of chunk capacity are allocated in `arena`.
 // Rejects requests exceeding 16 chunks (16384 bytes) per Invariant 13.
-checkfree fn arena_ensure_bytes(arena: quic::SegmentedArena&, needed_bytes: u64) -> bool {
+abortfree fn arena_ensure_bytes(arena: quic::SegmentedArena&, needed_bytes: u64) -> bool {
     guard needed_bytes <= ARENA_MAX_BYTES else { return false; }
     let needed_i64 = needed_bytes as i64;
     while arena.chunks.len < needed_i64 {
@@ -550,7 +555,7 @@ checkfree fn arena_ensure_bytes(arena: quic::SegmentedArena&, needed_bytes: u64)
 }
 
 // Shifts out `consumed` bytes from the front of the segmented arena and updates `allocated_chunks`.
-checkfree fn arena_consume_front(arena: quic::SegmentedArena&, consumed: i64) {
+abortfree fn arena_consume_front(arena: quic::SegmentedArena&, consumed: i64) {
     guard consumed > 0 else { return; }
     if consumed >= arena.data_len {
         arena.chunks.clear();
@@ -572,6 +577,7 @@ checkfree fn arena_consume_front(arena: quic::SegmentedArena&, consumed: i64) {
     } else {
         let chunks_needed = (remaining + 1023) >> 10;
         let new_byte_len = chunks_needed << 10;
+        guard chunks_needed >= 0 && new_byte_len >= 0 && new_byte_len <= 16384 else { return; }
         arena.chunks.resize(new_byte_len, 0);
         arena.allocated_chunks = chunks_needed as i32;
     }
@@ -604,7 +610,7 @@ fn merge_reassembly_interval(intervals: quic::Interval[..64]&, new_start: u64, n
     return true;
 }
 
-checkfree fn validate_fin_constraints(buf: const quic::ReassemblyBuffer&, frag_end: u64) -> bool {
+abortfree fn validate_fin_constraints(buf: const quic::ReassemblyBuffer&, frag_end: u64) -> bool {
     if buf.fin_received && buf.final_size != frag_end {
         return false; // QUIC_ERR_FINAL_SIZE
     }

@@ -70,7 +70,7 @@ inline fn siphash_round(s: SipHashState&) {
     s.v2 = goose_core::rotl64(s.v2, 32);
 }
 
-checkfree inline fn read_short_lower_u64(key: const u8[:]) -> u64 {
+abortfree inline fn read_short_lower_u64(key: const u8[:]) -> u64 {
     let n = key.len;
     if n >= 4 {
         let w0 = goose_core::swar_to_lower_64(goose_core::read_le_u32(key, 0));
@@ -147,7 +147,7 @@ inline fn canonical_content_length_value(
 //
 // Example:
 //   line = "icy-name : stream", name_len = 8, mode = ClientCompat -> returns 9
-checkfree fn skip_compat_name_ws_to_colon(
+abortfree fn skip_compat_name_ws_to_colon(
     line:     const u8[:],
     name_len: i64,
     mode:     http::H1ResponseParseMode,
@@ -543,7 +543,7 @@ fn parse_overflow_headers_loop(
 // Parses an HTTP status line into major/minor versions and status code.
 //
 // RFC 9112 Section 4: Status Line - reason-phrase = 1*( HTAB / SP / VCHAR / obs-text )
-checkfree inline fn is_valid_reason_phrase(s: const u8[:]) -> bool {
+abortfree inline fn is_valid_reason_phrase(s: const u8[:]) -> bool {
     for b in s {
         guard http::is_valid_header_value_byte(b) else { return false; }
     }
@@ -639,7 +639,7 @@ fn parse_http_status_line(
     return http::HeaderParseError.None;
 }
 
-checkfree inline fn skip_single_preamble_empty_line(raw: const u8[:]) -> i64 {
+abortfree inline fn skip_single_preamble_empty_line(raw: const u8[:]) -> i64 {
     if raw.len >= 2 && raw[0] == '\r' && raw[1] == '\n' {
         return 2;
     }
@@ -720,7 +720,7 @@ fn try_overwrite_single_header_in_place(
     is_sensitive: bool,
 ) -> bool {
     let idx = find_first_header_index(map, "", name);
-    guard idx >= 0 && idx < map.entries.len else { return false; }
+    guard idx >= 0 else { return false; }
     let e = map.entries[idx];
     guard e.next_idx == 0xFF && e.reserved == http::HEADER_SRC_STACK else { return false; }
     let old_val_begin = e.values_begin;
@@ -756,7 +756,7 @@ fn try_overwrite_single_header_in_place(
     return true;
 }
 
-checkfree inline fn needs_header_byte_sanitization(s: const u8[:]) -> bool {
+abortfree inline fn needs_header_byte_sanitization(s: const u8[:]) -> bool {
     let n = s.len;
     var i: i64 = 0;
     while i >= 0 && i <= n - 8 {
@@ -789,8 +789,8 @@ fn prev_matches_custom_entry(
     name_i:           const u8[:],
     unresolved_arena: bool,
     spill_raw:        const u8[:],
-) -> bool {
-    guard prev_i >= 0 && prev_i < map.entries.len else { return false; }
+) -> bool
+    requires prev_i >= 0 && prev_i < map.entries.len {
     guard map.entries[prev_i].name_hash == hname else { return false; }
     if unresolved_arena {
         return map.entries[prev_i].reserved == http::HEADER_SRC_ARENA;
@@ -848,7 +848,8 @@ fn find_first_header_index(
     map:  const http::HeaderMap&,
     raw:  const u8[:],
     name: const u8[:],
-) -> i64 {
+) -> at: i64
+    ensures at >= -1 && at < map.entries.len {
     let slot = http::classify_well_known_slot(name);
     if slot < 63 {
         let first = map.inline_slots[slot & 63];

@@ -23,11 +23,11 @@ WORKDIR /app
 
 RUN curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
         -o /tmp/goose.tar.gz \
-        https://github.com/aardappel/goose/releases/download/v2026.5/goose-v2026.5-linux-x64.tar.gz && \
+        https://github.com/aardappel/goose/releases/download/v2026.8/goose-v2026.8-linux-x64.tar.gz && \
     echo "2a35f7bc94b9c1d43c3afd1c411b72dfa40449a9ae5e1d24d9c89eb21a99f9f6  /tmp/goose.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/goose.tar.gz -C /opt && \
     rm -f /tmp/goose.tar.gz && \
-    ln -sf /opt/goose-v2026.5-linux-x64/goose /usr/local/bin/goose
+    ln -sf /opt/goose-v2026.8-linux-x64/goose /usr/local/bin/goose
 
 RUN python3 -m venv /opt/audit-venv && \
     printf '%s\n' \

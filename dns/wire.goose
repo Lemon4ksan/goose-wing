@@ -138,7 +138,7 @@ fn encode_name<B>(domain: const u8[:], out: B&) -> bool {
 // Example:
 //   raw = "\x07example\x03com\x00", idx = 0
 //   returns: true, idx = 13, out = "example.com"
-checkfree fn decode_name<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
+abortfree fn decode_name<B>(raw: const u8[:], idx: i64&, out: B&) -> bool {
     var local_jumps = dns_internal::MAX_POINTER_JUMPS;
     return dns_internal::decode_name_with_budget(raw, idx, local_jumps, out);
 }
@@ -174,11 +174,15 @@ fn append_opt_record<B>(opt: Edns0Options, out: B&) -> bool {
 // Example:
 //   clean = "example.com", out = []
 //   returns: true, out = "\x07example\x03com\x00"
-checkfree fn encode_validated_wire_name<B>(clean: const u8[:], out: B&) -> bool {
+abortfree fn encode_validated_wire_name<B>(clean: const u8[:], out: B&) -> bool {
     guard clean.len >= 0 && clean.len <= 253 else { return false; }
     let saved_len = out.len;
     var committed = false;
-    defer if !committed { out.resize(saved_len); };
+    defer if !committed {
+        if saved_len >= 0 && saved_len <= out.len {
+            out.resize(saved_len);
+        }
+    };
     if clean.len == 0 {
         guard out.try_push(0 as u8) else { return false; }
         committed = true;
@@ -195,7 +199,10 @@ checkfree fn encode_validated_wire_name<B>(clean: const u8[:], out: B&) -> bool 
         }
         let llen = end - pos;
         guard llen > 0 && llen <= 63 && end <= clean_len else { return false; }
-        guard out.try_push(llen as u8) && out.try_append(clean[pos..end]) else { return false; }
+        guard out.try_push(llen as u8) else { return false; }
+        for b in clean[pos..end] {
+            guard out.try_push(b) else { return false; }
+        }
         if end == clean_len { break; }
         guard end + 1 < clean_len else { return false; }
         pos = end + 1;
@@ -248,7 +255,7 @@ fn build_query_edns<B>(
     return true;
 }
 
-checkfree inline fn reset_dns_response(resp: Response&) {
+abortfree inline fn reset_dns_response(resp: Response&) {
     resp.tx_id = 0;
     resp.rcode = rfc::DNS_RCODE_NOERROR;
     resp.extended_rcode = 0;
@@ -286,7 +293,7 @@ checkfree inline fn reset_dns_response(resp: Response&) {
 // Example:
 //   raw = "\x03api\x07example\x03com\x00...", off = 0
 //   returns: ok = true, used_pointer = false, out = "api.example.com"
-checkfree fn decode_fast_qname(raw: const u8[:], off: i64&, out: u8[..255]&) -> bool, bool {
+abortfree fn decode_fast_qname(raw: const u8[:], off: i64&, out: u8[..255]&) -> bool, bool {
     let saved_off = off;
     out.clear();
     let raw_len = raw.len;
@@ -324,13 +331,26 @@ checkfree fn decode_fast_qname(raw: const u8[:], off: i64&, out: u8[..255]&) -> 
             }
         }
         let sep_len: i64 = if out.len > 0 { 1 } else { 0 };
-        guard out.len + sep_len + llen <= 253 else {
+        let chunk = raw[start..end];
+        guard out.len + sep_len + chunk.len <= 253 else {
             off = saved_off;
             out.clear();
             return false, false;
         }
-        if sep_len > 0 { out.push('.'); }
-        out.append(raw[start..end]);
+        if sep_len > 0 {
+            guard out.try_push('.') else {
+                off = saved_off;
+                out.clear();
+                return false, false;
+            }
+        }
+        for b in chunk {
+            guard out.try_push(b) else {
+                off = saved_off;
+                out.clear();
+                return false, false;
+            }
+        }
         cur = end;
     }
     off = saved_off;
@@ -338,7 +358,7 @@ checkfree fn decode_fast_qname(raw: const u8[:], off: i64&, out: u8[..255]&) -> 
     return false, false;
 }
 
-checkfree inline fn push_fast_addr_rr(
+abortfree inline fn push_fast_addr_rr(
     raw:      const u8[:],
     cur:      i64,
     rdlength: i64,
@@ -350,22 +370,14 @@ checkfree inline fn push_fast_addr_rr(
     guard rdlength >= 0 && rdlength <= rdata.len else { return false; }
     if rtype == rfc::DNS_QTYPE_A {
         guard rdlength == 4 else { return false; }
-        if resp.a_records.len < resp.a_records.cap {
-            resp.a_records.push(goose_core::read_be_u32(rdata, 0));
-        } else {
-            // Bounded to 8 A records per response; extra records validated and skipped.
-        }
+        let _ = resp.a_records.try_push(goose_core::read_be_u32(rdata, 0));
         return true;
     }
     guard rdlength == 16 && rdata.len >= 16 else { return false; }
-    if resp.aaaa_records.len < resp.aaaa_records.cap {
-        var ip6: u8[16] = [0; 16];
-        let src16 = rdata[..16];
-        for i in 16 { ip6[i] = src16[i]; }
-        resp.aaaa_records.push(ip6);
-    } else {
-        // Bounded to 8 AAAA records per response; extra records validated and skipped.
-    }
+    var ip6: u8[16] = [0; 16];
+    let src16 = rdata[..16];
+    for i in 16 { ip6[i] = src16[i]; }
+    let _ = resp.aaaa_records.try_push(ip6);
     return true;
 }
 
@@ -375,7 +387,7 @@ checkfree inline fn push_fast_addr_rr(
 // Example:
 //   raw = standard_49B_A_packet, off = 33, resp.qtype = DNS_QTYPE_A
 //   returns: ok = true, handled = true, resp.a_records = [0x5DB8D822]
-checkfree fn try_parse_fast_addr_answers(raw: const u8[:], off: i64&, resp: Response&) -> bool, bool {
+abortfree fn try_parse_fast_addr_answers(raw: const u8[:], off: i64&, resp: Response&) -> bool, bool {
     let saved_off = off;
     var has_ttl = false;
     var saw_terminal = false;
@@ -428,7 +440,7 @@ checkfree fn try_parse_fast_addr_answers(raw: const u8[:], off: i64&, resp: Resp
     return true, true;
 }
 
-checkfree fn parse_error_response_into(
+abortfree fn parse_error_response_into(
     raw:       const u8[:],
     off:       i64&,
     ns_count:  u16,
@@ -471,7 +483,7 @@ checkfree fn parse_error_response_into(
 // Example:
 //   raw = "\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00...", resp = Response { .. }
 //   returns: true, resp.rcode = 0, resp.answer_count = 1
-checkfree fn parse_response_into(raw: const u8[:], resp: Response&) -> bool {
+abortfree fn parse_response_into(raw: const u8[:], resp: Response&) -> bool {
     reset_dns_response(resp);
     guard raw.len >= rfc::DNS_HEADER_LEN && raw.len <= rfc::DOH_MAX_MESSAGE_OCTETS else {
         return false;
@@ -561,7 +573,7 @@ checkfree fn parse_response_into(raw: const u8[:], resp: Response&) -> bool {
 // Example:
 //   raw = "\x00\x01\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00..."
 //   returns: Response { rcode: 0, answer_count: 1, .. }, true
-checkfree fn parse_response(raw: const u8[:]) -> Response, bool {
+abortfree fn parse_response(raw: const u8[:]) -> Response, bool {
     var resp = Response { .. };
     let ok = parse_response_into(raw, resp);
     return resp, ok;

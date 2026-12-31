@@ -78,7 +78,7 @@ const H1_HOST_CHAR_LUT: const u8[256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-checkfree inline fn is_valid_h1_host_value_fast(host: const u8[:]) -> bool {
+abortfree inline fn is_valid_h1_host_value_fast(host: const u8[:]) -> bool {
     for b in host {
         guard H1_HOST_CHAR_LUT[b] != 0 else { return false; }
     }
@@ -86,7 +86,7 @@ checkfree inline fn is_valid_h1_host_value_fast(host: const u8[:]) -> bool {
 }
 
 // 64-bit SWAR HTTP/1.1 request-target validator (exact match to `wire::is_valid_h1_request_target`).
-checkfree inline fn is_valid_h1_request_target_fast(target: const u8[:]) -> bool {
+abortfree inline fn is_valid_h1_request_target_fast(target: const u8[:]) -> bool {
     let n = target.len;
     guard n > 0 else { return false; }
     var i: i64 = 0;
@@ -106,7 +106,7 @@ checkfree inline fn is_valid_h1_request_target_fast(target: const u8[:]) -> bool
 }
 
 // 64-bit SWAR HTTP header field value validator (exact match to `http::is_valid_header_value`).
-checkfree fn is_valid_header_value_swar(val: const u8[:]) -> bool {
+abortfree fn is_valid_header_value_swar(val: const u8[:]) -> bool {
     let n = val.len;
     var i: i64 = 0;
     while i >= 0 && i + 16 <= n {
@@ -1246,7 +1246,7 @@ fn format_via(buf: u8[..64]&, pseudonym: const u8[:], http_version: const u8[:])
 // Example:
 //   hop = "1.1 wing-gw (Goose)"
 //   returns: "wing-gw"
-checkfree inline fn extract_via_received_by(hop: const u8[:]) -> const u8[:] {
+abortfree inline fn extract_via_received_by(hop: const u8[:]) -> const u8[:] {
     let trimmed = hop.trim_lws();
     let n = trimmed.len;
     var i: i64 = 0;

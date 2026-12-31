@@ -26,7 +26,7 @@ rules:
 
 ## Prerequisites
 
-- Goose compiler `v2026.5+` on `PATH`.
+- Goose compiler `v2026.8+` on `PATH`.
 - GCC 14+ (MinGW-w64 on Windows, native GCC on Linux) or Clang 18+.
 - Python 3.12+ for `tools/test_runner.py` and E2E harnesses, plus `uvx` (or
   `goose-dev` from `Lemon4ksan/goose-dev@v0.1.0`) for SPDX licensing, logbook,

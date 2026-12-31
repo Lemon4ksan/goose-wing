@@ -76,7 +76,7 @@ const GRPC_STATUS_NAMES: const u8[:][17] = [
 ];
 
 // Converts a StatusCode enum value to its integer code (0..16).
-checkfree fn status_to_code(code: StatusCode) -> u32 {
+abortfree fn status_to_code(code: StatusCode) -> u32 {
     var idx: u32 = 0;
     const for <N, V> in variants<StatusCode> {
         let v: StatusCode = default<V>();
@@ -87,13 +87,13 @@ checkfree fn status_to_code(code: StatusCode) -> u32 {
 }
 
 // Converts a StatusCode to its standard string representation.
-checkfree fn status_name(code: StatusCode) -> const u8[:] {
+abortfree fn status_name(code: StatusCode) -> const u8[:] {
     let idx = status_to_code(code) as i64;
     return if idx < 17 { GRPC_STATUS_NAMES[idx] } else { "UNKNOWN" };
 }
 
 // Converts an integer code to its StatusCode enum value.
-checkfree fn status_from_code(code: u32) -> StatusCode {
+abortfree fn status_from_code(code: u32) -> StatusCode {
     var idx: u32 = 0;
     const for <N, V> in variants<StatusCode> {
         if code == idx { return default<V>(); }
@@ -137,7 +137,7 @@ const H2_ERR_TO_STATUS: StatusCode[14] = [
 ];
 
 // Maps HTTP/2 RST_STREAM error codes (RFC 9113 §7) to canonical gRPC status codes.
-checkfree fn h2_error_to_status(h2_err: u32) -> StatusCode {
+abortfree fn h2_error_to_status(h2_err: u32) -> StatusCode {
     return if h2_err < 14 { H2_ERR_TO_STATUS[h2_err as i64] } else { StatusCode.Unknown };
 }
 

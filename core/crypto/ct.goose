@@ -37,7 +37,7 @@ inline fn ct_select_u8(bit: u8, if_true: u8, if_false: u8) -> u8 {
 }
 
 // Branchless 32-byte SIMD XOR-OR difference accumulator for constant-time slice comparison.
-checkfree simd fn ct_eq_diff_simd(bytes_a: const u8[:], bytes_b: const u8[:]) -> i64, u8 {
+abortfree simd fn ct_eq_diff_simd(bytes_a: const u8[:], bytes_b: const u8[:]) -> i64, u8 {
     let n = bytes_a.len;
     guard n == bytes_b.len && n >= 64 else { return 0, 0; }
     var diff: u8  = 0;

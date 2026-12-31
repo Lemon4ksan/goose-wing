@@ -1,15 +1,15 @@
-name: Setup Goose compiler (v2026.5)
-description: Downloads, SHA256-verifies, and caches official aardappel/goose v2026.5 with stdlib and tcclib.
+name: Setup Goose compiler (v2026.8)
+description: Downloads, SHA256-verifies, and caches official aardappel/goose v2026.8 with stdlib and tcclib.
 
 runs:
   using: composite
   steps:
-    - name: Cache Goose v2026.5 binary
+    - name: Cache Goose v2026.8 binary
       id: goose_cache
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ${{ runner.temp }}/goose-bin
-        key: goose-v2026.5-release-v1-${{ runner.os }}-${{ runner.arch }}
+        key: goose-v2026.8-release-v1-${{ runner.os }}-${{ runner.arch }}
 
     - name: Install build tools (Linux)
       if: runner.os == 'Linux'
@@ -32,21 +32,21 @@ runs:
         fi
         echo "GOOSE_CC=gcc" >> "$GITHUB_ENV"
 
-    - name: Download and verify Goose v2026.5 (Unix)
+    - name: Download and verify Goose v2026.8 (Unix)
       if: steps.goose_cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
       shell: bash
       run: |
         set -euo pipefail
-        VERSION="v2026.5"
+        VERSION="v2026.8"
         if [ "${{ runner.os }}" = "Linux" ]; then
           ASSET="goose-${VERSION}-linux-x64.tar.gz"
-          EXPECTED_SHA="2a35f7bc94b9c1d43c3afd1c411b72dfa40449a9ae5e1d24d9c89eb21a99f9f6"
+          EXPECTED_SHA="6c80b17f02a2c9ce77cd67b611f5c4963c56cd6a2cf59100b3b21342faf299a2"
         elif [ "${{ runner.os }}" = "macOS" ] && [ "${{ runner.arch }}" = "ARM64" ]; then
           ASSET="goose-${VERSION}-macos-arm64.tar.gz"
-          EXPECTED_SHA="8da035c6608bec090429b20361308350aa1ca6bb1784928a0c426d78d1e3b3b9"
+          EXPECTED_SHA="cff3c2575426483b8ab256e3a6966da41b85c6a0fa8a35574703be0df5d496fc"
         else
           ASSET="goose-${VERSION}-macos-x64.tar.gz"
-          EXPECTED_SHA="ce5710dd07c8d5a707cdf5ebdfee14d72b36242908d173d7a20366ace49f2547"
+          EXPECTED_SHA="0d1f4f42e3136dcb25d04d7512c9764ab148681d755db50d38d226d483c68e47"
         fi
         rm -rf "${RUNNER_TEMP}/goose-bin"
         mkdir -p "${RUNNER_TEMP}/goose-bin"
@@ -61,14 +61,14 @@ runs:
         tar -xzf "${RUNNER_TEMP}/${ASSET}" --strip-components=1 -C "${RUNNER_TEMP}/goose-bin"
         rm -f "${RUNNER_TEMP}/${ASSET}"
 
-    - name: Download and verify Goose v2026.5 (Windows)
+    - name: Download and verify Goose v2026.8 (Windows)
       if: steps.goose_cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
       shell: pwsh
       run: |
         $ErrorActionPreference = "Stop"
-        $version = "v2026.5"
+        $version = "v2026.8"
         $asset = "goose-$version-windows-x64.zip"
-        $expectedSha = "2dbf66970368896cd02c2f04c1cd0a722d4a0bd11cc30b178aff2e825c2842aa"
+        $expectedSha = "2bc7f395e751920ceb9390d53220742c804cedce393c6f794e1bc7837db1aca6"
         $zipPath = Join-Path $env:RUNNER_TEMP $asset
         $extractDir = Join-Path $env:RUNNER_TEMP "goose-extract"
         $binDir = Join-Path $env:RUNNER_TEMP "goose-bin"

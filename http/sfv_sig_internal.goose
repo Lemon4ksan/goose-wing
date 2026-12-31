@@ -84,7 +84,7 @@ fn sf_parse_boolean<Item>(src: const u8[:], pos: i64, out_item: Item&, out_next:
     return true;
 }
 
-checkfree fn sf_check_escape(src: const u8[:], p: i64) -> bool {
+abortfree fn sf_check_escape(src: const u8[:], p: i64) -> bool {
     guard p >= 0 && src.len >= 2 && p <= src.len - 2 else { return false; }
     let ch = src[p + 1];
     return ch == '\\' || ch == '"';
@@ -333,7 +333,7 @@ fn sf_parse_date<Item>(src: const u8[:], pos: i64, out_item: Item&, out_next: i6
     return true;
 }
 
-checkfree fn sf_decode_pct_hex(hi: u8, lo: u8) -> i32 {
+abortfree fn sf_decode_pct_hex(hi: u8, lo: u8) -> i32 {
     let v1 = http::SF_LC_HEX_LUT[hi];
     let v2 = http::SF_LC_HEX_LUT[lo];
     if v1 == 255 || v2 == 255 { return -1; }

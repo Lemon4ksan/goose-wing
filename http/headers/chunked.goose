@@ -70,7 +70,7 @@ inline fn is_chunk_overhead_excessive(total_read: i64, total_overhead: i64) -> b
 }
 
 // RFC 9110 Section 5.6.4: Quoted Strings - Valid qdtext/quoted-pair byte (HTAB, SP..~ or obs-text).
-checkfree inline fn is_valid_quoted_string_byte(b: u8) -> bool {
+abortfree inline fn is_valid_quoted_string_byte(b: u8) -> bool {
     return b == '\t' || (b >= 0x20 && b != 0x7F);
 }
 
@@ -80,7 +80,7 @@ checkfree inline fn is_valid_quoted_string_byte(b: u8) -> bool {
 // Example:
 //   s = "\";foo=\\\"bar\\\"\"", cursor = 5
 //   returns: true, cursor advances past quote
-checkfree fn parse_chunk_ext_quoted_val(s: const u8[:], cursor: i64&) -> bool {
+abortfree fn parse_chunk_ext_quoted_val(s: const u8[:], cursor: i64&) -> bool {
     var pos = cursor;
     let total = s.len;
     guard pos >= 0 && pos < total else { return false; }
@@ -111,7 +111,7 @@ checkfree fn parse_chunk_ext_quoted_val(s: const u8[:], cursor: i64&) -> bool {
 // Example:
 //   s = ";ext1;ext2=val", cursor = 0
 //   returns: ChunkedDecodeError.None
-checkfree fn parse_chunk_extensions(s: const u8[:], cursor: i64&) -> ChunkedDecodeError {
+abortfree fn parse_chunk_extensions(s: const u8[:], cursor: i64&) -> ChunkedDecodeError {
     let saved_cursor = cursor;
     var committed = false;
     defer if !committed { cursor = saved_cursor; };
@@ -139,7 +139,7 @@ struct ChunkSizeOut {
 // Example:
 //   chunk_size_line = "1a;ext=1"
 //   returns: 26, ChunkedDecodeError.None
-checkfree fn parse_chunk_size_hex(chunk_size_line: const u8[:]) -> u64, ChunkedDecodeError {
+abortfree fn parse_chunk_size_hex(chunk_size_line: const u8[:]) -> u64, ChunkedDecodeError {
     let char_err = http_internal::validate_chunk_size_line_chars(chunk_size_line);
     guard char_err == ChunkedDecodeError.None else { return 0, char_err; }
 
@@ -278,7 +278,7 @@ fn parse_chunked_trailers(raw: const u8[:], cursor: i64&) -> ChunkedDecodeError 
 // Example:
 //   raw = "4\r\nWiki\r\n", cursor = 0
 //   returns: 4, ChunkedDecodeError.None, cursor = 3
-checkfree fn read_chunk_size_line(raw: const u8[:], cursor: i64&) -> u64, ChunkedDecodeError {
+abortfree fn read_chunk_size_line(raw: const u8[:], cursor: i64&) -> u64, ChunkedDecodeError {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return 0, ChunkedDecodeError.UnexpectedEof; }
     let tail = raw[pos..];

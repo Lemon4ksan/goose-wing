@@ -289,7 +289,7 @@ inline fn resolve_effective_http_status(headers: const http::HeaderMap&) -> i32 
     return if headers.status_code == 0 { 0 } else { 200 };
 }
 
-checkfree fn protowire_varint_len(val: u64) -> u64 {
+abortfree fn protowire_varint_len(val: u64) -> u64 {
     return ((70 - clz(val | 1)) / 7) as u64;
 }
 

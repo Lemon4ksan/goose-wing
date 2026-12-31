@@ -123,9 +123,11 @@ inline fn match_header_end_at(body: const u8[:], pos: i64) -> i64 {
     return 0;
 }
 
-fn find_header_end(body: const u8[:], cursor: i64, max_scan: i64, delim_len: i64&) -> i64 {
+fn find_header_end(body: const u8[:], cursor: i64, max_scan: i64, delim_len: i64&) -> at: i64
+    ensures at >= -1 && at < body.len {
     var scan_h = cursor;
     while scan_h < max_scan {
+        guard scan_h >= 0 && scan_h < body.len else { break; }
         let dlen = match_header_end_at(body, scan_h);
         if dlen > 0 {
             delim_len = dlen;
@@ -137,7 +139,8 @@ fn find_header_end(body: const u8[:], cursor: i64, max_scan: i64, delim_len: i64
     return -1;
 }
 
-fn resolve_part_header_end(body: const u8[:], cursor: i64, max_header_bytes: i64, delim_len: i64&) -> i64 {
+fn resolve_part_header_end(body: const u8[:], cursor: i64, max_header_bytes: i64, delim_len: i64&) -> at: i64
+    ensures at >= -1 && at < body.len {
     guard cursor >= 0 && cursor < body.len else {
         delim_len = 0;
         return -1;
@@ -163,14 +166,14 @@ fn find_next_boundary_delim(
     part_delim:  const u8[:],
     shift_table: const u16[256]&,
     allow_eof:   bool = true,
-) -> i64 {
+) -> at: i64
+    ensures at >= -1 && at < body.len {
     var search_pos = cursor;
     let body_len = body.len;
     while search_pos < body_len {
         let found = http::bmh_find(body, part_delim[..], shift_table, search_pos);
-        if found < 0 {
-            return -1;
-        }
+        guard found >= 0 else { return -1; }
+        guard found < body_len else { return -1; }
         let post_pos = found + part_delim.len;
         if is_valid_delimiter_suffix(body, post_pos, allow_eof) {
             return found;
@@ -302,7 +305,7 @@ fn parse_multipart_part(
     }
 
     let next_delim_pos = find_next_boundary_delim(body, cursor, part_delim[..], shift_table);
-    guard next_delim_pos >= 0 && next_delim_pos <= body.len else {
+    guard next_delim_pos >= 0 else {
         return http::MultipartError.PrematureEOF;
     }
 
@@ -310,7 +313,7 @@ fn parse_multipart_part(
     let part_slice = body[..next_delim_pos];
     let hdr_start = cursor;
     let header_end = resolve_part_header_end(part_slice, hdr_start, options.max_header_bytes, header_delim_len);
-    guard hdr_start >= 0 && header_end >= hdr_start && header_end <= body.len else {
+    guard hdr_start >= 0 && header_end >= hdr_start else {
         return http::MultipartError.InvalidPartHeaders;
     }
 

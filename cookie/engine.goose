@@ -73,7 +73,7 @@ struct CanonicalCookieJar {
     cookies:          CanonicalCookie[>..] = [],
 }
 
-checkfree inline fn wing_cookie_internal::cookie_domain_hash(dom: const u8[:]) -> u32 {
+abortfree inline fn wing_cookie_internal::cookie_domain_hash(dom: const u8[:]) -> u32 {
     var h: u32 = 2166136261;
     for b in dom {
         let lc = if b >= 'A' && b <= 'Z' { b + 32 } else { b };

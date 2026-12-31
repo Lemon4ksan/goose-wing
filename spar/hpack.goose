@@ -103,13 +103,13 @@ struct HpackEncState {
     skip_hi: u64 = 0,
 }
 
-checkfree fn hpack_zeroize_slice(s: u8[:]) {
+abortfree fn hpack_zeroize_slice(s: u8[:]) {
     for i in s.len {
         s[i] = core::ct_barrier_u32(0) as u8;
     }
 }
 
-checkfree fn hpack_ct_eq_bytes(a: const u8[:], b: const u8[:]) -> bool {
+abortfree fn hpack_ct_eq_bytes(a: const u8[:], b: const u8[:]) -> bool {
     guard a.len == b.len else { return false; }
     var diff: u32 = 0;
     for i in a.len {
@@ -118,14 +118,14 @@ checkfree fn hpack_ct_eq_bytes(a: const u8[:], b: const u8[:]) -> bool {
     return core::ct_barrier_u32(diff) == 0;
 }
 
-checkfree inline fn hpack_dyn_clear(dt: HpackDynTable&) {
+abortfree inline fn hpack_dyn_clear(dt: HpackDynTable&) {
     dt.head = 0;
     dt.count = 0;
     dt.write_pos = 0;
     dt.used_bytes = 0;
 }
 
-checkfree fn hpack_dyn_evict_oldest(dt: HpackDynTable&) {
+abortfree fn hpack_dyn_evict_oldest(dt: HpackDynTable&) {
     guard dt.count > 0 else { return; }
     let slot = (dt.head & HPACK_DYN_MASK) as i64;
     guard slot >= 0 && slot < HPACK_MAX_DYN_ENTRIES else {
@@ -142,12 +142,12 @@ checkfree fn hpack_dyn_evict_oldest(dt: HpackDynTable&) {
     if dt.count == 0 { hpack_dyn_clear(dt); }
 }
 
-checkfree fn hpack_dyn_evict_until(dt: HpackDynTable&, target_bytes: u32) {
+abortfree fn hpack_dyn_evict_until(dt: HpackDynTable&, target_bytes: u32) {
     while dt.count > 0 && dt.used_bytes > target_bytes { hpack_dyn_evict_oldest(dt); }
 }
 
 // RFC 7541 Section 4.2: Maximum Table Size - Clamps encoder limit and queues 001xxxxx update.
-checkfree fn hpack_dyn_set_max(dt: HpackDynTable&, new_max: u32) {
+abortfree fn hpack_dyn_set_max(dt: HpackDynTable&, new_max: u32) {
     let eff = min(new_max, HPACK_MAX_DYN_ARENA as u32);
     if eff < dt.max_allowed || eff < dt.current_max {
         if !dt.size_upd_pend || eff < dt.min_pending { dt.min_pending = eff; }
@@ -160,7 +160,7 @@ checkfree fn hpack_dyn_set_max(dt: HpackDynTable&, new_max: u32) {
     }
 }
 
-checkfree fn hpack_dyn_compact(dt: HpackDynTable&) {
+abortfree fn hpack_dyn_compact(dt: HpackDynTable&) {
     var dst: i64 = 0;
     let live = min(dt.count as i64, HPACK_MAX_DYN_ENTRIES);
     for k in live {
@@ -211,7 +211,7 @@ checkfree fn hpack_dyn_compact(dt: HpackDynTable&) {
 // RFC 7541 Section 4.4: Entry Eviction When Adding New Entries - Inserts (name, val) at
 // the newest slot; empties the table if the entry exceeds current_max.
 // Callers must not pass slices aliasing `dt.arena`.
-checkfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const u8[:]) {
+abortfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const u8[:]) {
     let raw_len = goose_core::add_sat_u64(name.len as u64, val.len as u64);
     let weight = goose_core::add_sat_u64(raw_len, HPACK_ENTRY_OVERHEAD);
     let eff_max = min(dt.current_max, HPACK_MAX_DYN_ARENA as u32) as u64;
@@ -265,7 +265,7 @@ checkfree fn hpack_dyn_insert(dt: HpackDynTable&, name: const u8[:], val: const 
     dt.used_bytes = goose_core::add_sat_u32(dt.used_bytes, weight as u32);
 }
 
-checkfree fn hpack_dyn_get(
+abortfree fn hpack_dyn_get(
     dt:      const HpackDynTable&,
     ext_idx: u64,
 ) -> const u8[:], const u8[:], bool {
@@ -287,7 +287,7 @@ checkfree fn hpack_dyn_get(
     return dt.arena[n_off..n_end], dt.arena[v_off..v_end], true;
 }
 
-checkfree fn hpack_dyn_find(
+abortfree fn hpack_dyn_find(
     dt:   const HpackDynTable&,
     name: const u8[:],
     val:  const u8[:],
@@ -310,7 +310,7 @@ checkfree fn hpack_dyn_find(
 // Example:
 //   src = [0x1F, 0x9A, 0x0A], idx = 0, prefix_bits = 5
 //   returns: val = 1337, ok = true, idx = 3
-checkfree fn hpack_decode_int(src: const u8[:], idx: i64&, prefix_bits: u8) -> u64, bool {
+abortfree fn hpack_decode_int(src: const u8[:], idx: i64&, prefix_bits: u8) -> u64, bool {
     let start = idx;
     guard start >= 0 && start < src.len && prefix_bits >= 1 && prefix_bits <= 8 else {
         return 0, false;
@@ -350,7 +350,7 @@ checkfree fn hpack_decode_int(src: const u8[:], idx: i64&, prefix_bits: u8) -> u
 // Example:
 //   val = 1337, prefix_bits = 5, prefix_mask = 0x00, pos = 0
 //   writes: [0x1F, 0x9A, 0x0A], returns: true, pos = 3
-checkfree fn hpack_encode_int(
+abortfree fn hpack_encode_int(
     out:         u8[:],
     pos:         i64&,
     val:         u64,
@@ -392,7 +392,7 @@ checkfree fn hpack_encode_int(
 // Example:
 //   src = [0xF1, 0xE3, 0xC2, 0xE5, 0xF2, 0x3A, 0x6B, 0xA0, 0xAB, 0x90, 0xF4, 0xFF]
 //   returns: 15 (with dst[..15] = "www.example.com")
-checkfree fn hpack_huff_decode(src: const u8[:], dst: u8[:]) -> i64 {
+abortfree fn hpack_huff_decode(src: const u8[:], dst: u8[:]) -> i64 {
     guard src.len > 0 else { return 0; }
     var out_idx:      i64 = 0;
     var last_sym_end: i64 = 0;
@@ -422,7 +422,7 @@ checkfree fn hpack_huff_decode(src: const u8[:], dst: u8[:]) -> i64 {
     return if ok { out_idx } else { -1 };
 }
 
-checkfree fn hpack_huff_encode(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
+abortfree fn hpack_huff_encode(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
     let saved = pos;
     var cur = pos;
     var acc:   u64 = 0;
@@ -483,11 +483,6 @@ fn hpack_decode_string(src: const u8[:], idx: i64&, scratch: u8[..16384]&) -> u1
         return 0, 0, false;
     }
     scratch.resize(mark + max_out, 0);
-    guard mark <= scratch.len else {
-        scratch.resize(mark);
-        idx = saved_idx;
-        return 0, 0, false;
-    }
     let n = hpack_huff_decode(raw, scratch[mark..]);
     if n < 0 {
         if mark <= scratch.len { hpack_zeroize_slice(scratch[mark..]); }
@@ -500,7 +495,7 @@ fn hpack_decode_string(src: const u8[:], idx: i64&, scratch: u8[..16384]&) -> u1
     return mark as u16, n as u16, true;
 }
 
-checkfree fn hpack_encode_str(out: u8[:], pos: i64&, raw: const u8[:], use_huff: bool) -> bool {
+abortfree fn hpack_encode_str(out: u8[:], pos: i64&, raw: const u8[:], use_huff: bool) -> bool {
     let saved = pos;
     if use_huff {
         var bits: u64 = 0;
@@ -531,7 +526,7 @@ checkfree fn hpack_encode_str(out: u8[:], pos: i64&, raw: const u8[:], use_huff:
 }
 
 // RFC 9113 Section 8.2.1: Field Validity - Lowercase tchar names and CTL/OWS-free values.
-checkfree fn hpack_valid_field(name: const u8[:], val: const u8[:], check_name: bool) -> bool {
+abortfree fn hpack_valid_field(name: const u8[:], val: const u8[:], check_name: bool) -> bool {
     if check_name {
         guard name.len > 0 else { return false; }
         let start: i64 = if name[0] == ':' { 1 } else { 0 };
@@ -591,7 +586,7 @@ fn hpack_record_pseudo(st: HpackBlockState&, name: const u8[:], val: const u8[:]
 }
 
 // RFC 9113 Section 8.3: HTTP Control Data - Checks mandatory and role-valid pseudo-headers.
-checkfree fn hpack_check_mandatory_pseudos(st: const HpackBlockState&) -> ProtoError {
+abortfree fn hpack_check_mandatory_pseudos(st: const HpackBlockState&) -> ProtoError {
     let m = st.pseudo_mask;
     if st.kind == HpackBlockKind.Trailers {
         return if m == 0 { ProtoError.None } else { ProtoError.ProtocolError };
@@ -849,7 +844,7 @@ fn hpack_decode_block(
     return ProtoError.None;
 }
 
-checkfree fn hpack_find_static(name: const u8[:], val: const u8[:], hint_idx: u8) -> u64, bool {
+abortfree fn hpack_find_static(name: const u8[:], val: const u8[:], hint_idx: u8) -> u64, bool {
     if hint_idx >= 1 && hint_idx <= (HPACK_STATIC_COUNT as u8) {
         let hi = hint_idx as i64;
         if HPACK_STATIC_NAMES[hi] == name && HPACK_STATIC_VALS[hi] == val {
@@ -865,13 +860,13 @@ checkfree fn hpack_find_static(name: const u8[:], val: const u8[:], hint_idx: u8
     return name_hit, false;
 }
 
-checkfree inline fn hpack_is_volatile(name: const u8[:]) -> bool {
+abortfree inline fn hpack_is_volatile(name: const u8[:]) -> bool {
     return name == ":path" || name == "age" || name == "content-length" ||
         name == "etag" || name == "if-modified-since" || name == "if-none-match" ||
         name == "location" || name == "set-cookie";
 }
 
-checkfree fn hpack_norm_lower(name: const u8[:], buf: u8[..256]&) -> const u8[:], bool {
+abortfree fn hpack_norm_lower(name: const u8[:], buf: u8[..256]&) -> const u8[:], bool {
     var upper = false;
     for b in name {
         if b >= 'A' && b <= 'Z' { upper = true; break; }
@@ -886,13 +881,13 @@ checkfree fn hpack_norm_lower(name: const u8[:], buf: u8[..256]&) -> const u8[:]
     return buf[..], true;
 }
 
-checkfree fn hpack_bit_set(lo: u64&, hi: u64&, idx: i64) {
+abortfree fn hpack_bit_set(lo: u64&, hi: u64&, idx: i64) {
     guard idx >= 0 && idx < 128 else { return; }
     if idx < 64 { lo |= (1 as u64) << (idx as u64); }
     else { hi |= (1 as u64) << ((idx - 64) as u64); }
 }
 
-checkfree fn hpack_bit_get(lo: u64, hi: u64, idx: i64) -> bool {
+abortfree fn hpack_bit_get(lo: u64, hi: u64, idx: i64) -> bool {
     guard idx >= 0 && idx < 128 else { return false; }
     if idx < 64 { return (lo & ((1 as u64) << (idx as u64))) != 0; }
     return (hi & ((1 as u64) << ((idx - 64) as u64))) != 0;
