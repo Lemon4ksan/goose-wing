@@ -536,7 +536,6 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `find_active_h2_stream_by_id` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Finds active H2 stream index by stream ID |
 | `find_or_alloc_stream` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Looks up or allocates stream slot for ID |
 | `flush_server_control_frames` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Drains queued H2 session control frames |
-| `h2_stream_ext_idx` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Returns extra-state slot index for H2 stream |
 | `h2_stream_pool_idx` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Returns pool slot index for local stream index |
 | `initiate_graceful_shutdown` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Sends graceful `GOAWAY` for H2 session shutdown |
 | `lease_spill_slab_with_data` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Leases spill slab and copies initial bytes |
@@ -712,17 +711,17 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `resolve_reactor_slot_cap` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Resolves effective worker connection slot cap |
 | `resolve_slot_phase_timeout_sec` | `server/reactor_conn_internal.goose` | `wing_server_internal` | Resolves timeout seconds for slot phase |
 | `is_partial_proxy_preface` | `server/reactor_io_internal.goose` | `wing_server_internal` | Checks partial PROXY protocol header prefix |
-| `is_slot_closing_after_tx` | `server/reactor_io_internal.goose` | `wing_server_internal` | Checks if slot closes once TX queue drains |
-| `reactor_accept_single_tls_fd` | `server/reactor_io_internal.goose` | `wing_server_internal` | Accepts one TLS fd and starts handshake slot |
+| `is_slot_closing_after_tx` | `server/reactor_plaintext.goose` | `wing_server_internal` | Checks if slot closes once TX queue drains |
+| `reactor_accept_single_tls_fd` | `server/reactor_events.goose` | `wing_server_internal` | Accepts one TLS fd and starts handshake slot |
 | `reactor_close_and_inc` | `server/reactor_io_internal.goose` | `wing_server_internal` | Closes slot fd and increments closed counter |
-| `reactor_dispatch_events` | `server/reactor_io_internal.goose` | `wing_server_internal` | Dispatches ready poller events to handlers |
-| `reactor_drain_pending_ws_slots` | `server/reactor_io_internal.goose` | `wing_server_internal` | Flushes queued outbound WebSocket frames |
+| `reactor_dispatch_events` | `server/reactor_events.goose` | `wing_server_internal` | Dispatches ready poller events to handlers |
+| `reactor_drain_pending_ws_slots` | `server/reactor_dispatch.goose` | `wing_server_internal` | Flushes queued outbound WebSocket frames |
 | `reactor_flush_slot_tx` | `server/reactor_io_internal.goose` | `wing_server_internal` | Flushes pending TX buffer bytes for slot |
-| `reactor_handle_completed_rx` | `server/reactor_io_internal.goose` | `wing_server_internal` | Processes completed async RX buffer for slot |
-| `reactor_handle_ingress` | `server/reactor_io_internal.goose` | `wing_server_internal` | Reads ingress bytes and routes to H1/H2/WS |
-| `reactor_init_accepted_tls_slot_state` | `server/reactor_io_internal.goose` | `wing_server_internal` | Initializes TLS state fields on accepted slot |
+| `reactor_handle_completed_rx` | `server/reactor_events.goose` | `wing_server_internal` | Processes completed async RX buffer for slot |
+| `reactor_handle_ingress` | `server/reactor_tls.goose` | `wing_server_internal` | Reads ingress bytes and routes to H1/H2/WS |
+| `reactor_init_accepted_tls_slot_state` | `server/reactor_events.goose` | `wing_server_internal` | Initializes TLS state fields on accepted slot |
 | `reactor_load_leftover` | `server/reactor_io_internal.goose` | `wing_server_internal` | Loads pooled leftover HTTP bytes into chunk |
-| `reactor_process_slot_plaintext` | `server/reactor_io_internal.goose` | `wing_server_internal` | Runs H1, H2, or WS logic on plaintext bytes |
+| `reactor_process_slot_plaintext` | `server/reactor_plaintext.goose` | `wing_server_internal` | Runs H1, H2, or WS logic on plaintext bytes |
 | `reactor_request_slot_close` | `server/reactor_io_internal.goose` | `wing_server_internal` | Marks slot to close after pending TX flushes |
 | `reactor_send_slot_wire` | `server/reactor_io_internal.goose` | `wing_server_internal` | Sends wire bytes over socket or kTLS sender |
 | `fail` | `server/reply.goose` | `wing_server` | Constructs a failed `Reply<T>` from `DomainError` |
@@ -869,3 +868,29 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `try_fast_server_req_turn` | `server/server_fast_l0_internal.goose` | `wing_server_internal` | Runs one zero-HeaderMap HTTP/1.1 fast-path request/response turn |
 | `try_serialize_fast_200_hdr_block` | `server/h1_serialize_internal.goose` | `wing_server_internal` | Packs a 200 OK header block into a single 112-byte tail append |
 | `async_reactor_listen_tls` | `server/async_reactor.goose` | `wing_server` | Opens a TLS listener managed by `AsyncServerReactor` |
+| `reactor_dispatch_plaintext_h1` | `server/reactor_dispatch.goose` | `wing_server_internal` | Internal helper reactor_dispatch_plaintext_h1 |
+| `reactor_finish_h1_dispatch` | `server/reactor_dispatch.goose` | `wing_server_internal` | Internal helper reactor_finish_h1_dispatch |
+| `reactor_handle_probe_prebody_expect` | `server/reactor_dispatch.goose` | `wing_server_internal` | Internal helper reactor_handle_probe_prebody_expect |
+| `reactor_handle_ws_frames` | `server/reactor_dispatch.goose` | `wing_server_internal` | Internal helper reactor_handle_ws_frames |
+| `reactor_try_upgrade_h1_slot` | `server/reactor_dispatch.goose` | `wing_server_internal` | Internal helper reactor_try_upgrade_h1_slot |
+| `classify_ktls_recv_turn` | `server/reactor_events.goose` | `wing_server_internal` | Classifies a single kTLS `smartnic_recv_record` outcome into `(app_bytes, any_recvd, should_close)`. |
+| `reactor_step_async_tls_sni_wait` | `server/reactor_events.goose` | `wing_server_internal` | Internal helper reactor_step_async_tls_sni_wait |
+| `reactor_ensure_slot_proxy_verified` | `server/reactor_io_internal.goose` | `wing_server_internal` | Verifies peer trust and strips the mandatory PROXY protocol v1/v2 header once per connection. |
+| `reactor_handle_h2_ingress` | `server/reactor_io_internal.goose` | `wing_server_internal` | Internal helper reactor_handle_h2_ingress |
+| `reactor_read_slot_turns` | `server/reactor_io_internal.goose` | `wing_server_internal` | Internal helper reactor_read_slot_turns |
+| `reactor_save_leftover` | `server/reactor_io_internal.goose` | `wing_server_internal` | Leases exact byte length from `slice_pool<u8>` to carry unconsumed wire bytes across turns. |
+| `reactor_select_slot_peer_ip` | `server/reactor_io_internal.goose` | `wing_server_internal` | Internal helper reactor_select_slot_peer_ip |
+| `reactor_send_slot_raw_wire` | `server/reactor_io_internal.goose` | `wing_server_internal` | Internal helper reactor_send_slot_raw_wire |
+| `reactor_slot_is_tls` | `server/reactor_io_internal.goose` | `wing_server_internal` | Internal helper reactor_slot_is_tls |
+| `shift_chunk_prefix` | `server/reactor_io_internal.goose` | `wing_server_internal` | Internal helper shift_chunk_prefix |
+| `reactor_feed_tls_hs_staged` | `server/reactor_plaintext.goose` | `wing_server_internal` | Internal helper reactor_feed_tls_hs_staged |
+| `reactor_handle_nonblocking_tls_ingress` | `server/reactor_plaintext.goose` | `wing_server_internal` | Internal helper reactor_handle_nonblocking_tls_ingress |
+| `reactor_alloc_server_tls_hs` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_alloc_server_tls_hs |
+| `reactor_append_chunk_bytes` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_append_chunk_bytes |
+| `reactor_drain_tls_ep_tx` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_drain_tls_ep_tx |
+| `reactor_open_sni_tls_hs_slot` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_open_sni_tls_hs_slot |
+| `reactor_reassemble_client_hello` | `server/reactor_tls.goose` | `wing_server_internal` | Reassembles fragmented TLS ClientHello handshake records without mutating `ct` (RFC 8446 Section 5.1). |
+| `reactor_slot_tls_ct_view` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_slot_tls_ct_view |
+| `reactor_step_async_tls_handshake` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_step_async_tls_handshake |
+| `reactor_step_tls_proxy_preface` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_step_tls_proxy_preface |
+| `reactor_unseal_completed_tls_rx` | `server/reactor_tls.goose` | `wing_server_internal` | Internal helper reactor_unseal_completed_tls_rx |

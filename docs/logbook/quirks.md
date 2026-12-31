@@ -108,7 +108,7 @@ manually.
 
 ## quic-bool-collapse-map
 
-- [quic/endpoint.goose:276](../../quic/endpoint.goose#L276) (`QuicEpCredsState`):
+- [quic/endpoint.goose:280](../../quic/endpoint.goose#L280) (`QuicEpCredsState`):
   Resolved - 23 bool fields collapsed into 8 enum/mask fields (creds_state,
   hs_phase, close_state+close_kind, key_discard_mask, ack_pending_mask,
   path_probe_state, dplpmtud_state, flow_tx_mask); 13 orthogonal bool fields
@@ -118,7 +118,7 @@ manually.
 
 ## quic-event-drops
 
-- [quic/endpoint.goose:68](../../quic/endpoint.goose#L68) (`QUIC_EP_CID_LEN`):
+- [quic/endpoint.goose:72](../../quic/endpoint.goose#L72) (`QUIC_EP_CID_LEN`):
   Unpolled events drop once pending_addr_events >= 16 or pending_dgram_events >=
   32 per connection, pending_events >= 1024 per endpoint, or
   g_quic_ep_events.len >= 4096 with no free/reclaimable nodes. Drops increment
@@ -127,7 +127,7 @@ manually.
 
 ## quic-probe-flag-handoff
 
-- [quic/endpoint.goose:4221](../../quic/endpoint.goose#L4221) (`try_emit_ep_probe_packet`):
+- [quic/endpoint_tx.goose:1083](../../quic/endpoint_tx.goose#L1083) (`try_emit_ep_probe_packet`):
   Transitions path_probe_state ChallengeProbing -> OverrideProbing after sealing
   a probing PATH_CHALLENGE; dplpmtud_state transitions share the same 1-RTT
   builder.
@@ -143,7 +143,7 @@ manually.
 
 ## wsapoll-sharding
 
-- [net/io_host_internal.goose:562](../../net/io_host_internal.goose#L562) (`host_epoll_shard_cap`):
+- [net/io_host_internal.goose:564](../../net/io_host_internal.goose#L564) (`host_epoll_shard_cap`):
   Returns HOST_EPFD_SHARD_CAP (4096) on non-Linux hosts (NET_HOST_MAX_LINKS on
   Linux). On Windows, shim/tcp.c allocates a dynamic WSAPoll array per handle
   inside g_win_poll_table (WING_POLL_MAX_HANDLES = 4096 handles); the inline

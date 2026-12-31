@@ -53,6 +53,8 @@ const NET_HOST_ACCEL_SLOTS:   i64 = 256;
 const NET_HOST_ACCEL_CHUNK:   i64 = 4096;
 const NET_HOST_URING_TX_BUFS: i64 = 512;
 const NET_HOST_SLAB_BYTES:    i64 = 2097152; // 512 pooled TX bufs * 4KB (io_uring) or 256 * (4KB RX + 4KB TX) (RIO)
+const HOST_RIO_SLOT_SHIFT:    u32 = 13;      // 8 KiB per RIO link slot: 4 KiB RX followed by 4 KiB TX
+const HOST_RIO_TX_OFFSET:     u64 = 4096;
 
 inline fn io_error_from_errno(os_err: i32) -> core::IoError {
     if os_err == 0 { return core::IoError.None; }
@@ -251,11 +253,11 @@ fn host_match_any_uring_tag(host: const net::Host&, user_data: u64) -> u64, i64,
 }
 
 inline fn host_rio_rx_offset(slot: i64) -> u32 {
-    return (goose_core::shl_sat_u64(slot as u64, 13)) as u32;
+    return (goose_core::shl_sat_u64(slot as u64, HOST_RIO_SLOT_SHIFT)) as u32;
 }
 
 inline fn host_rio_tx_offset(slot: i64) -> u32 {
-    return ((goose_core::shl_sat_u64(slot as u64, 13)) | 4096) as u32;
+    return (goose_core::shl_sat_u64(slot as u64, HOST_RIO_SLOT_SHIFT) | HOST_RIO_TX_OFFSET) as u32;
 }
 
 fn try_init_uring_backend(host: net::Host&, cfg: const TransportDriverConfig&) -> bool {

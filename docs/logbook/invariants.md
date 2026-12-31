@@ -155,7 +155,7 @@ manually.
 
 ## closing-cancel-ops
 
-- [net/io_host_internal.goose:676](../../net/io_host_internal.goose#L676) (`cancel_closing_uring_ops`):
+- [net/io_host_internal.goose:678](../../net/io_host_internal.goose#L678) (`cancel_closing_uring_ops`):
   Cancels SEND (when tx_inflight || tx_notif_pending), ACCEPT, CONNECT, and
   POLL_W (guarded by poll_w_canceling); RECV is canceled via
   sync_uring_slot_interest(..., 0) so quarantined Closing slots drain and
@@ -188,7 +188,7 @@ manually.
 
 ## dict-decompress-preserve-out
 
-- [http/compression_dict.goose:562](../../http/compression_dict.goose#L562) (`decompress_dcz_payload`):
+- [http/compression_dict.goose:594](../../http/compression_dict.goose#L594) (`decompress_dict_payload`):
   Stages decompression in a temp buffer when out_buf is non-empty so corrupted
   DCZ/DCB input never clears caller-owned data.
 
@@ -275,7 +275,7 @@ manually.
 
 ## grpc-web-text-chunks
 
-- [grpc/framing.goose:404](../../grpc/framing.goose#L404) (`decode_web_text`):
+- [grpc/framing.goose:399](../../grpc/framing.goose#L399) (`decode_web_text`):
   Splits Base64 decoding on 4-byte quantum boundaries carrying '=' padding so
   concatenated gRPC-Web-Text frames decode strictly.
 
@@ -470,7 +470,7 @@ manually.
 
 ## host-quarantine-flags
 
-- [net/io_host_internal.goose:668](../../net/io_host_internal.goose#L668) (`host_slot_has_inflight_ops`):
+- [net/io_host_internal.goose:670](../../net/io_host_internal.goose#L670) (`host_slot_has_inflight_ops`):
   Aggregates all 7 kernel-visible inflight flags (rx_inflight, rx_armed,
   tx_inflight, tx_notif_pending, accept_armed, connect_armed, poll_w_armed). A
   Closing slot stays quarantined until every flag is false.
@@ -605,7 +605,7 @@ manually.
 
 ## non-zero-link-gen
 
-- [net/io_host_internal.goose:749](../../net/io_host_internal.goose#L749) (`finalize_host_slot`):
+- [net/io_host_internal.goose:751](../../net/io_host_internal.goose#L751) (`finalize_host_slot`):
   Bumps gen via next_link_gen (wrapping 65535 -> 1, never 0) before pushing slot
   onto free_link_head so prior IoLink handles and late CQEs fail generation
   checks.
@@ -683,35 +683,35 @@ manually.
 
 ## quic-client-dcid-vn
 
-- [quic/endpoint.goose:2448](../../quic/endpoint.goose#L2448) (`handle_ep_post_packet_transition`):
+- [quic/endpoint_rx.goose:845](../../quic/endpoint_rx.goose#L845) (`handle_ep_post_packet_transition`):
   On clients, Retry latches vn_processed = true and resets Initial TX state,
   while client_dcid_locked locks the server SCID from the first valid Initial
   packet only (RFC 9000 Section 7.2).
 
 ## quic-close-latch
 
-- [quic/endpoint.goose:1246](../../quic/endpoint.goose#L1246) (`close_ep_conn_with_error`):
+- [quic/endpoint_conn.goose:178](../../quic/endpoint_conn.goose#L178) (`close_ep_conn_with_error`):
   close_initiated and close_event_emitted are one-way latches so repeated errors
   do not overwrite close_reason or emit duplicate ConnectionClosed events.
   Entering from Draining or Closed suppresses pending_close_tx.
 
 ## quic-hs-done-latch
 
-- [quic/endpoint.goose:1530](../../quic/endpoint.goose#L1530) (`on_ep_tls_handshake_established`):
+- [quic/endpoint_conn.goose:462](../../quic/endpoint_conn.goose#L462) (`on_ep_tls_handshake_established`):
   Servers set handshake_confirmed immediately and latch
   handshake_done_sent_or_queued so HANDSHAKE_DONE queues once. Clients keep
   handshake_confirmed false until HANDSHAKE_DONE arrives.
 
 ## quic-hs-key-discard
 
-- [quic/endpoint.goose:1635](../../quic/endpoint.goose#L1635) (`discard_ep_handshake_keys_if_confirmed`):
+- [quic/endpoint_conn.goose:567](../../quic/endpoint_conn.goose#L567) (`discard_ep_handshake_keys_if_confirmed`):
   One-way latch (hs_keys_discarded) requires handshake_confirmed &&
   !needs_ack_hs && tx_hs_crypto_sent >= tx_hs_crypto.len so Handshake keys drop
   only after pending ACKs and CRYPTO bytes flush (RFC 9001 §4.9.2).
 
 ## quic-key-discard-latch
 
-- [quic/endpoint.goose:1618](../../quic/endpoint.goose#L1618) (`discard_ep_initial_keys`):
+- [quic/endpoint_conn.goose:550](../../quic/endpoint_conn.goose#L550) (`discard_ep_initial_keys`):
   One-way latch (init_keys_discarded) wipes Initial keys and tx_init_crypto,
   latches vn_processed = true, clears needs_ack_initial, and retires Initial
   chunks. Clients trigger on first Handshake TX; servers on first Handshake RX
@@ -725,21 +725,21 @@ manually.
 
 ## quic-ttl-and-alert-bounds
 
-- [quic/endpoint.goose:72](../../quic/endpoint.goose#L72) (`QUIC_EP_CID_LEN`):
+- [quic/endpoint.goose:76](../../quic/endpoint.goose#L76) (`QUIC_EP_CID_LEN`):
   Bounds decoded peer TLS alerts to 0x0100..0x01FF (QUIC_EP_CRYPTO_ERROR_MAX),
   Retry token age to 10 s, NEW_TOKEN age to 24 h, and minimum Closing
   CONNECTION_CLOSE retry spacing to 5 ms.
 
 ## quic-tx-rollback
 
-- [quic/endpoint.goose:4393](../../quic/endpoint.goose#L4393) (`try_emit_ep_app_packet`):
+- [quic/endpoint_tx.goose:1255](../../quic/endpoint_tx.goose#L1255) (`try_emit_ep_app_packet`):
   Snapshots 24 connection, probe, DPLPMTUD, and multipath flags plus
   chunk/flow/stream tables before assembling a 1-RTT packet, restoring all of
   them via defer if !committed when encoding or sealing fails.
 
 ## quic-vn-oneshot
 
-- [quic/endpoint.goose:3040](../../quic/endpoint.goose#L3040) (`handle_ep_client_vn`):
+- [quic/endpoint_rx.goose:1437](../../quic/endpoint_rx.goose#L1437) (`handle_ep_client_vn`):
   Accepts Version Negotiation only when role == Client, !vn_processed,
   packets_rx == 0, and hdr.scid matches conn.dcid; then latches vn_processed =
   true and resets Initial TX state (RFC 9000 Section 6.2).
@@ -843,7 +843,7 @@ manually.
 
 ## uring-cancel-sentinel
 
-- [net/io_host_internal.goose:481](../../net/io_host_internal.goose#L481) (`cancel_uring_op_tag`):
+- [net/io_host_internal.goose:483](../../net/io_host_internal.goose#L483) (`cancel_uring_op_tag`):
   Reserves HOST_URING_CANCEL_TAG (0xFFFFFFFFFFFFFFFF) for async cancel SQEs so
   cancel completions never match any encoded (op, gen, slot) tag in
   host_match_any_uring_tag.

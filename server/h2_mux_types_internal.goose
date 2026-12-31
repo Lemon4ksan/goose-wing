@@ -193,10 +193,6 @@ inline fn reset_h2_stream_ext_entry(ext: H2ServerStreamExtra&) {
     ext.body.clear();
 }
 
-inline fn h2_stream_ext_idx(st: const H2ServerStream&) -> i64 {
-    return core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
-}
-
 inline fn ensure_h2_stream_ext(st: H2ServerStream&) -> i64 {
     let cur = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     if cur >= 0 && cur < g_h2_srv_stream_ext.len {
@@ -222,7 +218,7 @@ inline fn release_h2_stream_ext(st: H2ServerStream&) {
 }
 
 inline fn maybe_release_h2_stream_ext_if_empty(st: H2ServerStream&) {
-    let idx = h2_stream_ext_idx(st);
+    let idx = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     guard idx >= 0 && idx < g_h2_srv_stream_ext.len && !st.pending_has_trailers else { return; }
     let ext .= g_h2_srv_stream_ext[idx].value;
     if ext.body.len == 0 && ext.trailers.entries.len == 0 {
@@ -241,7 +237,7 @@ inline fn append_h2_inline_body(st: H2ServerStream&, payload: const u8[:], total
 }
 
 inline fn spill_h2_inline_body(pool: SpillSlabPool&, st: H2ServerStream&) -> bool {
-    let ext_i = h2_stream_ext_idx(st);
+    let ext_i = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
         let ext_body .= g_h2_srv_stream_ext[ext_i].value.body;
         let body_n = ext_body.len;

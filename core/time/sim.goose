@@ -82,11 +82,6 @@ inline fn sim_rng_epoch() -> u64 {
     return g_sim.rng_epoch;
 }
 
-// Draws the next 64-bit deterministic word from the active simulation PRNG stream.
-inline fn sim_rng_next_u64() -> u64 {
-    return goose_core::next_u64(g_sim.rng_state);
-}
-
 // Fills `dst` with deterministic pseudo-random bytes when simulation entropy is active.
 // Returns `false` without mutating `dst` when simulation entropy is disabled.
 fn sim_rng_fill(dst: u8[:]) -> bool {

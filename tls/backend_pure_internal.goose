@@ -298,7 +298,8 @@ inline fn is_open_pure_slot(ns: const core::NestSlot<PureTlsSlot>&, gen: u32) ->
     return is_live_pure_slot(ns, gen) && (!ns.value.peer_closed || ns.value.stage == PureHsStage.Failed);
 }
 
-fn hash_pem_pair(data: const u8[:]) -> u64, u64 {
+// Two independent hashes identify a cached PEM credential without retaining its bytes.
+fn pem_cache_hash_pair(data: const u8[:]) -> u64, u64 {
     return core::wyhash64(data, 0), core::wyhash64(data, 0x9e3779b97f4a7c15);
 }
 
@@ -2450,8 +2451,8 @@ fn pure_install_server_cred_pem(
 ) -> bool {
     guard cert_pem.len > 0 && key_pem.len > 0 else { return false; }
     let idx = slot_idx as i64;
-    let ch1, ch2 = hash_pem_pair(cert_pem);
-    let kh1, kh2 = hash_pem_pair(key_pem);
+    let ch1, ch2 = pem_cache_hash_pair(cert_pem);
+    let kh1, kh2 = pem_cache_hash_pair(key_pem);
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     guard idx >= 0 && idx < g_pure_tls_slots.len && is_live_pure_slot(g_pure_tls_slots[idx], expected_gen) else {
         native_tls_state_unlock(TLS_LOCK_ENDPOINT_SLOTS);
@@ -2492,8 +2493,8 @@ fn pure_endpoint_set_server_credentials_pem(
     key_pem:  const u8[:],
 ) -> tls::TlsBackendStatus {
     guard cert_pem.len > 0 && key_pem.len > 0 else { return tls::TlsBackendStatus.HandshakeError; }
-    let ch1, ch2 = hash_pem_pair(cert_pem);
-    let kh1, kh2 = hash_pem_pair(key_pem);
+    let ch1, ch2 = pem_cache_hash_pair(cert_pem);
+    let kh1, kh2 = pem_cache_hash_pair(key_pem);
     native_tls_state_lock(TLS_LOCK_ENDPOINT_SLOTS);
     let idx = ep.pure_slot as i64;
     guard idx >= 0 && idx < g_pure_tls_slots.len && is_live_pure_slot(g_pure_tls_slots[idx], ep.pure_gen) else {

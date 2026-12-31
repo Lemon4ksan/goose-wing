@@ -68,7 +68,38 @@ struct DictionaryCache {
     entries: DictionaryEntry[..8] = [],
 }
 
+enum DictPayloadCodec {
+    Zstd,
+    Brotli,
+}
+
 // ---- URL Pattern Matching (draft Section 2.1) ---------------------------
+
+fn urlpattern_segment_end(text: const u8[:], start: i64) -> i64 {
+    guard start >= 0 && start <= text.len else { return text.len; }
+    let rel = text[start..].index_of_byte('/');
+    return if rel >= 0 { start + rel } else { text.len };
+}
+
+fn match_urlpattern_wildcard(
+    path: const u8[:], pattern: const u8[:], pi: i64, plen: i64, xi: i64,
+) -> i64, i64, bool {
+    let next_slash = urlpattern_segment_end(pattern, pi + 1);
+    guard pi + 1 <= next_slash && next_slash <= plen else { return pi, xi, false; }
+    guard xi >= 0 && xi <= path.len else { return pi, xi, false; }
+    let x_slash = urlpattern_segment_end(path, xi);
+    let seg_tail = pattern[pi + 1..next_slash];
+    if seg_tail.len > 0 {
+        guard xi <= x_slash && x_slash <= path.len else { return pi, xi, false; }
+        let path_seg = path[xi..x_slash];
+        guard path_seg.len >= seg_tail.len else { return pi, xi, false; }
+        let tail_off = path_seg.len - seg_tail.len;
+        guard tail_off >= 0 && tail_off <= path_seg.len && path_seg[tail_off..] == seg_tail else {
+            return pi, xi, false;
+        }
+    }
+    return next_slash, x_slash, true;
+}
 
 fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
     let plen = pattern.len;
@@ -77,35 +108,18 @@ fn match_urlpattern_segments(path: const u8[:], pattern: const u8[:]) -> bool {
     while pi >= 0 && pi < plen {
         let ch = pattern[pi];
         if ch == '*' {
-            if pi + 1 == plen {
-                return true;
-            }
-            let rel_p = pattern[pi + 1..].index_of_byte('/');
-            let next_slash = if rel_p >= 0 { pi + 1 + rel_p } else { plen };
-            guard pi + 1 <= next_slash && next_slash <= plen else { return false; }
-            let seg_tail = pattern[pi + 1..next_slash];
-            guard xi >= 0 && xi <= path.len else { return false; }
-            let rel_x = path[xi..].index_of_byte('/');
-            let x_slash = if rel_x >= 0 { xi + rel_x } else { path.len };
-            if seg_tail.len > 0 {
-                guard xi <= x_slash && x_slash <= path.len else { return false; }
-                let path_seg = path[xi..x_slash];
-                guard path_seg.len >= seg_tail.len else { return false; }
-                let tail_off = path_seg.len - seg_tail.len;
-                let tail_ok = tail_off >= 0 && tail_off <= path_seg.len && path_seg[tail_off..] == seg_tail;
-                guard tail_ok else { return false; }
-            }
-            xi = x_slash;
-            pi = next_slash;
+            if pi + 1 == plen { return true; }
+            let next_pi, next_xi, ok = match_urlpattern_wildcard(path, pattern, pi, plen, xi);
+            guard ok else { return false; }
+            pi = next_pi;
+            xi = next_xi;
             continue;
         }
         if ch == ':' && (pi == 0 || pattern[pi - 1] == '/') {
-            let rel_p = pattern[pi + 1..].index_of_byte('/');
-            let p_end = if rel_p >= 0 { pi + 1 + rel_p } else { plen };
+            let p_end = urlpattern_segment_end(pattern, pi + 1);
             guard p_end > pi + 1 else { return false; }
             guard xi >= 0 && xi <= path.len else { return false; }
-            let rel_x = path[xi..].index_of_byte('/');
-            let x_end = if rel_x >= 0 { xi + rel_x } else { path.len };
+            let x_end = urlpattern_segment_end(path, xi);
             guard x_end > xi else { return false; }
             pi = p_end;
             xi = x_end;
@@ -558,37 +572,57 @@ fn dictionary_lookup_by_hash(
     return false;
 }
 
-// Decompresses a DCZ (Dictionary-Compressed Zstandard) payload using the cached dictionary.
+fn decompress_dict_into<B>(
+    codec:              DictPayloadCodec,
+    compressed_payload: const u8[:],
+    dictionary_content: const u8[:],
+    out_buf:            B&,
+    max_output_bytes:   i64,
+) -> bool {
+    if codec == DictPayloadCodec.Zstd {
+        let ok, _ = core::zstd_decompress_with_dict(
+            compressed_payload, dictionary_content, out_buf, max_output_bytes,
+        );
+        return ok;
+    }
+    let ok, _ = core::brotli_decompress_with_dict(
+        compressed_payload, dictionary_content, out_buf, max_output_bytes,
+    );
+    return ok;
+}
+
 // Invariant(dict-decompress-preserve-out): Stages decompression in a temp buffer when out_buf is
 // non-empty so corrupted DCZ/DCB input never clears caller-owned data.
+fn decompress_dict_payload<B>(
+    codec:              DictPayloadCodec,
+    compressed_payload: const u8[:],
+    dictionary_content: const u8[:],
+    out_buf:            B&,
+    max_output_bytes:   i64,
+) -> bool {
+    let eff_limit = if max_output_bytes > 0 { max_output_bytes } else { 10485760 };
+    if out_buf.len == 0 {
+        let ok = decompress_dict_into(codec, compressed_payload, dictionary_content, out_buf, eff_limit);
+        if !ok { out_buf.clear(); }
+        return ok;
+    }
+    var decompressed: u8[>..] = [];
+    guard decompress_dict_into(codec, compressed_payload, dictionary_content, decompressed, eff_limit) else {
+        return false;
+    }
+    return out_buf.try_append(decompressed[..]);
+}
+
+// Decompresses a DCZ (Dictionary-Compressed Zstandard) payload using the cached dictionary.
 fn decompress_dcz_payload<B>(
     compressed_payload: const u8[:],
     dictionary_content: const u8[:],
     out_buf:            B&,
     max_output_bytes:   i64 = 10485760,
 ) -> bool {
-    let eff_limit = if max_output_bytes > 0 { max_output_bytes } else { 10485760 };
-    if out_buf.len == 0 {
-        let ok_z, _ = core::zstd_decompress_with_dict(compressed_payload, dictionary_content, out_buf, eff_limit);
-        if !ok_z { out_buf.clear(); }
-        return ok_z;
-    }
-    var decompressed: u8[>..] = [];
-    let ok_z, _ = core::zstd_decompress_with_dict(
-        compressed_payload, dictionary_content, decompressed, eff_limit,
+    return decompress_dict_payload(
+        DictPayloadCodec.Zstd, compressed_payload, dictionary_content, out_buf, max_output_bytes,
     );
-    guard ok_z else { return false; }
-    return out_buf.try_append(decompressed[..]);
-}
-
-// Compresses a payload with Zstandard using `dictionary_content` for RFC 9842 `dcz` encoding.
-fn compress_dcz_payload<B>(
-    raw_content:        const u8[:],
-    dictionary_content: const u8[:],
-    out_buf:            B&,
-    level:              i32 = 3,
-) -> bool {
-    return core::zstd_compress_with_dict(raw_content, dictionary_content, out_buf, level);
 }
 
 // High-level helper to encode a test server response with DCZ
@@ -599,7 +633,7 @@ fn encode_dcz_response<B>(
     dictionary_content: const u8[:] = "",
 ) -> bool {
     var compressed_zstd: u8[>..] = [];
-    guard compress_dcz_payload(raw_content, dictionary_content, compressed_zstd, 3) else { return false; }
+    guard core::zstd_compress_with_dict(raw_content, dictionary_content, compressed_zstd, 3) else { return false; }
     return encode_dcz_frame(out, dict_hash, compressed_zstd[..]);
 }
 
@@ -610,18 +644,9 @@ fn decompress_dcb_payload<B>(
     out_buf:            B&,
     max_output_bytes:   i64 = 10485760,
 ) -> bool {
-    let eff_limit = if max_output_bytes > 0 { max_output_bytes } else { 10485760 };
-    if out_buf.len == 0 {
-        let ok_b, _ = core::brotli_decompress_with_dict(compressed_payload, dictionary_content, out_buf, eff_limit);
-        if !ok_b { out_buf.clear(); }
-        return ok_b;
-    }
-    var decompressed: u8[>..] = [];
-    let ok_b, _ = core::brotli_decompress_with_dict(
-        compressed_payload, dictionary_content, decompressed, eff_limit,
+    return decompress_dict_payload(
+        DictPayloadCodec.Brotli, compressed_payload, dictionary_content, out_buf, max_output_bytes,
     );
-    guard ok_b else { return false; }
-    return out_buf.try_append(decompressed[..]);
 }
 
 // High-level helper to encode a test server response with DCB

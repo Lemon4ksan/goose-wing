@@ -390,11 +390,6 @@ fn parse_web_trailers<B>(
 
 // ---- gRPC-Web Text Base64 Codec -----------------------------------------
 
-// Encodes binary LPM wire stream into standard Base64 for application/grpc-web-text.
-fn encode_web_text<B>(binary_lpm: const u8[:], out: B&) {
-    core::base64_encode(binary_lpm, out);
-}
-
 // Decodes application/grpc-web-text Base64 stream into raw binary LPM stream.
 // Supports both single Base64 blocks and concatenated 4-byte-aligned padded chunks.
 //

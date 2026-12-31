@@ -1145,7 +1145,7 @@ fn test_websocket_framing_and_handshake(t: lit::T&) {
         // Nonce generator
         let test_nonce: u8[16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         var out_key: u8[>..] = [];
-        realtime::generate_websocket_key(test_nonce, out_key);
+        core::base64_encode(test_nonce[..], out_key);
         sub.assert_eq(out_key.len, 24, "Client key is 24 base64 characters");
     };
 

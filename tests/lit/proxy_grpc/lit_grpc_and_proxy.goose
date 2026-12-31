@@ -110,12 +110,12 @@ fn test_f003_grpc_web_text_multi_chunk() {
     var f1: u8[>..] = [];
     grpc::encode_lpm("", f1, false);
     var b64_1: u8[>..] = [];
-    grpc::encode_web_text(f1[..], b64_1);
+    core::base64_encode(f1[..], b64_1);
 
     var f2: u8[>..] = [];
     grpc::encode_web_trailers(grpc::StatusCode.Ok, "done", f2);
     var b64_2: u8[>..] = [];
-    grpc::encode_web_text(f2[..], b64_2);
+    core::base64_encode(f2[..], b64_2);
 
     var stream_b64: u8[>..] = [];
     stream_b64.append(b64_1[..]);

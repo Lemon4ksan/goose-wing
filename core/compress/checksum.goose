@@ -56,13 +56,9 @@ const XXH64_PRIME3: u64 = 0x165667B19E3779F9;
 const XXH64_PRIME4: u64 = 0x85EBCA77C2B2AE63;
 const XXH64_PRIME5: u64 = 0x27D4EB2F165667C5;
 
-inline fn xxh64_rotl(x: u64, r: u64) -> u64 {
-    return goose_core::rotl64(x, r as u32);
-}
-
 inline fn xxh64_round(acc: u64, input: u64) -> u64 {
     var a = acc + input * XXH64_PRIME2;
-    a = xxh64_rotl(a, 31);
+    a = goose_core::rotl64(a, 31);
     a = a * XXH64_PRIME1;
     return a;
 }
@@ -105,7 +101,8 @@ fn xxh64(buf: const u8[:], seed: u64 = 0) -> u64 {
             offset += 32;
         }
 
-        h64 = xxh64_rotl(v1, 1) + xxh64_rotl(v2, 7) + xxh64_rotl(v3, 12) + xxh64_rotl(v4, 18);
+        h64 = goose_core::rotl64(v1, 1) + goose_core::rotl64(v2, 7) +
+            goose_core::rotl64(v3, 12) + goose_core::rotl64(v4, 18);
         h64 = xxh64_merge_round(h64, v1);
         h64 = xxh64_merge_round(h64, v2);
         h64 = xxh64_merge_round(h64, v3);
@@ -118,19 +115,19 @@ fn xxh64(buf: const u8[:], seed: u64 = 0) -> u64 {
         let k1 = xxh64_round(0, goose_core::read_le_u64(buf, offset));
         offset += 8;
         h64 = h64 ^ k1;
-        h64 = xxh64_rotl(h64, 27) * XXH64_PRIME1 + XXH64_PRIME4;
+        h64 = goose_core::rotl64(h64, 27) * XXH64_PRIME1 + XXH64_PRIME4;
     }
 
     if offset >= 0 && offset <= len - 4 {
         h64 = h64 ^ (goose_core::read_le_u32(buf, offset) * XXH64_PRIME1);
         offset += 4;
-        h64 = xxh64_rotl(h64, 23) * XXH64_PRIME2 + XXH64_PRIME3;
+        h64 = goose_core::rotl64(h64, 23) * XXH64_PRIME2 + XXH64_PRIME3;
     }
 
     guard offset >= 0 && offset <= len else { return xxh64_avalanche(h64); }
     for b in buf[offset..len] {
         h64 = h64 ^ (b * XXH64_PRIME5);
-        h64 = xxh64_rotl(h64, 11) * XXH64_PRIME1;
+        h64 = goose_core::rotl64(h64, 11) * XXH64_PRIME1;
     }
 
     return xxh64_avalanche(h64);

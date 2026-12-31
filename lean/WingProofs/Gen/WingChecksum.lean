@@ -18,12 +18,9 @@ def rotl64 (x : UInt64) (r : UInt32) : UInt64 := Id.run do
   let inv := (Hiss.cast ((0 - r) &&& 63) : UInt64)
   return (Hiss.shl x sh) ||| (Hiss.shr x inv)
 
-def xxh64_rotl (x : UInt64) (r : UInt64) : UInt64 := Id.run do
-  return rotl64 x (Hiss.cast r : UInt32)
-
 def xxh64_round (acc : UInt64) (input : UInt64) : UInt64 := Id.run do
   let mut a := acc + (input * XXH64_PRIME2)
-  a := xxh64_rotl a 31
+  a := rotl64 a 31
   a := a * XXH64_PRIME1
   return a
 
@@ -70,7 +67,7 @@ def xxh64 (buf : Array UInt8) (seed : UInt64) : Res UInt64 := do
       v3 := xxh64_round v3 (← read_le_u64 s 16)
       v4 := xxh64_round v4 (← read_le_u64 s 24)
       offset := offset + (32)
-    h64 := (((xxh64_rotl v1 1) + (xxh64_rotl v2 7)) + (xxh64_rotl v3 12)) + (xxh64_rotl v4 18)
+    h64 := (((rotl64 v1 1) + (rotl64 v2 7)) + (rotl64 v3 12)) + (rotl64 v4 18)
     h64 := xxh64_merge_round h64 v1
     h64 := xxh64_merge_round h64 v2
     h64 := xxh64_merge_round h64 v3
@@ -80,16 +77,16 @@ def xxh64 (buf : Array UInt8) (seed : UInt64) : Res UInt64 := do
     let k1 := xxh64_round 0 (← read_le_u64 buf offset)
     offset := offset + (8)
     h64 := h64 ^^^ k1
-    h64 := ((xxh64_rotl h64 27) * XXH64_PRIME1) + XXH64_PRIME4
+    h64 := ((rotl64 h64 27) * XXH64_PRIME1) + XXH64_PRIME4
   if (offset >= 0) && (offset <= (len - 4)) then
     h64 := h64 ^^^ ((Hiss.cast (← read_le_u32 buf offset) : UInt64) * XXH64_PRIME1)
     offset := offset + (4)
-    h64 := ((xxh64_rotl h64 23) * XXH64_PRIME2) + XXH64_PRIME3
+    h64 := ((rotl64 h64 23) * XXH64_PRIME2) + XXH64_PRIME3
   if !((offset >= 0) && (offset <= len)) then
     return xxh64_avalanche h64
   for b in (← Hiss.slice buf offset len) do
     h64 := h64 ^^^ ((Hiss.cast b : UInt64) * XXH64_PRIME5)
-    h64 := (xxh64_rotl h64 11) * XXH64_PRIME1
+    h64 := (rotl64 h64 11) * XXH64_PRIME1
   return xxh64_avalanche h64
 
 def xxh64_digest_32 (buf : Array UInt8) : Res UInt32 := do

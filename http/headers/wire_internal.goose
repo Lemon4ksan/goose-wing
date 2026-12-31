@@ -25,14 +25,6 @@ namespace http = wing_http;
 
 // ---- http/headers/chunked.goose internal helpers ----
 
-checkfree inline fn h1_read_le_u32(s: const u8[:]) -> u32 {
-    return goose_core::read_le_u32(s, 0);
-}
-
-checkfree inline fn h1_read_le_u64(s: const u8[:]) -> u64 {
-    return goose_core::read_le_u64(s, 0);
-}
-
 checkfree fn skip_bws(s: const u8[:], cursor: i64&) {
     var pos = cursor;
     let total = s.len;

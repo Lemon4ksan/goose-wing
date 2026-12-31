@@ -233,3 +233,48 @@ Cross-file helpers shared inside `http2/` (between `connection`, `frames`,
 | `unlink_stream_from_urgency_bucket` | `http2/internal.goose` | `wing_h2_internal` | Removes stream index from urgency bucket list |
 | `validate_h2_continuation_state` | `http2/internal.goose` | `wing_h2_internal` | Enforces `CONTINUATION` frame sequencing rules |
 | `validate_h2_empty_frame_streak` | `http2/internal.goose` | `wing_h2_internal` | Bounds consecutive empty `DATA`/`HEADERS` frames |
+| `append_edge_frame` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper append_edge_frame |
+| `emit_edge_goaway` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper emit_edge_goaway |
+| `emit_edge_goaway_with_id` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper emit_edge_goaway_with_id |
+| `emit_edge_ping` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper emit_edge_ping |
+| `emit_edge_rst_stream` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper emit_edge_rst_stream |
+| `emit_edge_window_update` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper emit_edge_window_update |
+| `emit_server_initial_settings` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper emit_server_initial_settings |
+| `encode_and_emit_edge_headers` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper encode_and_emit_edge_headers |
+| `encode_and_emit_edge_trailers` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper encode_and_emit_edge_trailers |
+| `fail_edge_connection` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper fail_edge_connection |
+| `ingest_edge_headers_or_continuation` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper ingest_edge_headers_or_continuation |
+| `is_forbidden_h2_field` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper is_forbidden_h2_field |
+| `normalize_edge_host_slice` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper normalize_edge_host_slice |
+| `reject_edge_stream` | `http2/edge_session_frames.goose` | `wing_http2` | Internal helper reject_edge_stream |
+| `apply_local_initial_window_size` | `http2/edge_session_ingress.goose` | `wing_http2` | Internal helper apply_local_initial_window_size |
+| `consume_edge_preface` | `http2/edge_session_ingress.goose` | `wing_http2` | Incrementally matches and consumes the 24-byte client connection preface (RFC 9113 Section 3.4). |
+| `flush_deferred_edge_recv_windows` | `http2/edge_session_ingress.goose` | `wing_http2` | Internal helper flush_deferred_edge_recv_windows |
+| `process_buffered_wire_in_frame` | `http2/edge_session_ingress.goose` | `wing_http2` | Reassembles one split frame inside the lazy `wire_in` slab and dispatches it when complete. |
+| `process_direct_chunk_frame` | `http2/edge_session_ingress.goose` | `wing_http2` | Processes a complete frame directly from `chunk[pos..]` or stages a partial frame into `wire_in`. |
+| `emit_edge_header_fragments` | `http2/edge_session_outbound.goose` | `wing_http2` | Internal helper emit_edge_header_fragments |
+| `encode_edge_response_hpack_logged` | `http2/edge_session_outbound.goose` | `wing_http2` | Fast-path response HPACK encoder using 352 B `HpackUndoLog` instead of 230 KiB `DynamicTable` copies. |
+| `encode_edge_response_hpack_slices` | `http2/edge_session_outbound.goose` | `wing_http2` | Encodes HTTP/2 response `:status` (or trailers when `is_trailer`) and headers into `out`. |
+| `alloc_edge_hdr_buf` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper alloc_edge_hdr_buf |
+| `alloc_edge_tx_chunk` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper alloc_edge_tx_chunk |
+| `clear_all_tx_queues` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper clear_all_tx_queues |
+| `clear_slot_ev_hdr` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper clear_slot_ev_hdr |
+| `clear_slot_event_queue` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper clear_slot_event_queue |
+| `clear_stream_tx_queue` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper clear_stream_tx_queue |
+| `edge_wire_in_len` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper edge_wire_in_len |
+| `edge_wire_out_len` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper edge_wire_out_len |
+| `enqueue_edge_event` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper enqueue_edge_event |
+| `enqueue_edge_request_data` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper enqueue_edge_request_data |
+| `ensure_edge_hdr_accum` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper ensure_edge_hdr_accum |
+| `ensure_edge_wire_in` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper ensure_edge_wire_in |
+| `ensure_edge_wire_out` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper ensure_edge_wire_out |
+| `free_edge_event_node` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper free_edge_event_node |
+| `free_edge_hdr_buf` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper free_edge_hdr_buf |
+| `free_edge_tx_chunk` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper free_edge_tx_chunk |
+| `h2_edge_trim_pools_keep` | `http2/edge_session_state.goose` | `wing_http2` | Reclaims HTTP/2 edge arena backing storage for empty non-event-view pools down to `min_keep` |
+| `lookup_live_edge_slot_idx` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper lookup_live_edge_slot_idx |
+| `release_edge_hdr_accum` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper release_edge_hdr_accum |
+| `release_edge_wire_in` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper release_edge_wire_in |
+| `release_edge_wire_out` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper release_edge_wire_out |
+| `release_staged_edge_data_chunk` | `http2/edge_session_state.goose` | `wing_http2` | Internal helper release_staged_edge_data_chunk |
+| `current_edge_ms` | `http2/server_session.goose` | `wing_http2` | Internal helper current_edge_ms |

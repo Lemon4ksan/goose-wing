@@ -195,7 +195,6 @@ enum WsError { None, InvalidStatusCode, MissingUpgradeHeader, MissingConnectionH
 fn compute_websocket_accept<B>(client_key: const u8[:], out: B&)
 fn is_valid_websocket_key(key: const u8[:]) -> bool
 fn validate_websocket_accept(client_key: const u8[:], server_accept: const u8[:]) -> bool
-fn generate_websocket_key<B>(random_16: const u8[16]&, out: B&)
 fn has_subprotocol_token(list: const u8[:], target: const u8[:]) -> bool
 fn validate_client_upgrade_response(status_code: u16, headers: const http::HeaderMap&, raw_buf: const u8[:], client_key: const u8[:], offered_protocols: const u8[:], offered_extensions: const u8[:] = "") -> const u8[:], WsError
 fn ws_upgrade_request(req: const http::Request&, out_resp: http::Response&, subprotocol: const u8[:] = "") -> WebSocketSession, bool

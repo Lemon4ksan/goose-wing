@@ -190,7 +190,7 @@ checkfree inline fn is_valid_header_value_byte(b: u8) -> bool {
 //   returns: "GET", 4, true
 checkfree fn match_http_method_u32(raw: const u8[:]) -> const u8[:], i64, bool {
     guard raw.len >= 4 else { return "", 0, false; }
-    let w = http_internal::h1_read_le_u32(raw);
+    let w = goose_core::read_le_u32(raw, 0);
     if w == rfc::METHOD_GET_U32 || w == rfc::METHOD_PUT_U32 {
         return raw[0..3], 4, true;
     }
@@ -211,13 +211,13 @@ checkfree fn match_http_method_u32(raw: const u8[:]) -> const u8[:], i64, bool {
         return raw[0..6], 7, true;
     }
     if w == rfc::METHOD_CONN_U32 {
-        guard raw.len >= 8 && http_internal::h1_read_le_u32(raw[4..]) == rfc::METHOD_ECT_SP_U32 else {
+        guard raw.len >= 8 && goose_core::read_le_u32(raw[4..], 0) == rfc::METHOD_ECT_SP_U32 else {
             return "", 0, false;
         }
         return raw[0..7], 8, true;
     }
     if w == rfc::METHOD_OPTI_U32 {
-        guard raw.len >= 8 && http_internal::h1_read_le_u32(raw[4..]) == rfc::METHOD_ONS_SP_U32 else {
+        guard raw.len >= 8 && goose_core::read_le_u32(raw[4..], 0) == rfc::METHOD_ONS_SP_U32 else {
             return "", 0, false;
         }
         return raw[0..7], 8, true;

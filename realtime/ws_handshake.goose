@@ -4,7 +4,7 @@
 // === WebSocket Upgrade Handshakes (RFC 6455 / 8441 / 9220) ===
 //
 // Module map:
-//   keys/check -> compute_websocket_accept / validate_websocket_accept / generate_websocket_key
+//   keys/check -> compute_websocket_accept / validate_websocket_accept
 //   H1 upgrade -> validate_client_upgrade_response / ws_upgrade_request
 //   H2/H3      -> format_h{2,3}_websocket_request / ws_h{2,3}_upgrade_request
 //
@@ -96,11 +96,6 @@ fn validate_websocket_accept(client_key: const u8[:], server_accept: const u8[:]
     compute_websocket_accept(client_key, expected);
     guard expected.len == 28 else { return false; }
     return core::ct_eq_bytes(expected[..], server_accept);
-}
-
-// Formats a 16-byte random nonce into a 24-character Base64 client key.
-fn generate_websocket_key<B>(random_16: const u8[16]&, out: B&) {
-    core::base64_encode(random_16[..], out);
 }
 
 // Checks if a requested subprotocol is present in the comma-separated Sec-WebSocket-Protocol

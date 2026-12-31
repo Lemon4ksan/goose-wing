@@ -120,7 +120,7 @@ fn test_hashing_sink_and_zero_copy_streaming_fsm() {
     assert(hsink.total_len == 15);
     assert(goose_core::equal_short(out_body[..], "Wikipedia rocks"));
 
-    let sink_hash = http::finish_hashing_sink(hsink);
+    let sink_hash = core::sha256_final(hsink.sha256_ctx);
     let expected_hash = core::sha256("Wikipedia rocks");
     let hash_matches = core::ct_eq_bytes(sink_hash[..], expected_hash[..]);
     print("hashing_sink_match: ", hash_matches);

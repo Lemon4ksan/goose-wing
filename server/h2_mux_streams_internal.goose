@@ -220,7 +220,7 @@ inline fn copy_stream_headers_and_trailers(st: const H2ServerStream&, req: http:
         let known_id = http::identify_known_header(name);
         req.presence_mask |= http::header_id_to_bit(known_id);
     }
-    let ext_i = h2_stream_ext_idx(st);
+    let ext_i = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
         http::append_all_headers(g_h2_srv_stream_ext[ext_i].value.trailers, req.trailers);
     }
@@ -337,7 +337,7 @@ fn flush_pending_server_stream<B>(
     }
 
     let has_trailers = st.pending_has_trailers;
-    let ext_i = h2_stream_ext_idx(st);
+    let ext_i = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     let has_inline_body = ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len &&
         g_h2_srv_stream_ext[ext_i].value.body.len > 0;
     if st.spill_slab_idx >= 0 || has_inline_body {
@@ -386,7 +386,7 @@ inline fn stash_pending_trailers(st: H2ServerStream&, trailers: const http::Head
             return;
         }
     }
-    let ext_i = h2_stream_ext_idx(st);
+    let ext_i = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
         g_h2_srv_stream_ext[ext_i].value.trailers.reset_for_keep_alive();
     }
@@ -543,7 +543,7 @@ inline fn load_h2_stream_body(
         st.spill_slab_idx = -1;
         st.spill_tail_idx = -1;
     } else {
-        let ext_i = h2_stream_ext_idx(st);
+        let ext_i = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
         if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {
             let ext_body .= g_h2_srv_stream_ext[ext_i].value.body;
             let body_n = ext_body.len;

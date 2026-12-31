@@ -1610,10 +1610,11 @@ fn test_chromium_multi_component_pipeline_integration(t: lit::T&) {
         let long_hash = cli.dict_cache.entries[1].sha256_hash;
         var compressed_zstd: u8[..4096] = [];
         sub.assert_true(
-            http::compress_dcz_payload(
+            core::zstd_compress_with_dict(
                 "long_dictionary_seed_content_abcdef_plus_delta_payload",
                 "long_dictionary_seed_content_abcdef",
                 compressed_zstd,
+                3,
             ),
             "Compressed payload with Zstandard dictionary",
         );

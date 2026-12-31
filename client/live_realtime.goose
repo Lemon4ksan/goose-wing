@@ -610,7 +610,7 @@ fn complete_ws_upgrade_on_transport(
     guard got_rng else { return false; }
 
     var client_key: u8[..64] = [];
-    realtime::generate_websocket_key(nonce, client_key);
+    core::base64_encode(nonce[..], client_key);
     var req_wire: u8[..8192] = [];
     defer core::secure_zeroize_slice(req_wire[..]);
     guard build_ws_client_upgrade_wire(

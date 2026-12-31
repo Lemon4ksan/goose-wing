@@ -538,3 +538,64 @@ above plus `wing_quic_internal` routines invoked by sibling files):
 | `encode_tp_flow_data` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes connection and stream data flow limits |
 | `encode_tp_streams_and_ack` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes stream-count and ACK timing parameters |
 | `encode_tp_version_info` | `quic/transport_params_internal.goose` | `wing_quic_internal` | Encodes RFC 9368 `version_information` parameter |
+| `clear_ep_event_queue` | `quic/server_endpoint.goose` | `wing_quic` | Internal helper clear_ep_event_queue |
+| `enqueue_ep_addr_event` | `quic/endpoint.goose` | `wing_quic` | Internal helper enqueue_ep_addr_event |
+| `enqueue_ep_dgram_event` | `quic/endpoint.goose` | `wing_quic` | Internal helper enqueue_ep_dgram_event |
+| `enqueue_ep_event` | `quic/endpoint.goose` | `wing_quic` | Internal helper enqueue_ep_event |
+| `enqueue_ep_mp_event` | `quic/endpoint.goose` | `wing_quic` | Internal helper enqueue_ep_mp_event |
+| `ep_close_event_emitted` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_close_event_emitted |
+| `ep_close_mark_event_emitted` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_close_mark_event_emitted |
+| `ep_close_pending_tx` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_close_pending_tx |
+| `ep_close_set_pending_tx` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_close_set_pending_tx |
+| `ep_creds_pending` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_creds_pending |
+| `ep_dpl_clear_in_flight` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_dpl_clear_in_flight |
+| `ep_dpl_has_in_flight` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_dpl_has_in_flight |
+| `ep_dpl_is_pending` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_dpl_is_pending |
+| `ep_dpl_set_pending` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_dpl_set_pending |
+| `ep_hs_clear_done_queued` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_hs_clear_done_queued |
+| `ep_hs_is_complete_emitted` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_hs_is_complete_emitted |
+| `ep_hs_is_confirmed` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_hs_is_confirmed |
+| `ep_hs_is_done_queued` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_hs_is_done_queued |
+| `ep_hs_mark_client_confirmed` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_hs_mark_client_confirmed |
+| `ep_hs_mark_complete_emitted` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_hs_mark_complete_emitted |
+| `ep_hs_mark_server_established` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_hs_mark_server_established |
+| `ep_index_conn_slot` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_index_conn_slot |
+| `ep_set_mask_bit` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_set_mask_bit |
+| `ep_tls_drain_crypto` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_tls_drain_crypto |
+| `ep_tls_last_alert` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_tls_last_alert |
+| `ep_tls_negotiated_alpn` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_tls_negotiated_alpn |
+| `ep_tls_peer_spki` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_tls_peer_spki |
+| `ep_tls_peer_tp` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_tls_peer_tp |
+| `ep_tls_provide_crypto` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_tls_provide_crypto |
+| `ep_tls_take_secrets` | `quic/endpoint.goose` | `wing_quic` | Internal helper ep_tls_take_secrets |
+| `find_ep_conn_idx_by_id` | `quic/endpoint.goose` | `wing_quic` | Internal helper find_ep_conn_idx_by_id |
+| `find_live_ep_conn` | `quic/endpoint.goose` | `wing_quic` | Internal helper find_live_ep_conn |
+| `free_ep_event_node` | `quic/endpoint.goose` | `wing_quic` | Internal helper free_ep_event_node |
+| `lookup_live_ep_idx` | `quic/server_endpoint.goose` | `wing_quic` | Internal helper lookup_live_ep_idx |
+| `zeroize_and_free_ep_conn_slot` | `quic/endpoint.goose` | `wing_quic` | Zeroizes connection secrets and buffers, then releases the connection slot |
+| `zeroize_ep_creds` | `quic/endpoint.goose` | `wing_quic` | Internal helper zeroize_ep_creds |
+| `release_ep_addr_event_slot` | `quic/endpoint_api.goose` | `wing_quic` | Internal helper release_ep_addr_event_slot |
+| `alloc_ep_conn_slot` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper alloc_ep_conn_slot |
+| `apply_ep_tls_status` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper apply_ep_tls_status |
+| `build_ep_local_tp` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper build_ep_local_tp |
+| `close_ep_conn_with_error` | `quic/endpoint_conn.goose` | `wing_quic` | Closes a connection once with an error; later errors keep the first reason and event |
+| `discard_ep_handshake_keys_if_confirmed` | `quic/endpoint_conn.goose` | `wing_quic` | Discards Handshake keys once confirmed and all Handshake CRYPTO bytes are sent |
+| `discard_ep_initial_keys` | `quic/endpoint_conn.goose` | `wing_quic` | Discards Initial keys and latches the transition on first Handshake TX or RX |
+| `ep_retire_mp_path_cid` | `quic/endpoint_conn.goose` | `wing_quic` | Retires a multipath path CID and removes it from the CID map |
+| `find_ep_conn_by_dcid` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper find_ep_conn_by_dcid |
+| `generate_ep_unique_cid` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper generate_ep_unique_cid |
+| `init_ep_conn_dgram_and_mp` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper init_ep_conn_dgram_and_mp |
+| `init_ep_skip_rng` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper init_ep_skip_rng |
+| `provision_ep_mp_local_cids` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper provision_ep_mp_local_cids |
+| `provision_ep_single_mp_cid` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper provision_ep_single_mp_cid |
+| `pump_ep_tls_crypto` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper pump_ep_tls_crypto |
+| `ep_peer_addr_matches` | `quic/endpoint_rx.goose` | `wing_quic` | Internal helper ep_peer_addr_matches |
+| `feed_ep_long_datagram` | `quic/endpoint_rx.goose` | `wing_quic` | Internal helper feed_ep_long_datagram |
+| `matches_ep_unvalidated_probing` | `quic/endpoint_rx.goose` | `wing_quic` | Internal helper matches_ep_unvalidated_probing |
+| `maybe_queue_ep_stateless_reset` | `quic/endpoint_rx.goose` | `wing_quic` | Internal helper maybe_queue_ep_stateless_reset |
+| `process_ep_conn_datagram` | `quic/endpoint_rx.goose` | `wing_quic` | Internal helper process_ep_conn_datagram |
+| `seal_ep_retry_token` | `quic/endpoint_rx.goose` | `wing_quic` | Internal helper seal_ep_retry_token |
+| `try_reclaim_ep_single_stream` | `quic/endpoint_rx.goose` | `wing_quic` | Internal helper try_reclaim_ep_single_stream |
+| `calc_ep_dgram_wire_len` | `quic/endpoint_tx.goose` | `wing_quic` | Internal helper calc_ep_dgram_wire_len |
+| `process_ep_conn_timeout` | `quic/endpoint_tx.goose` | `wing_quic` | Internal helper process_ep_conn_timeout |
+| `try_build_ep_conn_datagram` | `quic/endpoint_tx.goose` | `wing_quic` | Internal helper try_build_ep_conn_datagram |

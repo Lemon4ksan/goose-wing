@@ -133,7 +133,7 @@ args = ["--follow-imports", "--fn", "base64_encode_common_sextet,base64_decode_s
 src = "core/compress/checksum.goose"
 namespace = "WingProofs.Gen.WingChecksum"
 out = "WingChecksum.lean"
-args = ["--follow-imports", "--fn", "xxh64_rotl,xxh64_round,xxh64_merge_round,xxh64_avalanche,xxh64,xxh64_digest_32"]
+args = ["--follow-imports", "--fn", "xxh64_round,xxh64_merge_round,xxh64_avalanche,xxh64,xxh64_digest_32"]
 
 [[targets]]
 src = "wire/budget.goose"

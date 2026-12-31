@@ -196,6 +196,19 @@ inline fn scan_and_validate_json_string(raw: const u8[:], pos: i64&) -> bool {
     return true;
 }
 
+// Example:
+//   raw = "-12.5e+2,", start = 0
+//   returns: 8
+fn scan_json_number_end(raw: const u8[:], start: i64) -> i64 {
+    var pos = start;
+    let n = raw.len;
+    while pos >= 0 && pos < n {
+        guard pos < raw.len && is_json_num_byte(raw[pos]) else { break; }
+        pos += 1;
+    }
+    return pos;
+}
+
 // Validates JSON depth (<= 64), number token length (<= 128), and UTF-8/surrogate string hygiene.
 // When `stop_at_root` is true, stops as soon as a compound root value closes at depth 0 so callers
 // positioned at `r.pos > 0` inside an outer object/array stay valid.
@@ -233,10 +246,7 @@ fn prevalidate_json_document(raw: const u8[:], start: i64 = 0, stop_at_root: boo
         }
         if b == '-' || goose_core::is_ascii_digit(b) {
             let num_start = pos;
-            while pos < raw_len {
-                guard pos >= 0 && pos < raw.len && is_json_num_byte(raw[pos]) else { break; }
-                pos += 1;
-            }
+            pos = scan_json_number_end(raw, pos);
             guard pos - num_start <= MAX_JSON_NUMBER_TOKEN_LEN else { return false; }
             if stop_at_root && depth == 0 { return true; }
             continue;
@@ -265,13 +275,7 @@ fn check_json_number_token_len(r: json::Reader&) -> bool {
     let at = skip_json_ws(r.text, r.pos);
     r.pos = at;
     guard at >= 0 && at <= r.text.len else { return true; }
-    var pos = at;
-    let txt_len = r.text.len;
-    while pos < txt_len {
-        guard pos >= 0 && pos < r.text.len else { break; }
-        if !is_json_num_byte(r.text[pos]) { break; }
-        pos += 1;
-    }
+    let pos = scan_json_number_end(r.text, at);
     guard pos - at <= MAX_JSON_NUMBER_TOKEN_LEN else {
         json::fail(r, "number token exceeds limit");
         return false;

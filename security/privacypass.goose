@@ -645,11 +645,6 @@ fn blind_rsa_finalize_randomized(
     return sig, true;
 }
 
-// Verifies an unblinded RSASSA-PSS-SHA384 signature over `msg` (RFC 9474 §4.4).
-fn blind_rsa_verify(pk: const BlindRsaPublicKey&, msg: const u8[:], sig: const u8[:]) -> bool {
-    return core::rsa_pss_sha384_verify(pk.n[..], pk.e[..], msg, sig);
-}
-
 // Verifies an unblinded RSASSA-PSS-SHA384 signature over `msg_prefix || msg` (RFC 9474 §4.4 PrepareRandom).
 fn blind_rsa_verify_randomized(
     pk:         const BlindRsaPublicKey&,
@@ -754,5 +749,5 @@ fn verify_blind_rsa_token(
     let tok_input = security_internal::build_blind_rsa_token_input(
         token.token_type, token.nonce, token.challenge_digest, pk.token_key_id,
     );
-    return blind_rsa_verify(pk, tok_input[..], token.authenticator[..]);
+    return core::rsa_pss_sha384_verify(pk.n[..], pk.e[..], tok_input[..], token.authenticator[..]);
 }

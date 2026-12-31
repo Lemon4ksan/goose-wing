@@ -158,10 +158,6 @@ inline fn set_sqe_tx_index(accel: ReactorAccelRuntime&, ud: u64, idx: i64) {
     }
 }
 
-inline fn copy_bytes_to_slab(dst: u8[:], src: const u8[:]) {
-    core::copy_bytes_fast(dst, 0, src);
-}
-
 inline fn compact_uring_sqe_prefix(accel: ReactorAccelRuntime&, submitted: i32) {
     guard submitted > 0 else { return; }
     let total = accel.uring_sqe_batch.len;
@@ -950,7 +946,7 @@ inline fn try_coalesce_staged_uring_tx(accel: ReactorAccelRuntime&, slot: i64, w
     guard new_len <= buf_cap && dst_off >= 0 && dst_off <= dst_end && dst_end <= accel.slab.len else {
         return false;
     }
-    copy_bytes_to_slab(accel.slab[dst_off..dst_end], wire);
+    core::copy_bytes_fast(accel.slab[dst_off..dst_end], 0, wire);
     accel.uring_sqe_batch[match_idx].len = new_len as u32;
     accel.slot_uring_tx_rem_len[slot] = new_len;
     return true;
@@ -969,7 +965,7 @@ inline fn try_submit_uring_tx(accel: ReactorAccelRuntime&, slot: i64, conn: i64,
     guard tx_bid >= 0 else { return false; }
     let tx_end = goose_core::add_sat_i64(tx_off, wire.len);
     if tx_off >= 0 && tx_off <= tx_end && tx_end <= accel.slab.len {
-        copy_bytes_to_slab(accel.slab[tx_off..tx_end], wire);
+        core::copy_bytes_fast(accel.slab[tx_off..tx_end], 0, wire);
         var sqe = net_internal::UringSqe { .. };
         let tok = reactor_accel_slot_token(accel, slot);
         net_internal::uring_prep_send_slice(

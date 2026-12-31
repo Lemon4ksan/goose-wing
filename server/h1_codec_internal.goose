@@ -61,7 +61,7 @@ checkfree fn swar_find_space(s: const u8[:], start: i64) -> i64 {
     if i < 0 { return -1; }
     let limit = s.len - 8;
     while i <= limit {
-        let w = http_internal::h1_read_le_u64(s[i..]);
+        let w = goose_core::read_le_u64(s[i..], 0);
         let x = w ^ 0x2020202020202020;
         let zero_match = (x - 0x0101010101010101) & (~x) & 0x8080808080808080;
         if zero_match != 0 {
