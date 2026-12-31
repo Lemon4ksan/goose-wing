@@ -151,7 +151,10 @@ checkfree fn hpack_copy_span(dst: u8[:], src: const u8[:]) {
         pos += 32;
     }
     if pos < n {
-        dst[pos..n].copy_from(src[pos..n]);
+        let d = dst[pos..n];
+        let s = src[pos..n];
+        guard d.len == s.len else { return; }
+        d.copy_from(s);
     }
 }
 
@@ -262,12 +265,16 @@ checkfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:],
     if n_len >= 32 {
         hpack_copy_span(dt.arena[name_off..val_off], name);
     } else if n_len > 0 {
-        dt.arena[name_off..val_off].copy_from(name);
+        let d = dt.arena[name_off..val_off];
+        guard d.len == name.len else { return 0, 0; }
+        d.copy_from(name);
     }
     if v_len >= 32 {
         hpack_copy_span(dt.arena[val_off..end_off], val);
     } else if v_len > 0 {
-        dt.arena[val_off..end_off].copy_from(val);
+        let d = dt.arena[val_off..end_off];
+        guard d.len == val.len else { return 0, 0; }
+        d.copy_from(val);
     }
     dt.arena_head = name_off as u32;
     dt.arena_write_pos = end_off as u32;

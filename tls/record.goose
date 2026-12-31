@@ -502,7 +502,10 @@ checkfree fn record_copy_span(dst: u8[:], src: const u8[:]) {
         pos += 32;
     }
     if pos >= 0 && pos < n {
-        dst[pos..n].copy_from(src[pos..n]);
+        let d = dst[pos..n];
+        let s = src[pos..n];
+        guard d.len == s.len else { return; }
+        d.copy_from(s);
     }
 }
 

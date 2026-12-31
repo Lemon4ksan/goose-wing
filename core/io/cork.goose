@@ -59,7 +59,9 @@ checkfree inline fn copy_bytes_fast(dst: u8[:], off: i64, src: const u8[:]) {
     guard off >= 0 && src.len >= 0 && off <= dst.len - src.len else { return; }
     let end = off + src.len;
     guard end >= off && end <= dst.len else { return; }
-    dst[off..end].copy_from(src);
+    let d = dst[off..end];
+    guard d.len == src.len else { return; }
+    d.copy_from(src);
 }
 
 // Writes a slice into the cork buffer. Returns (bytes_written, IoError).
