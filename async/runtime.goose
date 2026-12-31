@@ -243,7 +243,7 @@ fn apply_task_wait(rt: CoroRuntime&, host: net::Host&, task_idx: i32, w: Wait) {
         },
         Timer tm => {
             let tid = rt.next_timer_id;
-            rt.next_timer_id = core::add_sat_u64(rt.next_timer_id, 1);
+            rt.next_timer_id = goose_core::add_sat_u64(rt.next_timer_id, 1);
             if core::host_add_timer(host, tid, tm.delay_ms, OWNER_CORO_ASYNC, task_idx as u64, false, rt.now_ns) {
                 t.timer_id = tid;
                 t.wait_kind = TaskWaitKind.Timer;

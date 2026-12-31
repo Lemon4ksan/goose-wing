@@ -71,7 +71,7 @@ fn test_virtual_keepalive_exchange() {
         if srv_done && cli_done {
             break;
         }
-        now_ns = core::add_sat_u64(now_ns, 1000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 1000000);
         let _ = async_io::step_coro_runtime(rt, host, 1, now_ns);
     }
 
@@ -106,7 +106,7 @@ fn test_fragmented_ingress_and_shutdown() {
             assert(err == core::IoError.None && sent > 0);
             off = chunk_end;
         }
-        now_ns = core::add_sat_u64(now_ns, 1000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 1000000);
         let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 1, now_ns);
         let srv_done, _ = async_io::task_status(rt, srv_idx);
         if srv_done && probe.rx_buf.len > 0 {
@@ -183,7 +183,7 @@ fn test_loopback_tcp_keepalive() {
     let cli_idx = async_io::spawn_h1_client_task(rt, host, cli_link, c_st == core::ConnectStatus.Connected, 3);
     var now_ns: u64 = 1000000;
     for _ in 128 {
-        now_ns = core::add_sat_u64(now_ns, 5000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 5000000);
         let _ = async_io::step_coro_runtime(rt, host, 10, now_ns);
         let cli_done, _ = async_io::task_status(rt, cli_idx);
         if cli_done && rt.completed_count >= 2 {
@@ -323,7 +323,7 @@ fn test_task_slot_reuse_and_gen_guard() {
         let tid = async_io::spawn_timer_task(rt, host, 5);
         assert(tid >= 0);
     }
-    now_ns = core::add_sat_u64(now_ns, 10000000);
+    now_ns = goose_core::add_sat_u64(now_ns, 10000000);
     let _ = async_io::step_coro_runtime(rt, host, 0, now_ns);
     assert(rt.completed_count == 16);
     let peak_len = rt.tasks.len;
@@ -334,7 +334,7 @@ fn test_task_slot_reuse_and_gen_guard() {
             let tid = async_io::spawn_timer_task(rt, host, 5);
             assert(tid >= 0);
         }
-        now_ns = core::add_sat_u64(now_ns, 10000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 10000000);
         let _ = async_io::step_coro_runtime(rt, host, 0, now_ns);
         assert(rt.tasks.len == peak_len);
     }
@@ -556,7 +556,7 @@ fn test_loopback_tcp_half_close_response() {
     var sent_req = false;
     var now_ns: u64 = 1000000;
     for _ in 128 {
-        now_ns = core::add_sat_u64(now_ns, 5000000);
+        now_ns = goose_core::add_sat_u64(now_ns, 5000000);
         let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 10, now_ns);
         if !sent_req {
             let s, e = core::host_send(host, cli_link, req);
