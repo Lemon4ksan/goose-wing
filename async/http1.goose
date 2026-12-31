@@ -275,7 +275,7 @@ fn parse_h1_client_response_once(
         return H1ClientRespStatus.Malformed, 0;
     }
     let header_bytes = wire[..header_end_idx];
-    let line_end = core::find_crlf(header_bytes);
+    let line_end = goose_core::find_crlf(header_bytes);
     let rest_start = goose_core::add_sat_i64(line_end, 2);
     guard line_end > 0 && line_end <= header_bytes.len &&
           rest_start >= 2 && rest_start <= header_bytes.len else {
