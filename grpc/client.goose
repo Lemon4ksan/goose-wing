@@ -130,7 +130,7 @@ fn validate_call_config(cfg: const CallConfig&) -> StatusCode {
 }
 
 // Builds a low-level HeaderMap for native HTTP/2 or HTTP/3 framing.
-// Returns false without touching out_headers when the call config is invalid.
+// Returns false and clears out_headers on invalid config or append failure.
 // Defense(grpc-path-cap): Sizes path_buf to u8[..288] (max 258 bytes for two 128-byte segments
 // plus slashes) so oversized names cannot abort.
 fn build_request_headers(
@@ -141,6 +141,8 @@ fn build_request_headers(
 ) -> bool {
     guard validate_call_config(cfg) == StatusCode.Ok else { return false; }
     out_headers.reset_for_keep_alive();
+    var committed = false;
+    defer if !committed { out_headers.reset_for_keep_alive(); };
 
     guard out_headers.append_header(":method", "POST")
         && out_headers.append_header(":scheme", scheme) else { return false; }
@@ -169,6 +171,7 @@ fn build_request_headers(
         return false;
     }
     guard grpc_internal::append_call_metadata_headers(cfg, out_headers) else { return false; }
+    committed = true;
     return true;
 }
 

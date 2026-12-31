@@ -510,7 +510,7 @@ manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:1050](../../grpc/client.goose#L1050):
+- [grpc/client.goose:1053](../../grpc/client.goose#L1053):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -1059,7 +1059,7 @@ manually.
 
 ## grpc-ka-nonblocking-poll
 
-- [grpc/client.goose:1326](../../grpc/client.goose#L1326):
+- [grpc/client.goose:1329](../../grpc/client.goose#L1329):
   Never return 0 to recv_slice because blocking TCP sockets treat timeout_ms ==
   0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
 
@@ -1101,7 +1101,7 @@ manually.
 
 ## grpc-mux-sibling-iso
 
-- [grpc/client.goose:1945](../../grpc/client.goose#L1945):
+- [grpc/client.goose:1948](../../grpc/client.goose#L1948):
   Mark retiring connections no_new_exchanges and release this stream slot so
   active sibling streams keep their socket and queued mux headers.
 
