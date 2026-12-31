@@ -3750,6 +3750,327 @@ fn test_quic_alert_290_empty_transport_params_rejected(t: lit::T&) {
     };
 }
 
+// 38. Issue #100: System QUIC-TLS & EVP Packet Crypto Backend (Fail-Closed & Parity)
+fn test_quic_system_crypto_and_tls_backend(t: lit::T&) {
+    t.run("QUIC-SYS-01: backend availability and fail-closed open checks") { sub =>
+        sub.assert_true(tls::quic_tls_backend_available(tls::TlsBackendKind.PureGoose), "PureGoose available");
+        sub.assert_true(tls::quic_tls_backend_available(tls::TlsBackendKind.Auto), "Auto available");
+        sub.assert_false(
+            tls::quic_tls_backend_available(tls::TlsBackendKind.SystemSchannel),
+            "SystemSchannel rejected for QUIC-TLS",
+        );
+        sub.assert_false(
+            tls::quic_tls_backend_available(tls::TlsBackendKind.SystemSecureTransport),
+            "SystemSecureTransport rejected for QUIC-TLS",
+        );
+
+        let local_tp: const u8[3] = [0x01, 0x01, 0x05];
+        let s_sch = tls::quic_tls_server_open(
+            "\x02h3", local_tp[..], true, "", "", tls::QuicServerPqMode.Disabled,
+            tls::TlsBackendKind.SystemSchannel,
+        );
+        sub.assert_eq(s_sch.generation, 0, "server open rejects SystemSchannel");
+
+        let c_st = tls::quic_tls_client_open(
+            "example.com", "\x02h3", local_tp[..], "", rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::QuicClientVerifyMode.InsecureSkipVerify,
+            tls::TlsBackendKind.SystemSecureTransport,
+        );
+        sub.assert_eq(c_st.generation, 0, "client open rejects SystemSecureTransport");
+
+        let c_rpk = tls::quic_tls_client_open(
+            "example.com", "\x02h3", local_tp[..], "", rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::QuicClientVerifyMode.VerifyRawPublicKeyAny,
+            tls::TlsBackendKind.SystemOpenSsl,
+        );
+        sub.assert_eq(c_rpk.generation, 0, "client open rejects RPK with SystemOpenSsl");
+
+        if !tls::quic_tls_backend_available(tls::TlsBackendKind.SystemOnly) {
+            let s_sys = tls::quic_tls_server_open(
+                "\x02h3", local_tp[..], true, "", "", tls::QuicServerPqMode.Disabled,
+                tls::TlsBackendKind.SystemOnly,
+            );
+            sub.assert_eq(s_sys.generation, 0, "server open fails closed on SystemOnly when unavailable");
+            let c_sys = tls::quic_tls_client_open(
+                "example.com", "\x02h3", local_tp[..], "", rfc::GROUP_X25519,
+                tls::QuicClientKeyShareMode.SendInitialShare, tls::QuicClientVerifyMode.InsecureSkipVerify,
+                tls::TlsBackendKind.SystemOnly,
+            );
+            sub.assert_eq(c_sys.generation, 0, "client open fails closed on SystemOnly when unavailable");
+            print("SKIP: QUIC-SYS-TLS native QUIC-TLS library not available on this host\n");
+        }
+
+        // Endpoint API fail-closed checks (Part 2)
+        let ep_sch_cfg = quic::QuicEndpointConfig {
+            tls_backend: tls::TlsBackendKind.SystemSchannel,
+            ..
+        };
+        let _, ok_ep_sch = quic::quic_endpoint_open(ep_sch_cfg);
+        sub.assert_false(ok_ep_sch, "quic_endpoint_open rejects SystemSchannel");
+
+        let ep_st_cfg = quic::QuicEndpointConfig {
+            tls_backend: tls::TlsBackendKind.SystemSecureTransport,
+            ..
+        };
+        let _, ok_ep_st = quic::quic_endpoint_open(ep_st_cfg);
+        sub.assert_false(ok_ep_st, "quic_endpoint_open rejects SystemSecureTransport");
+
+        let ep_rpk_cfg = quic::QuicEndpointConfig {
+            tls_backend:   tls::TlsBackendKind.SystemOpenSsl,
+            default_creds: quic::QuicEndpointCreds { kind: quic::QuicEndpointCredsKind.Rpk, .. },
+            ..
+        };
+        let _, ok_ep_rpk = quic::quic_endpoint_open(ep_rpk_cfg);
+        sub.assert_false(ok_ep_rpk, "quic_endpoint_open rejects RPK with SystemOpenSsl");
+
+        let srv_sch = quic::quic_server_open("\x02h3", 4, 30000, false, tls::TlsBackendKind.SystemSchannel);
+        sub.assert_eq(srv_sch.generation, 0, "quic_server_open rejects SystemSchannel");
+
+        let srv_st = quic::quic_server_open("\x02h3", 4, 30000, false, tls::TlsBackendKind.SystemSecureTransport);
+        sub.assert_eq(srv_st.generation, 0, "quic_server_open rejects SystemSecureTransport");
+
+        if !tls::quic_tls_backend_available(tls::TlsBackendKind.SystemOnly) {
+            let ep_sys_cfg = quic::QuicEndpointConfig {
+                tls_backend: tls::TlsBackendKind.SystemOnly,
+                ..
+            };
+            let _, ok_ep_sys = quic::quic_endpoint_open(ep_sys_cfg);
+            sub.assert_false(ok_ep_sys, "quic_endpoint_open fails closed on SystemOnly when unavailable");
+
+            let srv_sys = quic::quic_server_open("\x02h3", 4, 30000, false, tls::TlsBackendKind.SystemOnly);
+            sub.assert_eq(srv_sys.generation, 0, "quic_server_open fails closed on SystemOnly when unavailable");
+        }
+
+        // Security regression #1491: empty SNI with peer verification must fail closed on system backends.
+        let c_empty_sni = tls::quic_tls_client_open(
+            "", "\x02h3", local_tp[..], "", rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::QuicClientVerifyMode.VerifyTrustAndSan,
+            tls::TlsBackendKind.SystemOpenSsl,
+        );
+        sub.assert_eq(c_empty_sni.generation, 0, "SystemOpenSsl rejects empty SNI when verifying peer");
+
+        // Security regression #1492: PureGoose-only policies must never be silently dropped on Auto/SystemOpenSsl.
+        var ocsp_cfg = tls::ClientHandshakeConfig {
+            require_ocsp_stapling: true,
+            ..
+        };
+        sub.assert_true(ocsp_cfg.server_name.try_set("example.com"), "set ocsp_cfg server_name");
+        let c_ocsp_sys = tls::quic_tls_client_open_with_config(
+            ocsp_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.SystemOnly,
+        );
+        sub.assert_eq(c_ocsp_sys.generation, 0, "SystemOnly rejects require_ocsp_stapling");
+        let c_ocsp_ossl = tls::quic_tls_client_open_with_config(
+            ocsp_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.SystemOpenSsl,
+        );
+        sub.assert_eq(c_ocsp_ossl.generation, 0, "SystemOpenSsl rejects require_ocsp_stapling");
+        var c_ocsp_auto = tls::quic_tls_client_open_with_config(
+            ocsp_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.Auto,
+        );
+        sub.assert_true(c_ocsp_auto.generation != 0, "Auto opens require_ocsp_stapling via PureGoose");
+        sub.assert_eq(
+            tls::quic_tls_client_active_backend(c_ocsp_auto), tls::TlsBackendKind.PureGoose,
+            "Auto routes require_ocsp_stapling to PureGoose",
+        );
+        tls::quic_tls_client_close(c_ocsp_auto);
+
+        var ct_cfg = tls::ClientHandshakeConfig {
+            ct_policy: tls::CtPolicy.RequireQuorum,
+            ..
+        };
+        sub.assert_true(ct_cfg.server_name.try_set("example.com"), "set ct_cfg server_name");
+        let c_ct_sys = tls::quic_tls_client_open_with_config(
+            ct_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.SystemOnly,
+        );
+        sub.assert_eq(c_ct_sys.generation, 0, "SystemOnly rejects CtPolicy.RequireQuorum");
+        var c_ct_auto = tls::quic_tls_client_open_with_config(
+            ct_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.Auto,
+        );
+        sub.assert_true(c_ct_auto.generation != 0, "Auto opens CtPolicy.RequireQuorum via PureGoose");
+        sub.assert_eq(
+            tls::quic_tls_client_active_backend(c_ct_auto), tls::TlsBackendKind.PureGoose,
+            "Auto routes CtPolicy.RequireQuorum to PureGoose",
+        );
+        tls::quic_tls_client_close(c_ct_auto);
+
+        // Regression: OmitInitialShareForHrr requires PureGoose.
+        var hrr_cfg = tls::ClientHandshakeConfig {
+            verify_mode: tls::QuicClientVerifyMode.InsecureSkipVerify,
+            ..
+        };
+        sub.assert_true(hrr_cfg.server_name.try_set("example.com"), "set hrr_cfg server_name");
+        let c_hrr_sys = tls::quic_tls_client_open_with_config(
+            hrr_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.OmitInitialShareForHrr, tls::TlsBackendKind.SystemOnly,
+        );
+        sub.assert_eq(c_hrr_sys.generation, 0, "SystemOnly rejects OmitInitialShareForHrr");
+        var c_hrr_auto = tls::quic_tls_client_open_with_config(
+            hrr_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.OmitInitialShareForHrr, tls::TlsBackendKind.Auto,
+        );
+        sub.assert_true(c_hrr_auto.generation != 0, "Auto opens OmitInitialShareForHrr via PureGoose");
+        sub.assert_eq(
+            tls::quic_tls_client_active_backend(c_hrr_auto), tls::TlsBackendKind.PureGoose,
+            "Auto routes OmitInitialShareForHrr to PureGoose",
+        );
+        tls::quic_tls_client_close(c_hrr_auto);
+
+        // Regression: QuicEndpoint opened with Auto preserves Auto so RPK dials fall back to PureGoose.
+        let ep_auto_cfg = quic::QuicEndpointConfig {
+            tls_backend: tls::TlsBackendKind.Auto,
+            ..
+        };
+        var ep_auto, ok_ep_auto = quic::quic_endpoint_open(ep_auto_cfg);
+        sub.assert_true(ok_ep_auto, "quic_endpoint_open accepts Auto");
+        var rpk_cli_cfg = tls::ClientHandshakeConfig {
+            verify_mode: tls::QuicClientVerifyMode.VerifyRawPublicKeyAny,
+            ..
+        };
+        sub.assert_true(rpk_cli_cfg.server_name.try_set("example.com"), "set rpk_cli_cfg server_name");
+        let _rpk_cid, ok_rpk_dial = quic::quic_endpoint_dial(
+            ep_auto, "127.0.0.1", 4433, "\x02h3", rpk_cli_cfg, 1000,
+        );
+        sub.assert_true(ok_rpk_dial, "Auto endpoint dials RPK via PureGoose fallback");
+        quic::quic_endpoint_close(ep_auto);
+
+        // Regression: ticket config and OCSP stapling on PureGoose vs native QUIC-TLS server slots.
+        var s_pure = tls::quic_tls_server_open(
+            "\x02h3", local_tp[..], true, "", "", tls::QuicServerPqMode.Disabled,
+            tls::TlsBackendKind.PureGoose,
+        );
+        sub.assert_true(s_pure.generation != 0, "PureGoose server open ok");
+        sub.assert_true(
+            tls::quic_tls_server_set_session_ticket_config(s_pure, true, 1024),
+            "PureGoose accepts session ticket config",
+        );
+        sub.assert_true(
+            tls::quic_tls_server_set_ocsp_response(s_pure, tls::OcspStapleHandle { .. }),
+            "PureGoose accepts clearing OCSP staple",
+        );
+        tls::quic_tls_server_close(s_pure);
+        if tls::quic_tls_backend_available(tls::TlsBackendKind.SystemOnly) {
+            var s_nat = tls::quic_tls_server_open(
+                "\x02h3", local_tp[..], true, "", "", tls::QuicServerPqMode.Disabled,
+                tls::TlsBackendKind.SystemOnly,
+            );
+            sub.assert_true(s_nat.generation != 0, "native server open ok");
+            sub.assert_false(
+                tls::quic_tls_server_set_session_ticket_config(s_nat, true, 0),
+                "native server rejects enabling session tickets",
+            );
+            sub.assert_true(
+                tls::quic_tls_server_set_session_ticket_config(s_nat, false, 0),
+                "native server accepts disabling session tickets",
+            );
+            sub.assert_true(
+                tls::quic_tls_server_set_ocsp_response(s_nat, tls::OcspStapleHandle { .. }),
+                "native server accepts clearing OCSP staple",
+            );
+            tls::quic_tls_server_close(s_nat);
+        }
+    };
+
+    t.run("QUIC-SYS-02: native EVP packet crypto parity and ChaCha20 rejection") { sub =>
+        if !tls::quic_crypto_native_available() {
+            sub.assert_false(
+                tls::quic_crypto_fips_active(),
+                "FIPS flag is false when native crypto is unavailable",
+            );
+            print("SKIP: QUIC-SYS-02 native OpenSSL/BoringSSL/AWS-LC EVP library not available on this host\n");
+            return;
+        }
+        let _fips_on = tls::quic_crypto_fips_active();
+        let dcid: const u8[8] = [0x83, 0x94, 0xC8, 0xF0, 0x3E, 0x51, 0x57, 0x08];
+        var pure_rx = quic::PnSpaceState { space_id: quic::PnSpaceId.Initial, .. };
+        var pure_tx = quic::PnSpaceState { space_id: quic::PnSpaceId.Initial, .. };
+        var sys_rx = quic::PnSpaceState { space_id: quic::PnSpaceId.Initial, .. };
+        var sys_tx = quic::PnSpaceState { space_id: quic::PnSpaceId.Initial, .. };
+        sub.assert_true(
+            quic_internal::quic_derive_initial_space_keys(
+                dcid[..], rfc::QUIC_VERSION_1, quic::QuicRole.Client, pure_rx, pure_tx, false,
+            ),
+            "pure Initial keys derived",
+        );
+        sub.assert_true(
+            quic_internal::quic_derive_initial_space_keys(
+                dcid[..], rfc::QUIC_VERSION_1, quic::QuicRole.Client, sys_rx, sys_tx, true,
+            ),
+            "system Initial keys derived",
+        );
+        sub.assert_true(sys_tx.use_system_crypto, "sys_tx marked use_system_crypto");
+        sub.assert_true(core::ct_eq_bytes(pure_tx.aead_key[..], sys_tx.aead_key[..]), "tx AEAD key parity");
+        sub.assert_true(core::ct_eq_bytes(pure_tx.aead_iv[..], sys_tx.aead_iv[..]), "tx AEAD IV parity");
+        sub.assert_true(core::ct_eq_bytes(pure_tx.hp_key[..], sys_tx.hp_key[..]), "tx HP key parity");
+        sub.assert_true(core::ct_eq_bytes(pure_rx.aead_key[..], sys_rx.aead_key[..]), "rx AEAD key parity");
+
+        // AES-128-GCM seal/open parity and tamper rejection
+        let nonce: u8[12]      = [0x01; 12];
+        let aad:   const u8[6] = [0xC1, 0x00, 0x00, 0x00, 0x01, 0x08];
+        var pure_ct: u8[16] = [0x42; 16];
+        var sys_ct:  u8[16] = [0x42; 16];
+        let pure_tag, ok_pt = quic_internal::quic_aead_seal_payload_inplace(pure_tx, nonce, aad[..], pure_ct[..]);
+        let sys_tag, ok_st = quic_internal::quic_aead_seal_payload_inplace(sys_tx, nonce, aad[..], sys_ct[..]);
+        sub.assert_true(ok_pt && ok_st, "AES-128-GCM seal ok");
+        sub.assert_true(core::ct_eq_bytes(pure_ct[..], sys_ct[..]), "AES-128-GCM ciphertext parity");
+        sub.assert_true(core::ct_eq_bytes(pure_tag[..], sys_tag[..]), "AES-128-GCM tag parity");
+
+        // HP mask single and batch parity
+        let sample: u8[16] = [0x11; 16];
+        let pm, ok_pm = quic_internal::quic_compute_hp_mask(pure_tx, sample[..]);
+        let sm, ok_sm = quic_internal::quic_compute_hp_mask(sys_tx, sample[..]);
+        sub.assert_true(ok_pm && ok_sm, "HP mask ok");
+        sub.assert_true(core::ct_eq_bytes(pm[..], sm[..]), "HP mask parity");
+        var samples: u8[16][2] = [sample, sample];
+        var pmasks:  u8[5][2]  = [[0; 5]; 2];
+        var smasks:  u8[5][2]  = [[0; 5]; 2];
+        sub.assert_eq(
+            quic::compute_hp_masks_batch(
+                rfc::TLS_CIPHER_AES_128_GCM_SHA256, pure_tx.hp_key[..], samples[..], pmasks[..], false,
+            ),
+            2, "pure batch HP count",
+        );
+        sub.assert_eq(
+            quic::compute_hp_masks_batch(
+                rfc::TLS_CIPHER_AES_128_GCM_SHA256, sys_tx.hp_key[..], samples[..], smasks[..], true,
+            ),
+            2, "system batch HP count",
+        );
+        sub.assert_true(core::ct_eq_bytes(pmasks[0][..], smasks[0][..]), "batch HP mask parity");
+
+        // Retry integrity tag parity
+        let retry_wo_tag: const u8[12] = [0xF0, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 1, 2, 3, 4, 0xAA];
+        let p_rtag, ok_prt = quic::compute_retry_integrity_tag(dcid[..], retry_wo_tag[..], rfc::QUIC_VERSION_1, false);
+        let s_rtag, ok_srt = quic::compute_retry_integrity_tag(dcid[..], retry_wo_tag[..], rfc::QUIC_VERSION_1, true);
+        sub.assert_true(ok_prt && ok_srt, "retry tag ok");
+        sub.assert_true(core::ct_eq_bytes(p_rtag[..], s_rtag[..]), "retry tag parity");
+
+        // RNG check
+        var rnd: u8[32] = [0; 32];
+        sub.assert_true(quic_internal::quic_random_bytes(rnd[..], true), "system RAND_bytes ok");
+
+        // ChaCha20-Poly1305 fail-closed rejection with use_system_crypto
+        var chacha_space = quic::PnSpaceState { space_id: quic::PnSpaceId.ApplicationData, use_system_crypto: true, .. };
+        let chacha_sec: u8[32] = [0x77; 32];
+        sub.assert_false(
+            quic_internal::quic_derive_and_install_keys(
+                chacha_space, chacha_sec[..], rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256,
+                rfc::QUIC_VERSION_1, true, quic_internal::QuicKeyCryptoMode.System,
+            ),
+            "ChaCha20 key derivation rejected under system crypto",
+        );
+        chacha_space.keys_installed = true;
+        chacha_space.cipher_suite = rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256;
+        let _ct_tag, ok_cc_seal = quic_internal::quic_aead_seal_payload_inplace(chacha_space, nonce, aad[..], sys_ct[..]);
+        sub.assert_false(ok_cc_seal, "ChaCha20 seal rejected under system crypto");
+        let _cc_m, ok_cc_hp = quic_internal::quic_compute_hp_mask(chacha_space, sample[..]);
+        sub.assert_false(ok_cc_hp, "ChaCha20 HP mask rejected under system crypto");
+    };
+}
+
 fn main() {
     var runner = lit::new_runner("QUIC Protocol, Framing, Flow Control & ACK Verification Suite", lit::Verbosity.Verbose);
 
@@ -3790,6 +4111,7 @@ fn main() {
     lit::run_case(runner, "35. QUIC ACK Frame Gap Addition Overflow Defense", test_quic_ack_underflow);
     lit::run_case(runner, "36. Wave 4 Crypto Audit Hardening: Retry, 0-RTT, KeyUpdate, AEAD Limits", test_quic_wave4_crypto_audit_hardening);
     lit::run_case(runner, "37. Alert #290: Reject Empty 0x0039 Transport Parameters", test_quic_alert_290_empty_transport_params_rejected);
+    lit::run_case(runner, "38. Issue #100: System QUIC-TLS & EVP Packet Crypto Backend", test_quic_system_crypto_and_tls_backend);
 
     let ok = lit::finish(runner);
     assert(ok);

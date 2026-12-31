@@ -111,9 +111,11 @@ fn find_ep_conn_by_dcid(ep_idx: i64, ep_gen: u64, cid: const u8[:], lookup: Quic
 
 fn generate_ep_unique_cid(ep_idx: i64, ep_gen: u64, out_cid: u8[..20]&) -> bool {
     out_cid.clear();
+    let use_sys = ep_idx >= 0 && ep_idx < g_quic_ep_endpoints.len &&
+        g_quic_ep_endpoints[ep_idx].value.use_system_crypto;
     var buf: u8[8] = [0; 8];
     for _ in 16 {
-        guard core::csprng_fill(buf[..]) else { return false; }
+        guard quic_internal::quic_random_bytes(buf[..], use_sys) else { return false; }
         if find_ep_conn_by_dcid(ep_idx, ep_gen, buf[..], QuicEpCidLookup.Any) < 0 {
             return out_cid.try_set(buf[..]);
         }
@@ -121,9 +123,9 @@ fn generate_ep_unique_cid(ep_idx: i64, ep_gen: u64, out_cid: u8[..20]&) -> bool 
     return false;
 }
 
-fn init_ep_skip_rng(now_ns: u64) -> goose_core::WyRand {
+fn init_ep_skip_rng(now_ns: u64, use_system_crypto: bool = false) -> goose_core::WyRand {
     var seed_bytes: u8[8] = [0; 8];
-    if !core::csprng_fill(seed_bytes[..]) {
+    if !quic_internal::quic_random_bytes(seed_bytes[..], use_system_crypto) {
         seed_bytes[0] = 1;
     }
     return goose_core::new_wyrand(goose_core::read_le_u64(seed_bytes[..], 0) ^ (now_ns | 1));
@@ -500,6 +502,7 @@ fn apply_ep_tls_status(
         return false;
     }
     let allow_deferred = st == tls::QuicTlsStatus.WantMore
+        || st == tls::QuicTlsStatus.NeedSniCredentials
         || (cslot.conn.role == QuicRole.Client && st != tls::QuicTlsStatus.Established);
     guard apply_ep_peer_tp_once(eslot, cslot, allow_deferred, now_ns) else { return false; }
     guard drain_ep_tls_secrets_and_crypto(cslot) else {

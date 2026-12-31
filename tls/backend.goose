@@ -60,6 +60,27 @@ fn tls_backend_available(kind: TlsBackendKind) -> bool {
     return tls_internal::native_tls_backend_available(tls_internal::kind_to_native_i32(kind)) != 0;
 }
 
+// Reports whether native EVP QUIC packet cryptography (AES-GCM, AES-ECB, HKDF, RAND_bytes) is available.
+fn quic_crypto_native_available() -> bool {
+    return tls_internal::native_quic_crypto_available() != 0;
+}
+
+// Reports whether the loaded native crypto library currently operates in FIPS mode.
+fn quic_crypto_fips_active() -> bool {
+    return tls_internal::native_quic_crypto_fips_active() != 0;
+}
+
+// Reports whether `kind` supports RFC 9001 QUIC-TLS 1.3 in the current runtime environment.
+fn quic_tls_backend_available(kind: TlsBackendKind) -> bool {
+    if kind == TlsBackendKind.PureGoose || kind == TlsBackendKind.Auto {
+        return true;
+    }
+    if kind == TlsBackendKind.SystemOpenSsl || kind == TlsBackendKind.SystemOnly {
+        return tls_internal::native_quic_tls_available() != 0;
+    }
+    return false;
+}
+
 // Opens a sans-IO TLS endpoint using the configured backend (`PureGoose`, `SystemOpenSsl`,
 // `SystemSchannel`, or `Auto` with automatic fallback to `PureGoose`).
 fn tls_endpoint_open(cfg: const TlsBackendConfig&) -> TlsEndpoint, TlsBackendStatus {

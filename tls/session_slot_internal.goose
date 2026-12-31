@@ -527,6 +527,11 @@ fn seal_slot_handshake_bytes<B>(
         guard start >= 0 && start <= out_cipher.cap && out_cipher.cap - start >= rec_len else { return false; }
         let cap_end = start + rec_len;
         out_cipher.resize(cap_end, 0);
+        guard start >= 0 && start <= cap_end && cap_end <= out_cipher.len
+            && chunk_len >= 0 && chunk_len <= rem.len else {
+            out_cipher.resize(start);
+            return false;
+        }
         let sealed_len, _, ok_s = record_seal_prepared_into(
             slot.cipher_suite, slot.tx_key[..klen], slot.tx_aes_key, slot.tx_iv, slot.tx_seq,
             rfc::TLS_CONTENT_HANDSHAKE, rem[..chunk_len], out_cipher[start..cap_end],
