@@ -369,10 +369,6 @@ inline fn emit<Inner, B>(sink: HashingSink<Inner>&, chunk: const u8[:], out: B&)
     return true;
 }
 
-fn finish_hashing_sink<Inner>(sink: HashingSink<Inner>&) -> u8[32] {
-    return core::sha256_final(sink.sha256_ctx);
-}
-
 // Feeds incoming wire slice through 64-bit ChunkFsmDecoder and emits clean slices into sink.
 fn pump_chunk_fsm<Sink, B>(
     dec:  http_internal::ChunkFsmDecoder&,

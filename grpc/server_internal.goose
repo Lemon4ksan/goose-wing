@@ -215,7 +215,7 @@ fn build_trailers_only_response_status(
             st.code, st.message[..], st.details[..], ctx.response_trailers[..], raw_trailers,
         );
         if ctx.res_is_web_text {
-            grpc::encode_web_text(raw_trailers[..], res.body);
+            core::base64_encode(raw_trailers[..], res.body);
         } else {
             res.body.append(raw_trailers[..]);
         }
@@ -295,7 +295,7 @@ fn build_wire_response_status(
             st.code, st.message[..], st.details[..], ctx.response_trailers[..], web_body,
         );
         if ctx.res_is_web_text {
-            grpc::encode_web_text(web_body[..], res.body);
+            core::base64_encode(web_body[..], res.body);
         } else {
             res.body.append(web_body[..]);
         }

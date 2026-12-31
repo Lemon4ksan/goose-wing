@@ -233,7 +233,7 @@ fn try_build_http_request(
         guard try_encode_lpm(serialized_msg, raw_lpm, is_comp, comp_enc) else {
             return false;
         }
-        encode_web_text(raw_lpm[..], out_req.body);
+        core::base64_encode(raw_lpm[..], out_req.body);
         committed = true;
         return true;
     }

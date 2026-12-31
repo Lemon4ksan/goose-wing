@@ -165,7 +165,7 @@ fn generate_jar_entropy(
     var seq = 0 as u64;
     if core::sim_rng_is_active() {
         guard core::sim_rng_fill(entropy_in[0..32]) else { return [0; 32], false; }
-        seq = core::sim_rng_next_u64();
+        seq = goose_core::next_u64(core::g_sim.rng_state);
     } else {
         guard core::csprng_fill(entropy_in[0..32]) else { return [0; 32], false; }
     }

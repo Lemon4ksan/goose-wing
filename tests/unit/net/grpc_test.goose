@@ -401,7 +401,7 @@ fn test_grpc_web_framing(t: lit::T&) {
         grpc::encode_lpm("Base64 Encoded gRPC Message", binary_stream, false);
 
         var b64_text: u8[>..] = [];
-        grpc::encode_web_text(binary_stream[..], b64_text);
+        core::base64_encode(binary_stream[..], b64_text);
         sub.assert_true(b64_text.len > binary_stream.len, "Base64 text produced");
 
         var restored_bin: u8[>..] = [];
@@ -823,11 +823,11 @@ fn test_grpc_server_and_client_regressions(t: lit::T&) {
         var f1: u8[>..] = [];
         grpc::encode_lpm("", f1, false);
         var b64_1: u8[>..] = [];
-        grpc::encode_web_text(f1[..], b64_1);
+        core::base64_encode(f1[..], b64_1);
         var f2: u8[>..] = [];
         grpc::encode_web_trailers(grpc::StatusCode.Ok, "ok", f2);
         var b64_2: u8[>..] = [];
-        grpc::encode_web_text(f2[..], b64_2);
+        core::base64_encode(f2[..], b64_2);
         var cat: u8[>..] = [];
         cat.append(b64_1[..]);
         cat.append(b64_2[..]);
@@ -999,7 +999,7 @@ fn test_grpc_server_unary_web(t: lit::T&) {
         // Encode LPM into Base64
         var raw_lpm: u8[>..] = [];
         grpc::encode_lpm("TextUser", raw_lpm, false);
-        grpc::encode_web_text(raw_lpm[..], req.body);
+        core::base64_encode(raw_lpm[..], req.body);
 
         var res = http::Response { .. };
         let handled = grpc::dispatch_unary(dispatcher, req, 1000000000, res, test_unary_handler);

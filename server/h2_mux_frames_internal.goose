@@ -770,7 +770,7 @@ inline fn finalize_h2_data_end_stream<B>(
     stream_id: u32,
     out_wire:  B&,
 ) -> bool {
-    let ext_i = h2_stream_ext_idx(st);
+    let ext_i = core::nest_lookup(g_h2_srv_stream_ext[..], st.ext_h);
     let actual_len = if st.spill_slab_idx >= 0 {
         st.body_bytes_len
     } else if ext_i >= 0 && ext_i < g_h2_srv_stream_ext.len {

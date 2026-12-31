@@ -200,7 +200,7 @@ fn prepare_ws_upgrade_request<B>(
         return req, false;
     }
     out_client_key.clear();
-    realtime::generate_websocket_key(nonce, out_client_key);
+    core::base64_encode(nonce[..], out_client_key);
     http::set_header(req, "Sec-WebSocket-Key", out_client_key[..]);
     return req, true;
 }

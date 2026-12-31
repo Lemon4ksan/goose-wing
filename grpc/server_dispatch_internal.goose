@@ -1172,7 +1172,7 @@ fn append_mux_writer_body(
     let slot .= mux.slots[slot_idx];
     if slot.ctx.is_web && slot.ctx.res_is_web_text {
         var b64_buf: u8[>..] = [];
-        grpc::encode_web_text(body, b64_buf);
+        core::base64_encode(body, b64_buf);
         return append_mux_stream_tx(mux, slot_idx, b64_buf[..]);
     }
     return append_mux_stream_tx(mux, slot_idx, body);

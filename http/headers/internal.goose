@@ -70,10 +70,6 @@ inline fn siphash_round(s: SipHashState&) {
     s.v2 = goose_core::rotl64(s.v2, 32);
 }
 
-checkfree inline fn read_le_u64_lower(key: const u8[:], off: i64) -> u64 {
-    return goose_core::swar_to_lower_64(goose_core::read_le_u64(key, off));
-}
-
 checkfree inline fn read_short_lower_u64(key: const u8[:]) -> u64 {
     let n = key.len;
     if n >= 4 {
@@ -104,7 +100,7 @@ fn bloom_hash(key: const u8[:]) -> u64 {
 
     let full_blocks = n >> 3;
     for blk in full_blocks {
-        let m = read_le_u64_lower(key, blk << 3);
+        let m = goose_core::swar_to_lower_64(goose_core::read_le_u64(key, blk << 3));
         s.v3 ^= m;
         siphash_round(s);
         s.v0 ^= m;
