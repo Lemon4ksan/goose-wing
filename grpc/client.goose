@@ -142,30 +142,32 @@ fn build_request_headers(
     guard validate_call_config(cfg) == StatusCode.Ok else { return false; }
     out_headers.reset_for_keep_alive();
 
-    out_headers.append_header(":method", "POST");
-    out_headers.append_header(":scheme", scheme);
+    guard out_headers.append_header(":method", "POST")
+        && out_headers.append_header(":scheme", scheme) else { return false; }
 
     var path_buf: u8[..288] = [];
     path_buf.push('/');
     path_buf.append(cfg.service[..]);
     path_buf.push('/');
     path_buf.append(cfg.method[..]);
-    out_headers.append_header(":path", path_buf[..]);
-    out_headers.append_header(":authority", host);
+    guard out_headers.append_header(":path", path_buf[..])
+        && out_headers.append_header(":authority", host) else { return false; }
     guard grpc_internal::append_call_content_type_headers(cfg, out_headers) else { return false; }
-    out_headers.append_header("te", "trailers");
+    guard out_headers.append_header("te", "trailers") else { return false; }
 
     if cfg.timeout_ms > 0 {
         var timeout_buf: u8[..32] = [];
         encode_timeout(cfg.timeout_ms, timeout_buf);
-        out_headers.append_header(rfc::HEADER_GRPC_TIMEOUT, timeout_buf[..]);
+        guard out_headers.append_header(rfc::HEADER_GRPC_TIMEOUT, timeout_buf[..]) else { return false; }
     }
 
     let comp_enc, is_comp = resolve_client_compression(cfg.use_compression, cfg.compression_encoding[..]);
     if is_comp {
-        out_headers.append_header(rfc::HEADER_GRPC_ENCODING, comp_enc);
+        guard out_headers.append_header(rfc::HEADER_GRPC_ENCODING, comp_enc) else { return false; }
     }
-    out_headers.append_header(rfc::HEADER_GRPC_ACCEPT_ENCODING, "identity,gzip,deflate,zstd");
+    guard out_headers.append_header(rfc::HEADER_GRPC_ACCEPT_ENCODING, "identity,gzip,deflate,zstd") else {
+        return false;
+    }
     guard grpc_internal::append_call_metadata_headers(cfg, out_headers) else { return false; }
     return true;
 }
@@ -530,6 +532,7 @@ fn try_write_stream_message<B>(stream: ClientStream&, payload: const u8[:], out:
 
 // Serializes an outbound message into wire LPM format for streaming send.
 fn write_stream_message<B>(stream: ClientStream&, payload: const u8[:], out: B&) {
+    guard stream.is_active && stream.status == StatusCode.Ok else { return; }
     if !try_write_stream_message(stream, payload, out) {
         stream.status = StatusCode.Unimplemented;
     }

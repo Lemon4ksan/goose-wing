@@ -510,7 +510,7 @@ manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:1047](../../grpc/client.goose#L1047):
+- [grpc/client.goose:1050](../../grpc/client.goose#L1050):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -1059,7 +1059,7 @@ manually.
 
 ## grpc-ka-nonblocking-poll
 
-- [grpc/client.goose:1323](../../grpc/client.goose#L1323):
+- [grpc/client.goose:1326](../../grpc/client.goose#L1326):
   Never return 0 to recv_slice because blocking TCP sockets treat timeout_ms ==
   0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
 
@@ -1083,7 +1083,7 @@ manually.
 
 ## grpc-meta-crlf
 
-- [grpc/internal.goose:90](../../grpc/internal.goose#L90) (`is_valid_custom_metadata`):
+- [grpc/internal.goose:92](../../grpc/internal.goose#L92) (`is_valid_custom_metadata`):
   Rejects reserved keys, non-[a-z0-9._-] key bytes, and CR/LF/CTL/NUL values so
   custom metadata cannot inject gRPC-Web trailers or spoof grpc-status.
 
@@ -1101,7 +1101,7 @@ manually.
 
 ## grpc-mux-sibling-iso
 
-- [grpc/client.goose:1942](../../grpc/client.goose#L1942):
+- [grpc/client.goose:1945](../../grpc/client.goose#L1945):
   Mark retiring connections no_new_exchanges and release this stream slot so
   active sibling streams keep their socket and queued mux headers.
 
@@ -1136,7 +1136,7 @@ manually.
 
 ## grpc-pseudo-status
 
-- [grpc/internal.goose:270](../../grpc/internal.goose#L270) (`resolve_effective_http_status`):
+- [grpc/internal.goose:272](../../grpc/internal.goose#L272) (`resolve_effective_http_status`):
   Reads :status when headers.status_code is 0 or 200 and rejects negative codes
   before u16 cast.
 
@@ -1160,7 +1160,7 @@ manually.
 
 ## grpc-web-framing
 
-- [grpc/internal.goose:452](../../grpc/internal.goose#L452) (`parse_status_proto_field`):
+- [grpc/internal.goose:454](../../grpc/internal.goose#L454) (`parse_status_proto_field`):
   Rejects duplicate/reordered trailer frames, rolls back out on LPM overflow,
   and rejects >u32 status varints.
 

@@ -530,6 +530,14 @@ fn test_grpc_client_rpc_exchange(t: lit::T&) {
         sub.assert_bytes_eq(s_msg[..], "Server Event 2", "Event 2 matches");
 
         sub.assert_false(grpc::read_stream_message(client_stream, s_msg, s_comp), "No more messages");
+
+        var cancelled_stream = grpc::new_client_stream(3);
+        cancelled_stream.is_active = false;
+        cancelled_stream.status = grpc::StatusCode.Cancelled;
+        var rejected_out: u8[>..] = [];
+        grpc::write_stream_message(cancelled_stream, "late", rejected_out);
+        sub.assert_eq(rejected_out.len, 0, "inactive stream rejects outbound write");
+        sub.assert_eq(cancelled_stream.status, grpc::StatusCode.Cancelled, "rejected write preserves terminal status");
     };
 
     t.run("6. CallConfig Validation Rejects Malformed Service, Method & Compression") { sub =>
@@ -615,6 +623,13 @@ fn test_grpc_client_rpc_exchange(t: lit::T&) {
             "build_request_headers rejects invalid config",
         );
         sub.assert_eq(headers.entries.len, 0, "invalid config emits no headers");
+
+        let valid_cfg = grpc::new_call_config("pkg.Service", "Call");
+        var bad_host_headers = http::HeaderMap { .. };
+        sub.assert_false(
+            grpc::build_request_headers(valid_cfg, "example.com\r\n", "https", bad_host_headers),
+            "build_request_headers rejects invalid authority header",
+        );
 
         var req = http::new_request("POST", "https://stale.example/");
         http::append_header(req.headers, "x-stale", "1");

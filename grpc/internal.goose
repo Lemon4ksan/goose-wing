@@ -78,12 +78,14 @@ inline fn is_metadata_key_char(b: u8) -> bool {
 // Defense(grpc-path-traversal): Backslash and percent can alter URL path splitting or encode dot segments.
 inline fn is_valid_path_segment(seg: const u8[:]) -> bool {
     guard seg.len > 0 && seg.len <= 128 else { return false; }
-    guard !seg.eq_ascii_fold(".") && !seg.eq_ascii_fold("..") else { return false; }
+    var has_non_dot = false;
+    var has_bad = false;
     for b in seg {
-        guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' && b != '\\' && b != '%' else {
-            return false;
-        }
+        has_bad = has_bad
+            || !(b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' && b != '\\' && b != '%');
+        has_non_dot = has_non_dot || b != '.';
     }
+    guard !has_bad && (has_non_dot || seg.len > 2) else { return false; }
     return true;
 }
 

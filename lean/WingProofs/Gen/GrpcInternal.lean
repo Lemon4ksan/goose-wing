@@ -55,61 +55,16 @@ def is_ascii_digit (b : UInt8) : Bool := Id.run do
 def is_metadata_key_char (b : UInt8) : Bool := Id.run do
   return (((((b >= 97) && (b <= 122)) || (is_ascii_digit b)) || (b == 45)) || (b == 95)) || (b == 46)
 
-def swar_to_lower_64 (v : UInt64) : UInt64 := Id.run do
-  let ascii := v &&& 0x7F7F7F7F7F7F7F7F
-  let not_high := (~~~v) &&& 0x8080808080808080
-  let is_upper := ((ascii + 0x3F3F3F3F3F3F3F3F) &&& (~~~(ascii + 0x2525252525252525))) &&& not_high
-  return v ||| (Hiss.shr is_upper 2)
-
-def read_le_u64 (data : Array UInt8) (offset : Int64) : Res UInt64 := do
-  if !((offset >= 0) && (offset <= ((Hiss.len data) - 8))) then
-    return 0
-  let s := (← Hiss.slice data offset (offset + 8))
-  return (((((((Hiss.cast (← Hiss.get s 0) : UInt64) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 1) : UInt64) 8)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 2) : UInt64) 16)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 3) : UInt64) 24)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 4) : UInt64) 32)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 5) : UInt64) 40)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 6) : UInt64) 48)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 7) : UInt64) 56)
-
-def ascii_to_lower (c : UInt8) : UInt8 := Id.run do
-  if (c >= 65) && (c <= 90) then
-    return c + 32
-  return c
-
-def eq_ascii_fold (str_a : Array UInt8) (str_b : Array UInt8) : Res Bool := do
-  let n := Hiss.len str_a
-  if !(n == (Hiss.len str_b)) then
-    return false
-  if n == 0 then
-    return true
-  let mut i : Int64 := 0
-  while (i + 8) <= n do
-    let wa := swar_to_lower_64 (← read_le_u64 str_a i)
-    let wb := swar_to_lower_64 (← read_le_u64 str_b i)
-    if wa != wb then
-      return false
-    i := i + (8)
-  if !((i >= 0) && (i <= n)) then
-    return false
-  let ra := (← Hiss.slice str_a i (Hiss.len str_a))
-  let rb := (← Hiss.slice str_b i (Hiss.len str_b))
-  if !((Hiss.len ra) == (Hiss.len rb)) then
-    return false
-  for _h0 in [0 : Hiss.rangeCount (0) (Hiss.len ra)] do
-    let k : Int64 := (0) + Int64.ofNat _h0
-    if (ascii_to_lower (← Hiss.get ra k)) != (ascii_to_lower (← Hiss.get rb k)) then
-      return false
-  return true
-
-def is_valid_path_segment (seg : Array UInt8) : Res Bool := do
+def is_valid_path_segment (seg : Array UInt8) : Bool := Id.run do
   if !(((Hiss.len seg) > 0) && ((Hiss.len seg) <= 128)) then
     return false
-  let _h0 ← eq_ascii_fold (seg) ((#[46] : Array UInt8))
-  let _h1 ← if (!(_h0)) then do
-    let _h2 ← eq_ascii_fold (seg) ((#[46, 46] : Array UInt8))
-    pure ((!(_h2)) : Bool)
-  else pure false
-  if !(_h1) then
-    return false
+  let mut has_non_dot := false
+  let mut has_bad := false
   for b in seg do
-    if !(((((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) && (b != 92)) && (b != 37)) then
-      return false
+    has_bad := has_bad || (!(((((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) && (b != 92)) && (b != 37)))
+    has_non_dot := has_non_dot || (b != 46)
+  if !((!has_bad) && (has_non_dot || ((Hiss.len seg) > 2))) then
+    return false
   return true
 
 def is_message_unencoded (b : UInt8) : Bool := Id.run do
@@ -233,6 +188,48 @@ def trim_lws_start (val : Array UInt8) : Res (Array UInt8) := do
 
 def trim_lws (val : Array UInt8) : Res (Array UInt8) := do
   return (← trim_lws_end (← trim_lws_start val))
+
+def swar_to_lower_64 (v : UInt64) : UInt64 := Id.run do
+  let ascii := v &&& 0x7F7F7F7F7F7F7F7F
+  let not_high := (~~~v) &&& 0x8080808080808080
+  let is_upper := ((ascii + 0x3F3F3F3F3F3F3F3F) &&& (~~~(ascii + 0x2525252525252525))) &&& not_high
+  return v ||| (Hiss.shr is_upper 2)
+
+def read_le_u64 (data : Array UInt8) (offset : Int64) : Res UInt64 := do
+  if !((offset >= 0) && (offset <= ((Hiss.len data) - 8))) then
+    return 0
+  let s := (← Hiss.slice data offset (offset + 8))
+  return (((((((Hiss.cast (← Hiss.get s 0) : UInt64) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 1) : UInt64) 8)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 2) : UInt64) 16)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 3) : UInt64) 24)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 4) : UInt64) 32)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 5) : UInt64) 40)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 6) : UInt64) 48)) ||| (Hiss.shl (Hiss.cast (← Hiss.get s 7) : UInt64) 56)
+
+def ascii_to_lower (c : UInt8) : UInt8 := Id.run do
+  if (c >= 65) && (c <= 90) then
+    return c + 32
+  return c
+
+def eq_ascii_fold (str_a : Array UInt8) (str_b : Array UInt8) : Res Bool := do
+  let n := Hiss.len str_a
+  if !(n == (Hiss.len str_b)) then
+    return false
+  if n == 0 then
+    return true
+  let mut i : Int64 := 0
+  while (i + 8) <= n do
+    let wa := swar_to_lower_64 (← read_le_u64 str_a i)
+    let wb := swar_to_lower_64 (← read_le_u64 str_b i)
+    if wa != wb then
+      return false
+    i := i + (8)
+  if !((i >= 0) && (i <= n)) then
+    return false
+  let ra := (← Hiss.slice str_a i (Hiss.len str_a))
+  let rb := (← Hiss.slice str_b i (Hiss.len str_b))
+  if !((Hiss.len ra) == (Hiss.len rb)) then
+    return false
+  for _h0 in [0 : Hiss.rangeCount (0) (Hiss.len ra)] do
+    let k : Int64 := (0) + Int64.ofNat _h0
+    if (ascii_to_lower (← Hiss.get ra k)) != (ascii_to_lower (← Hiss.get rb k)) then
+      return false
+  return true
 
 def is_compressed_grpc_encoding (enc : Array UInt8) : Res Bool := do
   let trimmed := (← trim_lws enc)
