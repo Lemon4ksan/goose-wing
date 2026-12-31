@@ -126,9 +126,8 @@ codecs, math, or UTF-8/JSON helpers ([`core/README.md`](file:///core/README.md))
 
 ## Goose language rules and compiler idioms
 
-CI pins `aardappel/goose v2026.5` (`.github/actions/setup-goose/action.yml`).
-Remote `laptop` runs `v2026.6-56-g5050acc1`; stick to `v2026.5`-compatible
-syntax and flags.
+CI pins `aardappel/goose v2026.8` (`.github/actions/setup-goose/action.yml`).
+Minimum supported compiler is `v2026.8+`; use `v2026.8`-compatible syntax and flags.
 
 ### Data-stack memory model and size classes
 
@@ -159,7 +158,7 @@ syntax and flags.
 - Postfix extern syntax (`CONTRIBUTING.md`):
   `extern fn native_fast_find_crlfcrlf(s: const u8[:]) -> i64 = "wing_fast_find_crlfcrlf";`
 
-### Verified `v2026.5` idioms
+### Verified `v2026.8` idioms
 
 - Public modules use `namespace wing_<pkg>;` (or `*_internal;`); add file-local
   aliases (`namespace core = wing_core;`). No `import ... as`.
