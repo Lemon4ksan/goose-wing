@@ -53,7 +53,7 @@ fn assert_zero_async_leaks() {
 fn test_virtual_keepalive_exchange() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli_link, srv_link, ok_pair = net::open_virtual_pair(
@@ -85,7 +85,7 @@ fn test_virtual_keepalive_exchange() {
 fn test_fragmented_ingress_and_shutdown() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli_link, srv_link, ok_pair = net::open_virtual_pair(
@@ -126,7 +126,7 @@ fn test_fragmented_ingress_and_shutdown() {
 fn test_timers_and_cooperative_cancel() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { now_ns: 1000000, .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let t_exp = async_io::spawn_timer_task(rt, host, 20);
@@ -163,7 +163,7 @@ fn test_timers_and_cooperative_cancel() {
 fn test_loopback_tcp_keepalive() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let listener, l_err = core::host_listen(
@@ -202,7 +202,7 @@ fn test_loopback_tcp_keepalive() {
 fn test_pipelined_rx_during_flush_and_yield() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli_link, srv_link, ok_pair = net::open_virtual_pair(
@@ -286,7 +286,7 @@ fn test_pipelined_rx_during_flush_and_yield() {
 fn test_ready_queue_overflow_safety() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     var task_ids: i32[>..] = [];
@@ -315,7 +315,7 @@ fn test_ready_queue_overflow_safety() {
 fn test_task_slot_reuse_and_gen_guard() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { now_ns: 1000000, .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     var now_ns: u64 = 1000000;
@@ -391,7 +391,7 @@ fn test_task_slot_reuse_and_gen_guard() {
 fn test_writable_hard_failure_cleanup() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli_link, srv_link, ok_pair = net::open_virtual_pair(
@@ -431,7 +431,7 @@ fn test_writable_hard_failure_cleanup() {
 fn test_closed_link_slot_reuse_safety() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli1, srv1, ok1 = net::open_virtual_pair(
@@ -490,7 +490,7 @@ fn test_closed_link_slot_reuse_safety() {
 fn test_flush_survives_peer_eof_half_close() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli_link, srv_link, ok_pair = net::open_virtual_pair(
@@ -537,7 +537,7 @@ fn test_flush_survives_peer_eof_half_close() {
 fn test_loopback_tcp_half_close_response() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let listener, l_err = core::host_listen(
@@ -621,7 +621,7 @@ fn test_request_wants_close_variants() {
 fn test_client_response_1xx_and_chunked() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli_link, srv_link, ok_pair = net::open_virtual_pair(
@@ -663,7 +663,7 @@ fn test_client_response_1xx_and_chunked() {
 fn test_client_response_close_delimited_and_malformed() {
     var host = make_standard_host();
     defer net::close_host(host);
-    var rt = async_io::CoroRuntime { .. };
+    let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
     let cli1, srv1, ok1 = net::open_virtual_pair(
@@ -714,13 +714,13 @@ fn test_client_response_close_delimited_and_malformed() {
 }
 
 fn main() {
+    test_task_slot_reuse_and_gen_guard();
     test_virtual_keepalive_exchange();
     test_fragmented_ingress_and_shutdown();
     test_timers_and_cooperative_cancel();
     test_loopback_tcp_keepalive();
     test_pipelined_rx_during_flush_and_yield();
     test_ready_queue_overflow_safety();
-    test_task_slot_reuse_and_gen_guard();
     test_writable_hard_failure_cleanup();
     test_closed_link_slot_reuse_safety();
     test_flush_survives_peer_eof_half_close();
