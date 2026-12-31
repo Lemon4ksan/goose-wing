@@ -3840,6 +3840,62 @@ fn test_quic_system_crypto_and_tls_backend(t: lit::T&) {
             let srv_sys = quic::quic_server_open("\x02h3", 4, 30000, false, tls::TlsBackendKind.SystemOnly);
             sub.assert_eq(srv_sys.generation, 0, "quic_server_open fails closed on SystemOnly when unavailable");
         }
+
+        // Security regression #1491: empty SNI with peer verification must fail closed on system backends.
+        let c_empty_sni = tls::quic_tls_client_open(
+            "", "\x02h3", local_tp[..], "", rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::QuicClientVerifyMode.VerifyTrustAndSan,
+            tls::TlsBackendKind.SystemOpenSsl,
+        );
+        sub.assert_eq(c_empty_sni.generation, 0, "SystemOpenSsl rejects empty SNI when verifying peer");
+
+        // Security regression #1492: PureGoose-only policies must never be silently dropped on Auto/SystemOpenSsl.
+        var ocsp_cfg = tls::ClientHandshakeConfig {
+            require_ocsp_stapling: true,
+            ..
+        };
+        sub.assert_true(ocsp_cfg.server_name.try_set("example.com"), "set ocsp_cfg server_name");
+        let c_ocsp_sys = tls::quic_tls_client_open_with_config(
+            ocsp_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.SystemOnly,
+        );
+        sub.assert_eq(c_ocsp_sys.generation, 0, "SystemOnly rejects require_ocsp_stapling");
+        let c_ocsp_ossl = tls::quic_tls_client_open_with_config(
+            ocsp_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.SystemOpenSsl,
+        );
+        sub.assert_eq(c_ocsp_ossl.generation, 0, "SystemOpenSsl rejects require_ocsp_stapling");
+        var c_ocsp_auto = tls::quic_tls_client_open_with_config(
+            ocsp_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.Auto,
+        );
+        sub.assert_true(c_ocsp_auto.generation != 0, "Auto opens require_ocsp_stapling via PureGoose");
+        sub.assert_eq(
+            tls::quic_tls_client_active_backend(c_ocsp_auto), tls::TlsBackendKind.PureGoose,
+            "Auto routes require_ocsp_stapling to PureGoose",
+        );
+        tls::quic_tls_client_close(c_ocsp_auto);
+
+        var ct_cfg = tls::ClientHandshakeConfig {
+            ct_policy: tls::CtPolicy.RequireQuorum,
+            ..
+        };
+        sub.assert_true(ct_cfg.server_name.try_set("example.com"), "set ct_cfg server_name");
+        let c_ct_sys = tls::quic_tls_client_open_with_config(
+            ct_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.SystemOnly,
+        );
+        sub.assert_eq(c_ct_sys.generation, 0, "SystemOnly rejects CtPolicy.RequireQuorum");
+        var c_ct_auto = tls::quic_tls_client_open_with_config(
+            ct_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.SendInitialShare, tls::TlsBackendKind.Auto,
+        );
+        sub.assert_true(c_ct_auto.generation != 0, "Auto opens CtPolicy.RequireQuorum via PureGoose");
+        sub.assert_eq(
+            tls::quic_tls_client_active_backend(c_ct_auto), tls::TlsBackendKind.PureGoose,
+            "Auto routes CtPolicy.RequireQuorum to PureGoose",
+        );
+        tls::quic_tls_client_close(c_ct_auto);
     };
 
     t.run("QUIC-SYS-02: native EVP packet crypto parity and ChaCha20 rejection") { sub =>

@@ -6230,7 +6230,7 @@ typedef struct {
     uint8_t peer_tp[2048];
     size_t peer_tp_len;
     tls_buf_t tx_buf[4];
-    tls_buf_t rx_stage;
+    tls_buf_t rx_stage[4];
     wing_quic_secret_entry_t sec_q[WING_QUIC_TLS_MAX_SECRETS];
     int sec_head;
     int sec_count;
@@ -6354,15 +6354,17 @@ static int quic_m2_crypto_recv_rcd(void *ssl, const unsigned char **buf, size_t 
     (void)ssl;
     wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
     if (s == NULL || buf == NULL || bytes_read == NULL) return 0;
-    if (s->rx_stage.len == 0) {
+    int lvl = s->ossl35_rx_level;
+    if (lvl < 0 || lvl > 3) return 0;
+    if (s->rx_stage[lvl].len == 0) {
         *buf = NULL;
         *bytes_read = 0;
         return 1;
     }
-    *buf = s->rx_stage.data;
-    *bytes_read = s->rx_stage.len;
+    *buf = s->rx_stage[lvl].data;
+    *bytes_read = s->rx_stage[lvl].len;
     s->rx_rcd_active = 1;
-    s->rx_rcd_len = s->rx_stage.len;
+    s->rx_rcd_len = s->rx_stage[lvl].len;
     return 1;
 }
 
@@ -6370,8 +6372,10 @@ static int quic_m2_crypto_release_rcd(void *ssl, size_t bytes_read, void *arg) {
     (void)ssl;
     wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
     if (s == NULL) return 0;
+    int lvl = s->ossl35_rx_level;
+    if (lvl < 0 || lvl > 3) return 0;
     if (bytes_read > 0) {
-        tls_buf_consume(&s->rx_stage, bytes_read);
+        tls_buf_consume(&s->rx_stage[lvl], bytes_read);
     }
     s->rx_rcd_active = 0;
     s->rx_rcd_len = 0;
@@ -6479,9 +6483,10 @@ static void quic_tls_slot_destroy(wing_quic_tls_slot_t *s) {
     if (s == NULL) return;
     if (s->ssl != NULL && g_ossl.SSL_free != NULL) g_ossl.SSL_free(s->ssl);
     if (s->ctx != NULL && g_ossl.SSL_CTX_free != NULL) g_ossl.SSL_CTX_free(s->ctx);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 4; i++) {
         tls_buf_free(&s->tx_buf[i]);
-    tls_buf_free(&s->rx_stage);
+        tls_buf_free(&s->rx_stage[i]);
+    }
     wing_tls_zeroize(s, sizeof(*s));
     free(s);
 }
@@ -6528,10 +6533,27 @@ static int quic_tls_drive_locked(wing_quic_tls_slot_t *s) {
     if (s->sni_paused && !s->has_creds) return WING_QUIC_TLS_ST_NEED_SNI;
     s->sni_paused = 0;
 
+    int prev_rx_level = s->ossl35_rx_level;
     int rc = g_ossl.SSL_do_handshake(s->ssl);
+    if (g_ossl.quic_tls_mode == 2 && s->ossl35_rx_level != prev_rx_level && prev_rx_level >= 0 && prev_rx_level < 4 &&
+        s->rx_stage[prev_rx_level].len > 0) {
+        /* RFC 9001 Section 4.1.3: Reject trailing CRYPTO data left at a superseded encryption level. */
+        s->established = 0;
+        s->failed = 1;
+        s->last_alert = 10; /* unexpected_message */
+        if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+        return WING_QUIC_TLS_ST_ERROR;
+    }
     if (rc == 1) {
-        s->established = 1;
         quic_tls_capture_post_hs(s);
+        if (s->offered_alpn_len > 0 && s->negotiated_alpn_len == 0) {
+            /* RFC 9001 Section 8.1: Require ALPN negotiation when ALPN is configured. */
+            s->established = 0;
+            s->failed = 1;
+            s->last_alert = 120; /* no_application_protocol */
+            return WING_QUIC_TLS_ST_ERROR;
+        }
+        s->established = 1;
         return WING_QUIC_TLS_ST_ESTABLISHED;
     }
     int err = g_ossl.SSL_get_error(s->ssl, rc);
@@ -6561,7 +6583,8 @@ static int quic_tls_server_alpn_cb(void *ssl, const unsigned char **out, unsigne
                                    unsigned int inlen, void *arg) {
     (void)ssl;
     const wing_quic_tls_slot_t *s = (const wing_quic_tls_slot_t *)arg;
-    if (s == NULL || s->offered_alpn_len == 0 || in == NULL || inlen == 0) return OSSL_TLSEXT_ERR_NOACK;
+    if (s == NULL || s->offered_alpn_len == 0) return OSSL_TLSEXT_ERR_NOACK;
+    if (in == NULL || inlen == 0) return OSSL_TLSEXT_ERR_ALERT_FATAL;
     size_t si = 0;
     while (si < s->offered_alpn_len) {
         uint8_t sl = s->offered_alpn[si++];
@@ -6582,10 +6605,38 @@ static int quic_tls_server_alpn_cb(void *ssl, const unsigned char **out, unsigne
     return OSSL_TLSEXT_ERR_ALERT_FATAL;
 }
 
+static int quic_looks_like_ip_literal(const char *s) {
+    if (s == NULL || s[0] == '\0') return 0;
+    int has_colon = 0;
+    int dot_count = 0;
+    for (size_t i = 0; s[i] != '\0'; i++) {
+        char c = s[i];
+        if (c == ':') {
+            has_colon = 1;
+        } else if (c == '.') {
+            dot_count++;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return 0;
+        }
+    }
+    if (has_colon) return 1;
+    if (dot_count == 3) {
+        for (size_t i = 0; s[i] != '\0'; i++) {
+            char c = s[i];
+            if (c != '.' && !(c >= '0' && c <= '9')) return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 int64_t wing_quic_tls_open_client(wing_tls_ro sni, wing_tls_ro alpn_wire, wing_tls_ro local_tp, wing_tls_ro trust_pem,
                                   int32_t use_system_roots, int32_t insecure_skip_verify, uint16_t preferred_group) {
     if (!wing_quic_tls_available()) return 0;
     if (g_ossl.ssl_ex_idx < 0 || local_tp.len > 2048 || alpn_wire.len > 255) return 0;
+    if (sni.len < 0 || sni.len >= (int64_t)sizeof(((wing_quic_tls_slot_t *)0)->client_sni)) return 0;
+    if (sni.len > 0 && (sni.data == NULL || memchr(sni.data, 0, (size_t)sni.len) != NULL)) return 0;
+    if (!insecure_skip_verify && sni.len == 0) return 0;
 
     wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)calloc(1, sizeof(wing_quic_tls_slot_t));
     if (s == NULL) return 0;
@@ -6630,20 +6681,38 @@ int64_t wing_quic_tls_open_client(wing_tls_ro sni, wing_tls_ro alpn_wire, wing_t
     }
     (void)g_ossl.SSL_set_ex_data(s->ssl, g_ossl.ssl_ex_idx, s);
     g_ossl.SSL_set_connect_state(s->ssl);
-    if (sni.len > 0 && sni.data != NULL && (size_t)sni.len < sizeof(s->client_sni)) {
+    if (sni.len > 0) {
         memcpy(s->client_sni, sni.data, (size_t)sni.len);
         s->client_sni[sni.len] = '\0';
-        if (g_ossl.SSL_set_tlsext_host_name != NULL && (g_ossl.is_boringssl || g_ossl.SSL_ctrl == NULL)) {
-            (void)g_ossl.SSL_set_tlsext_host_name(s->ssl, s->client_sni);
-        } else if (g_ossl.SSL_ctrl != NULL) {
-            (void)g_ossl.SSL_ctrl(s->ssl, OSSL_CTRL_SET_SNI, 0, s->client_sni);
-        }
-        if (!insecure_skip_verify && g_ossl.SSL_set1_host(s->ssl, s->client_sni) != 1) {
-            quic_tls_slot_destroy(s);
-            return 0;
+        int is_ip = quic_looks_like_ip_literal(s->client_sni);
+        if (is_ip) {
+            /* RFC 6066 Section 3: Do not send literal IP addresses in TLS SNI. */
+            if (!insecure_skip_verify) {
+                if (g_ossl.SSL_get0_param == NULL || g_ossl.X509_VERIFY_PARAM_set1_ip_asc == NULL) {
+                    quic_tls_slot_destroy(s);
+                    return 0;
+                }
+                void *param = g_ossl.SSL_get0_param(s->ssl);
+                if (param == NULL || g_ossl.X509_VERIFY_PARAM_set1_ip_asc(param, s->client_sni) != 1) {
+                    quic_tls_slot_destroy(s);
+                    return 0;
+                }
+            }
+        } else {
+            if (g_ossl.SSL_set_tlsext_host_name != NULL && (g_ossl.is_boringssl || g_ossl.SSL_ctrl == NULL)) {
+                (void)g_ossl.SSL_set_tlsext_host_name(s->ssl, s->client_sni);
+            } else if (g_ossl.SSL_ctrl != NULL) {
+                (void)g_ossl.SSL_ctrl(s->ssl, OSSL_CTRL_SET_SNI, 0, s->client_sni);
+            }
+            if (!insecure_skip_verify && g_ossl.SSL_set1_host(s->ssl, s->client_sni) != 1) {
+                quic_tls_slot_destroy(s);
+                return 0;
+            }
         }
     }
     if (alpn_wire.len > 0 && alpn_wire.data != NULL) {
+        memcpy(s->offered_alpn, alpn_wire.data, (size_t)alpn_wire.len);
+        s->offered_alpn_len = (size_t)alpn_wire.len;
         (void)g_ossl.SSL_set_alpn_protos(s->ssl, alpn_wire.data, (unsigned int)alpn_wire.len);
     }
     if (!quic_tls_attach_methods(s, local_tp)) {
@@ -6771,7 +6840,14 @@ int32_t wing_quic_tls_provide_crypto(int64_t handle, int32_t level, wing_tls_ro 
                 return WING_QUIC_TLS_ST_ERROR;
             }
         } else {
-            if (!tls_buf_append(&s->rx_stage, data.data, (size_t)data.len)) {
+            /* RFC 9001 Section 4.1.3 & 4.2: Reject CRYPTO data delivered at the wrong encryption level. */
+            if (level != s->ossl35_rx_level) {
+                s->failed = 1;
+                s->last_alert = 10; /* unexpected_message */
+                quic_tls_unlock();
+                return WING_QUIC_TLS_ST_ERROR;
+            }
+            if (!tls_buf_append(&s->rx_stage[level], data.data, (size_t)data.len)) {
                 s->failed = 1;
                 s->last_alert = 80;
                 quic_tls_unlock();

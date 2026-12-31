@@ -41,13 +41,13 @@ namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 namespace tls_internal = wing_tls_internal;
 
-inline fn is_supported_quic_cipher_suite(cipher_suite: u16) -> bool {
+abortfree inline fn is_supported_quic_cipher_suite(cipher_suite: u16) -> bool {
     return cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256
         || cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384
         || cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256;
 }
 
-inline fn is_system_quic_cipher_suite(cipher_suite: u16) -> bool {
+abortfree inline fn is_system_quic_cipher_suite(cipher_suite: u16) -> bool {
     return cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256
         || cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384;
 }
@@ -69,10 +69,9 @@ inline fn quic_hkdf_expand_label_maybe_sys(
     length:            u16,
     out:               u8[:],
     use_system_crypto: bool,
-) -> bool {
+) -> bool requires out.len >= length {
     if use_system_crypto {
         let h_i32: i32 = if hash_id == tls_internal::HASH_SHA384 { 1 } else { 0 };
-        guard out.len >= length else { return false; }
         return tls_internal::native_quic_crypto_hkdf_expand_label(
             h_i32, secret, label, ctx, out[..length],
         ) != 0;

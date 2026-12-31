@@ -1272,7 +1272,7 @@ fn process_srv_hs_crypto(slot: QuicTlsServerSlot&, data: const u8[:]) -> QuicTls
     return QuicTlsStatus.WantMore;
 }
 
-inline fn quic_level_to_native_i32(level: QuicTlsLevel) -> i32 {
+abortfree inline fn quic_level_to_native_i32(level: QuicTlsLevel) -> i32 {
     return match level {
         Initial => 0,
         EarlyData => 1,
@@ -1281,7 +1281,7 @@ inline fn quic_level_to_native_i32(level: QuicTlsLevel) -> i32 {
     };
 }
 
-inline fn native_i32_to_quic_level(lvl: i32) -> QuicTlsLevel, bool {
+abortfree inline fn native_i32_to_quic_level(lvl: i32) -> QuicTlsLevel, bool {
     if lvl == 0 { return QuicTlsLevel.Initial, true; }
     if lvl == 1 { return QuicTlsLevel.EarlyData, true; }
     if lvl == 2 { return QuicTlsLevel.Handshake, true; }
@@ -1289,7 +1289,7 @@ inline fn native_i32_to_quic_level(lvl: i32) -> QuicTlsLevel, bool {
     return QuicTlsLevel.Initial, false;
 }
 
-inline fn native_quic_st_to_status(st: i32) -> QuicTlsStatus {
+abortfree inline fn native_quic_st_to_status(st: i32) -> QuicTlsStatus {
     if st == tls_internal::QUIC_TLS_ST_NEED_SNI { return QuicTlsStatus.NeedSniCredentials; }
     if st == tls_internal::QUIC_TLS_ST_ESTABLISHED { return QuicTlsStatus.Established; }
     if st == tls_internal::QUIC_TLS_ST_WANT_MORE { return QuicTlsStatus.WantMore; }
@@ -2765,13 +2765,26 @@ fn quic_tls_client_open_with_config(
         cfg.client_cert_type == CertificateType.RawPublicKey ||
         cfg.verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyMatch ||
         cfg.verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyAny;
-    let resolved_backend, ok_b = resolve_quic_tls_backend(backend, is_rpk);
+    let needs_pure = is_rpk ||
+        cfg.trust_store.slot_idx >= 0 ||
+        cfg.crl.slot_idx >= 0 ||
+        cfg.require_ocsp_stapling ||
+        cfg.ct_policy != CtPolicy.Disabled ||
+        cfg.client_cert_der.len > 0 ||
+        cfg.client_rsa_key_slot >= 0 ||
+        cfg.ech_config_list.len > 0 ||
+        cfg.expired_leaf_grace_sec > 0 ||
+        cfg.sni_mode == TlsSniMode.Omit;
+    let resolved_backend, ok_b = resolve_quic_tls_backend(backend, needs_pure);
     guard ok_b else { return QuicTlsClient { .. }; }
 
     var nh: i64 = 0;
     if resolved_backend == TlsBackendKind.SystemOpenSsl {
         let skip_i32: i32 = if cfg.verify_mode == QuicClientVerifyMode.InsecureSkipVerify ||
             cfg.insecure_skip_verify { 1 } else { 0 };
+        guard skip_i32 != 0 || (cfg.server_name.len > 0 && cfg.server_name.len < 256) else {
+            return QuicTlsClient { .. };
+        }
         let sys_i32: i32 = if cfg.use_system_roots { 1 } else { 0 };
         nh = tls_internal::native_quic_tls_open_client(
             cfg.server_name[..], alpn_wire, local_tp, "", sys_i32, skip_i32, preferred_group,
@@ -2876,7 +2889,10 @@ fn quic_tls_client_open(
     var nh: i64 = 0;
     if resolved_backend == TlsBackendKind.SystemOpenSsl {
         let skip_i32: i32 = if verify_mode == QuicClientVerifyMode.InsecureSkipVerify { 1 } else { 0 };
-        let sys_i32:  i32 = if trust_pem.len == 0 { 1 } else { 0 };
+        guard skip_i32 != 0 || (server_name.len > 0 && server_name.len < 256) else {
+            return QuicTlsClient { .. };
+        }
+        let sys_i32: i32 = if trust_pem.len == 0 { 1 } else { 0 };
         nh = tls_internal::native_quic_tls_open_client(
             server_name, alpn_wire, local_tp, trust_pem, sys_i32, skip_i32, preferred_group,
         );
