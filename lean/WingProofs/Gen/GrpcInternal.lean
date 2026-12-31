@@ -55,6 +55,14 @@ def is_ascii_digit (b : UInt8) : Bool := Id.run do
 def is_metadata_key_char (b : UInt8) : Bool := Id.run do
   return (((((b >= 97) && (b <= 122)) || (is_ascii_digit b)) || (b == 45)) || (b == 95)) || (b == 46)
 
+def is_valid_path_segment (seg : Array UInt8) : Bool := Id.run do
+  if !(((Hiss.len seg) > 0) && ((Hiss.len seg) <= 128)) then
+    return false
+  for b in seg do
+    if !(((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) then
+      return false
+  return true
+
 def is_message_unencoded (b : UInt8) : Bool := Id.run do
   return ((b >= 0x20) && (b <= 0x7E)) && (b != 37)
 

@@ -310,8 +310,11 @@ the visibility boundary for cross-file calls inside `grpc/`.
 | `encode_reflection_file_descriptors` | `health.goose` | Encodes `ServerReflectionResponse` file descriptor list |
 | `encode_reflection_list_services` | `health.goose` | Encodes `ServerReflectionResponse` `ListServiceResponse` |
 | `try_decode_health_list_request` | `health.goose` | Validates an empty `HealthListRequest` protobuf message |
+| `append_call_content_type_headers` | `internal.goose` | Appends gRPC, gRPC-Web, or gRPC-Web text content-type headers |
+| `append_call_metadata_headers` | `internal.goose` | Appends validated custom metadata to a `HeaderMap` |
 | `append_custom_metadata_to_request` | `internal.goose` | Appends validated custom gRPC metadata entries to a request |
 | `append_pb_header_and_payload` | `internal.goose` | Atomically appends protobuf tag header and payload with rollback |
+| `apply_client_stream_compression` | `internal.goose` | Applies resolved request compression to a `ClientStream` |
 | `clamp_utf8_prefix_len` | `internal.goose` | Truncates a byte length to a valid UTF-8 codepoint boundary |
 | `compress_grpc_payload` | `internal.goose` | Compresses an RPC payload with `gzip`, `deflate`, or `zstd` |
 | `convert_timeout_unit` | `internal.goose` | Converts `grpc-timeout` value and unit char to milliseconds |
@@ -324,6 +327,7 @@ the visibility boundary for cross-file calls inside `grpc/`.
 | `is_compressed_grpc_encoding` | `internal.goose` | Matches non-identity gRPC compression encoding names |
 | `is_message_unencoded` | `internal.goose` | Identifies RFC 3986 unencoded `grpc-message` bytes |
 | `is_valid_custom_metadata` | `internal.goose` | Rejects reserved keys and CTL bytes in custom metadata |
+| `is_valid_path_segment` | `internal.goose` | Validates gRPC service and method path segments |
 | `is_web` | `internal.goose` | Matches `application/grpc-web*` media types |
 | `is_web_text` | `internal.goose` | Matches `application/grpc-web-text*` media types |
 | `matches_media_type` | `internal.goose` | Matches a MIME prefix followed by end, `;`, `+`, or OWS |
@@ -331,9 +335,11 @@ the visibility boundary for cross-file calls inside `grpc/`.
 | `parse_status_proto_field` | `internal.goose` | Parses one field of `google.rpc.Status` protobuf wire |
 | `parse_web_trailer_line` | `internal.goose` | Parses one CRLF-delimited line of a gRPC-Web trailer frame |
 | `parse_web_unary_body` | `internal.goose` | Parses data and trailer frames from a gRPC-Web unary body |
+| `prepare_unary_call_request` | `internal.goose` | Validates call config and builds the unary HTTP request |
 | `protowire_varint_len` | `internal.goose` | Computes encoded byte length of a protobuf varint |
 | `read_pb_len_bytes` | `internal.goose` | Reads a length-delimited protobuf byte slice |
 | `read_pb_tag` | `internal.goose` | Reads a protobuf field number and 3-bit wire type |
+| `resolve_client_compression` | `client.goose` | Resolves client request compression encoding and flag |
 | `resolve_effective_http_status` | `internal.goose` | Extracts numeric `:status` header value from `HeaderMap` |
 | `scan_web_unary_frames` | `internal.goose` | Scans gRPC-Web unary data and trailer frames sequentially |
 | `try_decode_health_check_request` | `internal.goose` | Decodes service name from `HealthCheckRequest` |
@@ -367,7 +373,6 @@ the visibility boundary for cross-file calls inside `grpc/`.
 | `init_context_transport` | `server_internal.goose` | Records transport mode flags (`web`, `connect`) on `ServerContext` |
 | `is_request` | `server_internal.goose` | Identifies gRPC, gRPC-Web, or Connect requests |
 | `is_supported_encoding` | `server_internal.goose` | Checks support for `identity`, `gzip`, `deflate`, or `zstd` |
-| `is_valid_path_segment` | `server_internal.goose` | Validates gRPC service and method path segments |
 | `register_method` | `server_internal.goose` | Registers a method entry in `ServerDispatcher` with bounds checks |
 | `resolve_lpm_encoding_header` | `server_internal.goose` | Returns the inbound `grpc-encoding` header for LPM decode |
 | `resolve_response_encoding` | `server_internal.goose` | Selects outbound compression encoding from dispatcher and context |
