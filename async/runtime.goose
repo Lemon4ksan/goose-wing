@@ -5,6 +5,7 @@
 namespace wing_async;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import slot_pool;
 import wing from "..";
 import .protocol;
@@ -76,7 +77,7 @@ fn async_frame_pools_leased() -> i64 {
     let srv = g_h1_server_frames.items.len - g_h1_server_frames.free_slots.len;
     let cli = g_h1_client_frames.items.len - g_h1_client_frames.free_slots.len;
     let tmr = g_timer_frames.items.len - g_timer_frames.free_slots.len;
-    return core::add_sat_i64(srv, core::add_sat_i64(cli, tmr));
+    return goose_core::add_sat_i64(srv, goose_core::add_sat_i64(cli, tmr));
 }
 
 fn unbind_task_link(rt: CoroRuntime&, task_idx: i32) {
@@ -190,7 +191,7 @@ fn try_flush_task_tx(rt: CoroRuntime&, host: net::Host&, task_idx: i32) -> bool 
         }
         let sent, err = core::host_send(host, c_opt.link, tx_b.data[off..]);
         if sent > 0 {
-            c_opt.tx_sent = core::add_sat_i64(c_opt.tx_sent, sent);
+            c_opt.tx_sent = goose_core::add_sat_i64(c_opt.tx_sent, sent);
         }
         if err == core::IoError.None {
             if sent == 0 {
@@ -299,7 +300,7 @@ fn resume_coro_task(rt: CoroRuntime&, host: net::Host&, task_idx: i32, ev: Event
 
     if !suspended {
         t.result_val = finished_res;
-        rt.completed_count = core::add_sat_i64(rt.completed_count, 1);
+        rt.completed_count = goose_core::add_sat_i64(rt.completed_count, 1);
         release_task_handles(rt, host, task_idx);
         return;
     }
@@ -473,7 +474,7 @@ fn cancel_coro_task(rt: CoroRuntime&, host: net::Host&, task_idx: i32) -> bool {
     guard ti >= 0 && ti < rt.tasks.len else { return false; }
     guard rt.tasks[ti].in_use && !rt.tasks[ti].done else { return false; }
     rt.tasks[ti].cancelled = true;
-    rt.cancelled_count = core::add_sat_i64(rt.cancelled_count, 1);
+    rt.cancelled_count = goose_core::add_sat_i64(rt.cancelled_count, 1);
     resume_coro_task(rt, host, task_idx, Event.Cancel);
     if ti < rt.tasks.len && rt.tasks[ti].in_use {
         release_task_handles(rt, host, task_idx);

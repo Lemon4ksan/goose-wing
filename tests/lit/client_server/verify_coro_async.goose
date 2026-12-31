@@ -116,8 +116,8 @@ fn test_fragmented_ingress_and_shutdown() {
 
     let srv_done, srv_res = async_io::task_status(rt, srv_idx);
     assert(srv_done && srv_res == 1);
-    assert(core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
-    assert(core::contains(probe.rx_buf[..], "GET /frag"));
+    assert(goose_core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
+    assert(goose_core::contains(probe.rx_buf[..], "GET /frag"));
     let _ = core::host_close(host, cli_link);
     async_io::shutdown_coro_runtime(rt, host);
     assert_zero_async_leaks();
@@ -232,15 +232,15 @@ fn test_pipelined_rx_during_flush_and_yield() {
     for _ in 16 {
         let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 0, 2000000);
         let srv_done, _ = async_io::task_status(rt, srv_idx);
-        if srv_done && core::contains(probe.rx_buf[..], "GET /pipe2") {
+        if srv_done && goose_core::contains(probe.rx_buf[..], "GET /pipe2") {
             break;
         }
     }
 
     let srv_done, srv_res = async_io::task_status(rt, srv_idx);
     assert(srv_done && srv_res == 2);
-    assert(core::contains(probe.rx_buf[..], "GET /pipe1"));
-    assert(core::contains(probe.rx_buf[..], "GET /pipe2"));
+    assert(goose_core::contains(probe.rx_buf[..], "GET /pipe1"));
+    assert(goose_core::contains(probe.rx_buf[..], "GET /pipe2"));
     let _ = core::host_close(host, cli_link);
 
     let cli2, srv2, ok2 = net::open_virtual_pair(
@@ -270,14 +270,14 @@ fn test_pipelined_rx_during_flush_and_yield() {
     for _ in 16 {
         let _ = async_io::step_coro_runtime_with_app(rt, host, probe2, 0, 5000000);
         let done2, _ = async_io::task_status(rt, srv2_idx);
-        if done2 && core::contains(probe2.rx_buf[..], "GET /y5") {
+        if done2 && goose_core::contains(probe2.rx_buf[..], "GET /y5") {
             break;
         }
     }
 
     let done2, res2 = async_io::task_status(rt, srv2_idx);
     assert(done2 && res2 == 5);
-    assert(core::contains(probe2.rx_buf[..], "GET /y5"));
+    assert(goose_core::contains(probe2.rx_buf[..], "GET /y5"));
     let _ = core::host_close(host, cli2);
     async_io::shutdown_coro_runtime(rt, host);
     assert_zero_async_leaks();
@@ -377,7 +377,7 @@ fn test_task_slot_reuse_and_gen_guard() {
     for _ in 16 {
         let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 0, now_ns);
         let done_g, _ = async_io::task_status(rt, srv_idx);
-        if done_g && core::contains(probe.rx_buf[..], "GET /gen") {
+        if done_g && goose_core::contains(probe.rx_buf[..], "GET /gen") {
             break;
         }
     }
@@ -475,13 +475,13 @@ fn test_closed_link_slot_reuse_safety() {
     for _ in 16 {
         let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 0, 2000000);
         let s2_done, _ = async_io::task_status(rt, srv2_idx);
-        if s2_done && core::contains(probe.rx_buf[..], "GET /reused") {
+        if s2_done && goose_core::contains(probe.rx_buf[..], "GET /reused") {
             break;
         }
     }
     let s2_done, s2_res = async_io::task_status(rt, srv2_idx);
     assert(s2_done && s2_res == 1);
-    assert(core::contains(probe.rx_buf[..], "GET /reused"));
+    assert(goose_core::contains(probe.rx_buf[..], "GET /reused"));
     let _ = core::host_close(host, peer_link);
     async_io::shutdown_coro_runtime(rt, host);
     assert_zero_async_leaks();
@@ -521,14 +521,14 @@ fn test_flush_survives_peer_eof_half_close() {
     for _ in 16 {
         let _ = async_io::step_coro_runtime_with_app(rt, host, probe, 0, 2000000);
         let done_s, _ = async_io::task_status(rt, srv_idx);
-        if done_s && core::contains(probe.rx_buf[..], "GET /halfclose") {
+        if done_s && goose_core::contains(probe.rx_buf[..], "GET /halfclose") {
             break;
         }
     }
     let done_s, res_s = async_io::task_status(rt, srv_idx);
     assert(done_s && res_s == 1);
-    assert(core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
-    assert(core::contains(probe.rx_buf[..], "GET /halfclose"));
+    assert(goose_core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
+    assert(goose_core::contains(probe.rx_buf[..], "GET /halfclose"));
     let _ = core::host_close(host, cli_link);
     async_io::shutdown_coro_runtime(rt, host);
     assert_zero_async_leaks();
@@ -565,12 +565,12 @@ fn test_loopback_tcp_half_close_response() {
                 sent_req = true;
             }
         }
-        if probe.got_eof && core::contains(probe.rx_buf[..], "GET /tcp-half") {
+        if probe.got_eof && goose_core::contains(probe.rx_buf[..], "GET /tcp-half") {
             break;
         }
     }
-    assert(sent_req && core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
-    assert(core::contains(probe.rx_buf[..], "GET /tcp-half"));
+    assert(sent_req && goose_core::contains(probe.rx_buf[..], "HTTP/1.1 200 OK"));
+    assert(goose_core::contains(probe.rx_buf[..], "GET /tcp-half"));
     let _ = core::host_close(host, cli_link);
     let _ = core::host_close(host, listener);
     async_io::shutdown_coro_runtime(rt, host);
@@ -631,7 +631,7 @@ fn test_client_response_1xx_and_chunked() {
     let cli_idx = async_io::spawn_h1_client_task(rt, host, cli_link, true, 1);
     var srv_drv = FragmentProbeDriver { cli_link: srv_link, .. };
     let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 1000000);
-    assert(core::contains(srv_drv.rx_buf[..], "GET /ping"));
+    assert(goose_core::contains(srv_drv.rx_buf[..], "GET /ping"));
 
     let h100: const u8[:] = "HTTP/1.1 100 Continue\r\n\r\n";
     let s1, e1 = core::host_send(host, srv_link, h100);
