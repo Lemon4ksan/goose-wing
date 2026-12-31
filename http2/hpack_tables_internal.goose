@@ -95,7 +95,7 @@ const HPACK_STATIC_TABLE: HpackStaticField[62] = [
     HpackStaticField { name: "www-authenticate", val: "" },
 ];
 
-checkfree fn get_hpack_static_field(idx: u64) -> HpackStaticField, bool {
+abortfree fn get_hpack_static_field(idx: u64) -> HpackStaticField, bool {
     guard idx >= 1 && idx <= rfc::HPACK_STATIC_TABLE_ENTRIES else {
         return HpackStaticField { .. }, false;
     }
@@ -163,7 +163,7 @@ const HPACK_STATIC_SAFE_REG: u8[62] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1,
 ];
 
-checkfree fn match_hpack_static_multi_val(idx1: u64, val: const u8[:]) -> u64, bool {
+abortfree fn match_hpack_static_multi_val(idx1: u64, val: const u8[:]) -> u64, bool {
     if idx1 == 2 {
         if val == "GET" { return 2, true; }
         if val == "POST" { return 3, true; }
@@ -197,7 +197,7 @@ checkfree fn match_hpack_static_multi_val(idx1: u64, val: const u8[:]) -> u64, b
 
 // Searches static table via O(1) 128-slot Minimal Perfect Hash (RFC 7541 Appendix A).
 // Returns (1-based index, exact_value_match).
-checkfree fn find_hpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
+abortfree fn find_hpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
     let nlen = name.len;
     guard nlen >= 3 && nlen <= 27 else { return 0, false; }
     let key = ((nlen as u32) << 24)

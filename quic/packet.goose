@@ -27,10 +27,10 @@ namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
 
 // Stream identifier classification helpers (RFC 9000 Section 2.1)
-checkfree inline fn is_client_stream(id: u64) -> bool { return (id & 0x01) == 0; }
-checkfree inline fn is_server_stream(id: u64) -> bool { return (id & 0x01) != 0; }
-checkfree inline fn is_bidi_stream(id: u64) -> bool { return (id & 0x02) == 0; }
-checkfree inline fn is_uni_stream(id: u64) -> bool { return (id & 0x02) != 0; }
+abortfree inline fn is_client_stream(id: u64) -> bool { return (id & 0x01) == 0; }
+abortfree inline fn is_server_stream(id: u64) -> bool { return (id & 0x01) != 0; }
+abortfree inline fn is_bidi_stream(id: u64) -> bool { return (id & 0x02) == 0; }
+abortfree inline fn is_uni_stream(id: u64) -> bool { return (id & 0x02) != 0; }
 
 // ---- Packet Header Parsing & Formatting (RFC 9000 Section 17) ------------
 
@@ -72,7 +72,7 @@ struct QuicHeader {
 // Example:
 //   src = [0x40, 0x01, 0x02, 0x03, 0x04, 0x05], dcid_len_short = 4
 //   returns: QuicHeader { header_type: OneRtt, dcid: [1, 2, 3, 4] }, ok = true
-checkfree fn parse_header(src: const u8[:], dcid_len_short: u8 = 0) -> QuicHeader, bool {
+abortfree fn parse_header(src: const u8[:], dcid_len_short: u8 = 0) -> QuicHeader, bool {
     guard src.len > 0 else { return QuicHeader { .. }, false; }
     let first = src[0];
     if (first & 0x80) != 0 {
@@ -155,7 +155,7 @@ fn compute_hp_masks_batch(
 }
 
 // Applies header protection mask to packet header and packet number field (RFC 9001 Section 5.4.1).
-checkfree fn apply_header_protection(pkt: u8[:], pn_offset: u32, pn_len: u8, hp_mask: const u8[5]&) {
+abortfree fn apply_header_protection(pkt: u8[:], pn_offset: u32, pn_len: u8, hp_mask: const u8[5]&) {
     let off64 = pn_offset as i64;
     guard pkt.len >= 4 && off64 >= 0 && off64 <= pkt.len - 4 && pn_len >= 1 && pn_len <= 4 else { return; }
     let is_long = (pkt[0] & 0x80) != 0;
@@ -169,7 +169,7 @@ checkfree fn apply_header_protection(pkt: u8[:], pn_offset: u32, pn_len: u8, hp_
 }
 
 // Removes header protection mask in-place, returning true packet number length and truncated PN.
-checkfree fn remove_header_protection(pkt: u8[:], pn_offset: u32, hp_mask: const u8[5]&) -> u8, u64 {
+abortfree fn remove_header_protection(pkt: u8[:], pn_offset: u32, hp_mask: const u8[5]&) -> u8, u64 {
     let off64 = pn_offset as i64;
     guard pkt.len >= 4 && off64 >= 0 && off64 <= pkt.len - 4 else { return 0, 0; }
     let is_long = (pkt[0] & 0x80) != 0;
@@ -197,7 +197,7 @@ checkfree fn remove_header_protection(pkt: u8[:], pn_offset: u32, hp_mask: const
 // Example:
 //   largest_acked_pn = 100, truncated_pn = 101, pn_len = 1
 //   returns: 101, ok = true
-checkfree fn decode_packet_number_checked(largest_acked_pn: u64, truncated_pn: u64, pn_len: u8) -> u64, bool {
+abortfree fn decode_packet_number_checked(largest_acked_pn: u64, truncated_pn: u64, pn_len: u8) -> u64, bool {
     guard pn_len >= 1 && pn_len <= 4 else { return truncated_pn, false; }
     guard largest_acked_pn <= rfc::QUIC_MAX_PN else { return 0, false; }
     guard truncated_pn <= rfc::QUIC_MAX_PN else { return 0, false; }
@@ -238,7 +238,7 @@ checkfree fn decode_packet_number_checked(largest_acked_pn: u64, truncated_pn: u
 // Example:
 //   largest_acked_pn = 100, truncated_pn = 101, pn_len = 1
 //   returns: 101
-checkfree fn decode_packet_number(largest_acked_pn: u64, truncated_pn: u64, pn_len: u8) -> u64 {
+abortfree fn decode_packet_number(largest_acked_pn: u64, truncated_pn: u64, pn_len: u8) -> u64 {
     guard pn_len >= 1 && pn_len <= 4 else { return truncated_pn; }
     let pn, _ = decode_packet_number_checked(largest_acked_pn, truncated_pn, pn_len);
     return pn;
@@ -254,7 +254,7 @@ struct PathState {
     is_validated:   bool   = false,
 }
 
-checkfree fn new_path_state(ip: const u8[16]&, port: u16, validated: bool = false) -> PathState {
+abortfree fn new_path_state(ip: const u8[16]&, port: u16, validated: bool = false) -> PathState {
     var p = PathState { remote_port: port, is_validated: validated, .. };
     for i in 16 { p.remote_ip[i] = ip[i]; }
     return p;
@@ -263,7 +263,7 @@ checkfree fn new_path_state(ip: const u8[16]&, port: u16, validated: bool = fals
 // Validates whether server can send additional bytes on path under 3x Anti-Amplification rule.
 // Always returns true once path.is_validated is set. Distinct from Pacer.can_send (bbr.goose)
 // and QuicConnection.can_send (connection.goose).
-checkfree fn can_send(path: const PathState&, packet_bytes: u64) -> bool {
+abortfree fn can_send(path: const PathState&, packet_bytes: u64) -> bool {
     if path.is_validated {
         return true;
     }
@@ -287,7 +287,7 @@ fn on_bytes_sent(path: PathState&, bytes: u64) {
     path.bytes_sent = goose_core::add_sat_u64(path.bytes_sent, bytes);
 }
 
-checkfree fn validate(path: PathState&) {
+abortfree fn validate(path: PathState&) {
     path.is_validated = true;
 }
 
@@ -313,7 +313,7 @@ struct ReassemblyBuffer {
     arena:           SegmentedArena = SegmentedArena { .. },
 }
 
-checkfree fn new_reassembly_buffer(max_flow_limit: u64 = 1048576) -> ReassemblyBuffer {
+abortfree fn new_reassembly_buffer(max_flow_limit: u64 = 1048576) -> ReassemblyBuffer {
     return ReassemblyBuffer { max_data_limit: max_flow_limit, .. };
 }
 

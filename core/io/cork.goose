@@ -55,7 +55,7 @@ inline fn cork_as_slice(cb: const CorkBuffer&) -> const u8[:] {
 }
 
 // Copies `src` into `dst[off..off + src.len]`.
-checkfree inline fn copy_bytes_fast(dst: u8[:], off: i64, src: const u8[:]) {
+abortfree inline fn copy_bytes_fast(dst: u8[:], off: i64, src: const u8[:]) {
     guard off >= 0 && src.len >= 0 && off <= dst.len - src.len else { return; }
     let end = off + src.len;
     guard end >= off && end <= dst.len else { return; }

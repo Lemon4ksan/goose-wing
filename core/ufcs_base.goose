@@ -135,9 +135,9 @@ fn ::try_push(arr: u8[>..]&, item: i64) -> bool {
 }
 
 checkfree fn ::try_append<A, S>(arr: A&, slice: S) -> bool {
-    guard arr.len >= 0 && arr.len <= arr.cap && slice.len >= 0 && slice.len <= arr.cap - arr.len else {
-        return false;
-    }
+    guard arr.len >= 0 else { return false; }
+    guard slice.len >= 0 else { return false; }
+    guard arr.len + slice.len <= arr.cap else { return false; }
     arr.append(slice);
     return true;
 }
@@ -147,9 +147,11 @@ fn ::try_append(arr: u8[>..]&, slice: const u8[:]) -> bool {
     return true;
 }
 
-checkfree fn ::try_set<A, S>(arr: A&, slice: S) -> bool {
-    guard slice.len >= 0 && slice.len <= arr.cap else { return false; }
+abortfree fn ::try_set<A, S>(arr: A&, slice: S) -> bool {
+    guard slice.len >= 0 else { return false; }
+    guard slice.len <= arr.cap else { return false; }
     arr.clear();
+    guard arr.len + slice.len <= arr.cap else { return false; }
     arr.append(slice);
     return true;
 }
@@ -163,7 +165,7 @@ fn ::try_set(arr: u8[>..]&, slice: const u8[:]) -> bool {
 fn ::compact_wire_buffer<B>(arr: B&, consumed: i64) { goose_core::compact_wire_buffer(arr, consumed); }
 
 // Invokes `F(xs[i..i + width], i)` over each contiguous sliding window of length `width` in `xs`.
-checkfree inline fn each_window<T, F>(xs: const T[:], width: i64) {
+abortfree inline fn each_window<T, F>(xs: const T[:], width: i64) {
     guard width > 0 && width <= xs.len else { return; }
     for i in (xs.len - width) + 1 {
         let end = i + width;
@@ -173,7 +175,7 @@ checkfree inline fn each_window<T, F>(xs: const T[:], width: i64) {
 }
 
 // Invokes `F(xs[i], xs[i + 1])` for each adjacent pair in `xs`.
-checkfree inline fn each_pair<T, F>(xs: const T[:]) {
+abortfree inline fn each_pair<T, F>(xs: const T[:]) {
     guard xs.len >= 2 else { return; }
     for i in xs.len - 1 {
         guard i >= 0 && i + 1 < xs.len else { break; }

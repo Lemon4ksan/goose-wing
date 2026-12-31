@@ -37,7 +37,7 @@ let NULL_SET:   ByteSet     = byte_set(NULL_BYTES[..]);
 
 // 64-bit SWAR parallel ASCII lowercase (Alex Hultman / uWebSockets HttpParser.h)
 // Evaluates 8 ASCII bytes in parallel, translating 'A'..'Z' to 'a'..'z' in 4 CPU cycles without branches.
-checkfree fn swar_to_lower_64(v: u64) -> u64 {
+abortfree fn swar_to_lower_64(v: u64) -> u64 {
     let ascii = v & 0x7F7F7F7F7F7F7F7F;
     let not_high = ~v & 0x8080808080808080;
     let is_upper = (ascii + 0x3F3F3F3F3F3F3F3F) & ~(ascii + 0x2525252525252525) & not_high;
@@ -45,7 +45,7 @@ checkfree fn swar_to_lower_64(v: u64) -> u64 {
 }
 
 // Fast-path header field byte lowercasing matching uWebSockets isFieldNameByteFastLowercased
-checkfree inline fn is_field_name_byte_fast_lowercased(b: u8&) -> bool {
+abortfree inline fn is_field_name_byte_fast_lowercased(b: u8&) -> bool {
     if (b >= 'a' && b <= 'z') || b == '-' {
         return true;
     }
@@ -178,7 +178,7 @@ const HDR_LEX_CLS: const u8[256] = [
     0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
 ];
 
-checkfree inline fn is_valid_header_value_byte(b: u8) -> bool {
+abortfree inline fn is_valid_header_value_byte(b: u8) -> bool {
     return (HDR_LEX_CLS[b] & 0x02) != 0;
 }
 
@@ -188,7 +188,7 @@ checkfree inline fn is_valid_header_value_byte(b: u8) -> bool {
 // Example:
 //   raw = "GET /index.html HTTP/1.1\r\n"
 //   returns: "GET", 4, true
-checkfree fn match_http_method_u32(raw: const u8[:]) -> const u8[:], i64, bool {
+abortfree fn match_http_method_u32(raw: const u8[:]) -> const u8[:], i64, bool {
     guard raw.len >= 4 else { return "", 0, false; }
     let w = goose_core::read_le_u32(raw, 0);
     if w == rfc::METHOD_GET_U32 || w == rfc::METHOD_PUT_U32 {
@@ -226,7 +226,7 @@ checkfree fn match_http_method_u32(raw: const u8[:]) -> const u8[:], i64, bool {
 }
 
 // RFC 9110 Section 5.6.2: Tokens - Branchless 8-byte tchar chunk check via HDR_LEX_CLS.
-checkfree inline fn is_valid_token_word_swar(src: const u8[:], i: i64) -> bool {
+abortfree inline fn is_valid_token_word_swar(src: const u8[:], i: i64) -> bool {
     guard i >= 0 && i <= src.len - 8 else { return false; }
     let lo = HDR_LEX_CLS[src[i]] & HDR_LEX_CLS[src[i + 1]] &
         HDR_LEX_CLS[src[i + 2]] & HDR_LEX_CLS[src[i + 3]];
@@ -236,7 +236,7 @@ checkfree inline fn is_valid_token_word_swar(src: const u8[:], i: i64) -> bool {
 }
 
 // RFC 9110 Section 5.6.2: Tokens - Validates an HTTP token using 4/1-byte branchless LUT steps.
-checkfree fn is_valid_token_swar(src: const u8[:]) -> bool {
+abortfree fn is_valid_token_swar(src: const u8[:]) -> bool {
     let n = src.len;
     guard n > 0 else { return false; }
     var i: i64 = 0;
@@ -257,7 +257,7 @@ checkfree fn is_valid_token_swar(src: const u8[:]) -> bool {
 //
 // Example:
 //   src = "Content-Length: 42\r\n" -> returns 14
-checkfree inline fn scan_tchar_prefix_len(src: const u8[:]) -> i64 {
+abortfree inline fn scan_tchar_prefix_len(src: const u8[:]) -> i64 {
     let n = src.len;
     var i: i64 = 0;
     while i >= 0 && i < n && (HDR_LEX_CLS[src[i]] & 0x01) != 0 { i += 1; }
@@ -269,19 +269,19 @@ checkfree inline fn scan_tchar_prefix_len(src: const u8[:]) -> i64 {
 // Example:
 //   src = "Content-Length: 42\r\n"
 //   returns: 14, true
-checkfree fn scan_token_swar(src: const u8[:]) -> i64, bool {
+abortfree fn scan_token_swar(src: const u8[:]) -> i64, bool {
     let i = scan_tchar_prefix_len(src);
     guard i > 0 else { return 0, false; }
     return i, true;
 }
 
-checkfree fn is_valid_header_name(name: const u8[:]) -> bool {
+abortfree fn is_valid_header_name(name: const u8[:]) -> bool {
     guard name.len > 0 && name.len <= 8192 else { return false; }
     return is_valid_token_swar(name);
 }
 
 // RFC 9113 Section 8.2.1: Wire lowercase ASCII validation for HTTP/2 & HTTP/3 headers.
-checkfree fn is_valid_header_name_h2(name: const u8[:]) -> bool {
+abortfree fn is_valid_header_name_h2(name: const u8[:]) -> bool {
     guard name.len > 0 else { return false; }
     let body = if name[0] == ':' { name[1..] } else { name };
     let n = body.len;
@@ -302,7 +302,7 @@ checkfree fn is_valid_header_name_h2(name: const u8[:]) -> bool {
 
 // Branchless 32-byte SIMD field-value validator (RFC 9110 Section 5.5).
 // Bit 7 of each lane is 1 iff the byte is CTL (other than HTAB) or DEL (0x7F).
-checkfree simd fn hdr_val_valid_blocks_simd(val: const u8[:]) -> i64, bool {
+abortfree simd fn hdr_val_valid_blocks_simd(val: const u8[:]) -> i64, bool {
     let n = val.len;
     var i:   i64    = 0;
     var acc: u8[32] = [0; 32];
@@ -322,7 +322,7 @@ checkfree simd fn hdr_val_valid_blocks_simd(val: const u8[:]) -> i64, bool {
     return i, (bad & 0x80) == 0;
 }
 
-checkfree fn is_valid_header_value(val: const u8[:]) -> bool {
+abortfree fn is_valid_header_value(val: const u8[:]) -> bool {
     let n = val.len;
     var i: i64 = 0;
     // Dispatch SIMD above 128 B so short headers stay on the 64-bit SWAR fast path.
@@ -347,7 +347,7 @@ checkfree fn is_valid_header_value(val: const u8[:]) -> bool {
 //
 // Example:
 //   val = "gzip, br" -> returns true, has_comma = true
-checkfree inline fn scan_hdr_val_and_comma(val: const u8[:], has_comma: bool&) -> bool {
+abortfree inline fn scan_hdr_val_and_comma(val: const u8[:], has_comma: bool&) -> bool {
     has_comma = false;
     let n = val.len;
     var i: i64 = 0;
@@ -517,7 +517,7 @@ fn validate_transfer_encoding_value(val: const u8[:]) -> bool {
 }
 
 // Fast header name hash (FNV-1a 32-bit case-folded)
-checkfree inline fn hash_header_name(name: const u8[:]) -> u32 {
+abortfree inline fn hash_header_name(name: const u8[:]) -> u32 {
     var h: u32 = core::FNV1A_32_OFFSET;
     for b in name {
         let folded = if b >= 'A' && b <= 'Z' { b | 0x20 } else { b };
@@ -528,7 +528,7 @@ checkfree inline fn hash_header_name(name: const u8[:]) -> u32 {
 
 // ---- wire parser lexical helpers -------------------------------------------
 
-checkfree fn advance_crlf(
+abortfree fn advance_crlf(
     buf:           const u8[:],
     cursor:        i64&,
     line_end:      i64,
@@ -565,7 +565,7 @@ checkfree fn advance_crlf(
 //   returns: 4, ok = true (points to ':')
 // Defense(h1-swar-tchar): Validates every header-name byte against RFC 9110 Section 5.6.2
 // tchar classes so non-tchar delimiters cannot bypass header parsing.
-checkfree fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
+abortfree fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
     let i = scan_tchar_prefix_len(src);
     guard i > 0 && i < src.len && src[i] == ':' else { return 0, false; }
     return i, true;
@@ -577,7 +577,7 @@ checkfree fn scan_header_field_name_swar(src: const u8[:]) -> i64, bool {
 // Example:
 //   src = "example.com\r\nNext: val"
 //   returns: 11, 2, ok = true
-checkfree fn scan_header_field_value_swar(src: const u8[:]) -> i64, i64, bool {
+abortfree fn scan_header_field_value_swar(src: const u8[:]) -> i64, i64, bool {
     let n = src.len;
     var i: i64 = 0;
     while i >= 0 && i <= n && i + 8 <= n {

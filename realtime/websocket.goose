@@ -39,7 +39,7 @@ namespace rfc = wing_rfc;
 namespace wire = wing_wire;
 
 // Overlap-safe 64-byte SIMD shifted unmask kernel for WebSocket payloads (RFC 6455 Section 5.3).
-checkfree simd fn ws_unmask_shift_blocks_simd(
+abortfree simd fn ws_unmask_shift_blocks_simd(
     frame:       u8[:],
     header_len:  i64,
     payload_len: i64,
@@ -100,7 +100,7 @@ struct WsFrameHeader {
 }
 
 // Contiguous 64-byte SIMD XOR masking kernel (RFC 6455 Section 5.3).
-checkfree simd fn ws_mask_blocks_simd(data: u8[:], mask_key: const u8[4]&) -> i64 {
+abortfree simd fn ws_mask_blocks_simd(data: u8[:], mask_key: const u8[4]&) -> i64 {
     let n = data.len;
     guard n >= 256 else { return 0; }
     var mk: u8[64] = [0; 64];

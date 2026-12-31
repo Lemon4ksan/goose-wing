@@ -602,7 +602,7 @@ struct HuffDecode {
     sym:    u8 = 0,
 }
 
-checkfree inline fn huff_decode_lookup(state: u8, nibble: u8) -> HuffDecode {
+abortfree inline fn huff_decode_lookup(state: u8, nibble: u8) -> HuffDecode {
     let idx = (((state as u32) << 4) | (nibble & 0x0F)) & 0x0FFF;
     let packed = HUFF_DECODE_TABLE_PACKED[idx];
     return HuffDecode {

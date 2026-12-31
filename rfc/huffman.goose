@@ -37,7 +37,7 @@ struct HuffContext {
     flags:  u8 = 0x01, // HUFF_ACCEPTED at root
 }
 
-checkfree fn new_huff_context() -> HuffContext {
+abortfree fn new_huff_context() -> HuffContext {
     return HuffContext { fstate: 0, flags: rfc_internal::HUFF_ACCEPTED };
 }
 
@@ -47,7 +47,7 @@ checkfree fn new_huff_context() -> HuffContext {
 // Example:
 //   src = [0x9C, 0xC5], dst_len = 0, is_final = true
 //   returns: written = 3, ok = true
-checkfree fn huff_decode_step(
+abortfree fn huff_decode_step(
     ctx:      HuffContext&,
     dst:      u8[:],
     dst_len:  u64,
@@ -120,7 +120,7 @@ struct HuffBitState {
 
 // Decodes one RFC 7541 Appendix B symbol from MSB-aligned `st.bitbuf` via canonical length tables.
 // Handles >= 13-bit codes and short EOF tails; rejects EOS (0x3FFFFFFF) and truncated prefixes.
-checkfree fn huff_decode_canon_one(
+abortfree fn huff_decode_canon_one(
     src: const u8[:],
     dst: u8[:],
     st:  HuffBitState&,
@@ -163,7 +163,7 @@ checkfree fn huff_decode_canon_one(
 }
 
 // Finishes decoding remaining input bytes and validates RFC 7541 Section 5.2 all-1s <= 7-bit padding.
-checkfree fn huff_decode_packed_tail(
+abortfree fn huff_decode_packed_tail(
     src: const u8[:],
     dst: u8[:],
     st:  HuffBitState&,
@@ -216,7 +216,7 @@ checkfree fn huff_decode_packed_tail(
 // Decodes up to 4 `HUFF_FAST12` lookups (4..8 output bytes) from a 64-bit MSB bit-reservoir.
 // Requires `bitbuf` to hold >= 48 valid MSB bits and `out_idx <= dst.len - 8`.
 // Advances `out_idx` and `bitpos`; returns true if a >= 13-bit canonical symbol was reached.
-checkfree inline fn huff_decode_4x_fast12(
+abortfree inline fn huff_decode_4x_fast12(
     dst:     u8[:],
     out_idx: i64&,
     bitpos:  i64&,
@@ -282,7 +282,7 @@ checkfree inline fn huff_decode_4x_fast12(
 }
 
 // Cold canonical fallback for >= 13-bit codes encountered during the 64-bit fast decode loop.
-checkfree fn huff_decode_canon_at(
+abortfree fn huff_decode_canon_at(
     src:     const u8[:],
     dst:     u8[:],
     bitpos:  i64,
@@ -306,7 +306,7 @@ checkfree fn huff_decode_canon_at(
 }
 
 // Cold tail entry used only when the output buffer nears capacity with > 64 unread wire bits.
-checkfree fn huff_decode_tail_from_bitpos(
+abortfree fn huff_decode_tail_from_bitpos(
     src:     const u8[:],
     dst:     u8[:],
     bitpos:  i64,
@@ -325,7 +325,7 @@ checkfree fn huff_decode_tail_from_bitpos(
 
 // Drains the final <= 64 bits via 1-padded `HUFF_FAST12` lookups (RFC 7541 Appendix B has no
 // all-1s prefix shorter than 30-bit EOS, so 1-padding low unused bits is exact for all <= 12-bit codes).
-checkfree inline fn huff_decode_fast_eof(
+abortfree inline fn huff_decode_fast_eof(
     src:     const u8[:],
     dst:     u8[:],
     out_idx: i64,
@@ -369,7 +369,7 @@ checkfree inline fn huff_decode_fast_eof(
 // Example:
 //   src = [0x9C, 0xC5], dst = [0; 4]
 //   returns: 3 (with dst[..3] = "www")
-checkfree fn huff_decode_packed(src: const u8[:], dst: u8[:]) -> i64 {
+abortfree fn huff_decode_packed(src: const u8[:], dst: u8[:]) -> i64 {
     let s_len = src.len;
     let d_len = dst.len;
     guard s_len >= 0 && d_len >= 0 && s_len <= 0x0FFFFFFFFFFFFFFF else { return -1; }
@@ -478,7 +478,7 @@ fn huff_decode_bytes(src: const u8[:], out: u8[>..]&) -> bool {
 }
 
 // Calculates the exact Huffman-encoded byte length of an uncompressed string.
-checkfree fn huff_encoded_byte_len(src: const u8[:]) -> u64 {
+abortfree fn huff_encoded_byte_len(src: const u8[:]) -> u64 {
     let n = src.len;
     var s0: i64 = 0;
     var s1: i64 = 0;
@@ -557,7 +557,7 @@ fn huff_encode_bytes<B>(src: const u8[:], out: B&) -> bool {
 // Single-pass speculative Huffman encoder for short literals (`1 <= raw.len <= 63`).
 // Writes `[0x80 | hlen]` + Huffman payload into `hbuf[..wire_len]` when `hlen < raw.len`;
 // aborts early and returns 0 when raw octets are at least as short.
-checkfree fn huff_encode_short_literal(raw: const u8[:], hbuf: u8[64]&) -> i64 {
+abortfree fn huff_encode_short_literal(raw: const u8[:], hbuf: u8[64]&) -> i64 {
     let rlen = raw.len;
     guard rlen > 0 && rlen <= 63 else { return 0; }
     var slen: i64 = 1;
@@ -613,7 +613,7 @@ checkfree fn huff_encode_short_literal(raw: const u8[:], hbuf: u8[64]&) -> i64 {
 // Example:
 //   src = [0x0A], offset = 0, prefix_bits = 5
 //   returns: val = 10, next_offset = 1, ok = true
-checkfree fn hpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) -> u64, u64, bool {
+abortfree fn hpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) -> u64, u64, bool {
     let off_i = offset as i64;
     guard off_i >= 0 && off_i < src.len else { return 0, offset, false; }
     guard prefix_bits >= 1 && prefix_bits <= 8 else { return 0, offset, false; }

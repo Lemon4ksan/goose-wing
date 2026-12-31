@@ -42,7 +42,7 @@ const CONNECT_STATUS_NAMES: const u8[:][17] = [
     "internal", "unavailable", "data_loss", "unauthenticated",
 ];
 
-checkfree fn connect_status_name(code: grpc::StatusCode) -> const u8[:] {
+abortfree fn connect_status_name(code: grpc::StatusCode) -> const u8[:] {
     let idx = grpc::status_to_code(code) as i64;
     return if idx < 17 { CONNECT_STATUS_NAMES[idx] } else { "unknown" };
 }

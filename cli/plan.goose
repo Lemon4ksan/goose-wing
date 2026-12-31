@@ -293,7 +293,7 @@ root struct CliPlan {
 }
 
 // Returns the byte slice addressed by `sp` inside `arena`, or empty on out-of-bounds.
-checkfree inline fn span_view(arena: const u8[:], sp: TextSpan) -> const u8[:] {
+abortfree inline fn span_view(arena: const u8[:], sp: TextSpan) -> const u8[:] {
     let off = sp.off;
     let n = sp.len;
     let alen = arena.len;

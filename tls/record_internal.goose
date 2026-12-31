@@ -25,7 +25,7 @@ namespace rfc = wing_rfc;
 namespace tls = wing_tls;
 
 // Non-inline 32B stack-bounce copy so GCC `-O2` SROA lowers public record copies to SSE2 `movdqu`.
-checkfree fn tls_record_copy_span(dst: u8[:], src: const u8[:]) {
+abortfree fn tls_record_copy_span(dst: u8[:], src: const u8[:]) {
     let n = src.len;
     guard n > 0 && n <= dst.len else { return; }
     var blk: u8[32] = [0; 32];
@@ -44,7 +44,7 @@ checkfree fn tls_record_copy_span(dst: u8[:], src: const u8[:]) {
 }
 
 // Writes the 5-byte TLSCiphertext outer header directly into `dst[..5]` (RFC 8446 Section 5.2).
-checkfree inline fn write_tls13_record_header(dst: u8[:], enc_u16: u16) {
+abortfree inline fn write_tls13_record_header(dst: u8[:], enc_u16: u16) {
     guard dst.len >= 5 else { return; }
     dst[0] = rfc::TLS_CONTENT_APPLICATION_DATA;
     dst[1] = (rfc::TLS_LEGACY_VERSION_1_2 >> 8) as u8;
@@ -333,18 +333,18 @@ fn record_decrypt_prepared_into(
     return tls::record_decrypt_into(cipher_suite, key, iv, seq_num, record_header, record_payload, out_plaintext);
 }
 
-checkfree inline fn tls_be_u16_head(s: const u8[:]) -> u16 {
+abortfree inline fn tls_be_u16_head(s: const u8[:]) -> u16 {
     if s.len < 2 { return 0; }
     return ((s[0] as u16) << 8) | s[1];
 }
 
-checkfree inline fn tls_be_u24_head(s: const u8[:]) -> u32 {
+abortfree inline fn tls_be_u24_head(s: const u8[:]) -> u32 {
     if s.len < 3 { return 0; }
     let hi = tls_be_u16_head(s) as u32;
     return (hi << 8) | s[2];
 }
 
-checkfree inline fn tls_be_u32_head(s: const u8[:]) -> u32 {
+abortfree inline fn tls_be_u32_head(s: const u8[:]) -> u32 {
     if s.len < 4 { return 0; }
     let hi = tls_be_u16_head(s) as u32;
     let lo = tls_be_u16_head(s[2..]) as u32;
@@ -352,7 +352,7 @@ checkfree inline fn tls_be_u32_head(s: const u8[:]) -> u32 {
 }
 
 // RFC 9000 Section 19.6: CRYPTO Frames - Validates 62-bit varint offset and computes end offset.
-checkfree fn quic_crypto_frame_end(offset: u64, data_len: i64) -> u64, bool {
+abortfree fn quic_crypto_frame_end(offset: u64, data_len: i64) -> u64, bool {
     if offset > rfc::QUIC_VARINT_MAX || data_len < 0 { return 0, false; }
     let end_offset = offset + (data_len as u64);
     if end_offset < offset || end_offset > rfc::QUIC_VARINT_MAX { return 0, false; }
@@ -360,13 +360,13 @@ checkfree fn quic_crypto_frame_end(offset: u64, data_len: i64) -> u64, bool {
 }
 
 // Computes a validated non-negative stream offset span (`hi - lo`) for RFC 9000 Section 7.5 bounds.
-checkfree fn quic_crypto_offset_delta(hi: u64, lo: u64) -> u64, bool {
+abortfree fn quic_crypto_offset_delta(hi: u64, lo: u64) -> u64, bool {
     if hi < lo { return 0, false; }
     return hi - lo, true;
 }
 
 // Computes remaining contiguous free capacity in `QuicCryptoStream.buf`.
-checkfree inline fn quic_crypto_buf_free_bytes(buf: const u8[..16384]&) -> u64 {
+abortfree inline fn quic_crypto_buf_free_bytes(buf: const u8[..16384]&) -> u64 {
     if buf.len < 0 || buf.len > buf.cap { return 0; }
     return (buf.cap as u64) - (buf.len as u64);
 }
@@ -377,7 +377,7 @@ checkfree inline fn quic_crypto_buf_append(buf: u8[..16384]&, src: const u8[:]) 
     return true;
 }
 
-checkfree fn quic_ooo_ring_write(ring: u8[4096]&, stream_off: u64, src: const u8[:]) -> bool {
+abortfree fn quic_ooo_ring_write(ring: u8[4096]&, stream_off: u64, src: const u8[:]) -> bool {
     guard src.len >= 0 && src.len <= tls::QUIC_CRYPTO_OOO_WINDOW_BYTES else { return false; }
     if src.len == 0 { return true; }
     let start = (stream_off & tls::QUIC_CRYPTO_OOO_MASK) as i64;
@@ -420,7 +420,7 @@ checkfree fn quic_ooo_ring_drain_to_buf(
     return true;
 }
 
-checkfree fn quic_ooo_write_subrange(
+abortfree fn quic_ooo_write_subrange(
     ring:         u8[4096]&,
     frame_offset: u64,
     data:         const u8[:],
@@ -438,7 +438,7 @@ checkfree fn quic_ooo_write_subrange(
     return quic_ooo_ring_write(ring, seg_start, tail[..slice_len]);
 }
 
-checkfree fn quic_ooo_write_uncovered(
+abortfree fn quic_ooo_write_uncovered(
     stream:     tls::QuicCryptoStream&,
     offset:     u64,
     end_offset: u64,
@@ -457,7 +457,7 @@ checkfree fn quic_ooo_write_uncovered(
     return quic_ooo_write_subrange(stream.ooo_ring, offset, data, cur, end_offset);
 }
 
-checkfree fn quic_ooo_replace_ranges(
+abortfree fn quic_ooo_replace_ranges(
     ranges: tls::QuicCryptoOooRange[..16]&,
     first:  i64,
     after:  i64,
@@ -480,7 +480,7 @@ checkfree fn quic_ooo_replace_ranges(
     return true;
 }
 
-checkfree fn quic_ooo_find_merge_span(
+abortfree fn quic_ooo_find_merge_span(
     ranges:     const tls::QuicCryptoOooRange[..16]&,
     offset:     u64,
     end_offset: u64,
@@ -509,7 +509,7 @@ checkfree fn quic_ooo_find_merge_span(
 
 // RFC 9000 Section 7.5: Cryptographic Message Buffering - Stages an out-of-order CRYPTO range
 // into `stream.ooo_ring` and merges touching/overlapping intervals in `stream.ooo_ranges`.
-checkfree fn quic_crypto_stage_ooo(
+abortfree fn quic_crypto_stage_ooo(
     stream:     tls::QuicCryptoStream&,
     offset:     u64,
     end_offset: u64,

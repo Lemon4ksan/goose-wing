@@ -154,7 +154,7 @@ inline fn prepare_table_for_entry(tbl: http3::QpackTable&, cost: u64, raw_len: u
 }
 
 // RFC 9204 Section 4.5.4: Literal Field Line with Name Reference - Reads only the field name in O(1).
-checkfree fn qpack_lookup_name_absolute(tbl: const http3::QpackTable&, abs_idx: u64) -> const u8[:], bool {
+abortfree fn qpack_lookup_name_absolute(tbl: const http3::QpackTable&, abs_idx: u64) -> const u8[:], bool {
     let n = tbl.entries.len;
     guard n > 0 else { return "", false; }
     let first_abs = tbl.entries[0].abs_index;
@@ -173,7 +173,7 @@ checkfree fn qpack_lookup_name_absolute(tbl: const http3::QpackTable&, abs_idx: 
 
 // ---- Unacked Section & Blocked Stream Helpers ------------------------------
 
-checkfree fn find_unacked_stream_idx(tbl: const http3::QpackTable&, stream_id: u64) -> i64, bool {
+abortfree fn find_unacked_stream_idx(tbl: const http3::QpackTable&, stream_id: u64) -> i64, bool {
     for &sec, i in tbl.unacked_sections {
         if sec.stream_id == stream_id {
             return i, true;
@@ -219,7 +219,7 @@ fn qpack_count_blocked_streams(tbl: const http3::QpackTable&) -> u32 {
 
 // ---- Field Line Decoders & HeaderMap Emitter -------------------------------
 
-checkfree fn clear_h3_pseudo_headers(pseudo: http3::PseudoHeaders&, preserve_is_trailer: bool = true) {
+abortfree fn clear_h3_pseudo_headers(pseudo: http3::PseudoHeaders&, preserve_is_trailer: bool = true) {
     let keep_trailer = if preserve_is_trailer { pseudo.is_trailer } else { false };
     pseudo.method.clear();
     pseudo.scheme.clear();
