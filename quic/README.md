@@ -572,16 +572,16 @@ above plus `wing_quic_internal` routines invoked by sibling files):
 | `find_live_ep_conn` | `quic/endpoint.goose` | `wing_quic` | Internal helper find_live_ep_conn |
 | `free_ep_event_node` | `quic/endpoint.goose` | `wing_quic` | Internal helper free_ep_event_node |
 | `lookup_live_ep_idx` | `quic/server_endpoint.goose` | `wing_quic` | Internal helper lookup_live_ep_idx |
-| `zeroize_and_free_ep_conn_slot` | `quic/endpoint.goose` | `wing_quic` | and wipes connection secrets, tx_init_crypto, tx_hs_crypto, tx_zero_rtt_keys, alt_reset_token, |
+| `zeroize_and_free_ep_conn_slot` | `quic/endpoint.goose` | `wing_quic` | Zeroizes connection secrets and buffers, then releases the connection slot |
 | `zeroize_ep_creds` | `quic/endpoint.goose` | `wing_quic` | Internal helper zeroize_ep_creds |
 | `release_ep_addr_event_slot` | `quic/endpoint_api.goose` | `wing_quic` | Internal helper release_ep_addr_event_slot |
 | `alloc_ep_conn_slot` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper alloc_ep_conn_slot |
 | `apply_ep_tls_status` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper apply_ep_tls_status |
 | `build_ep_local_tp` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper build_ep_local_tp |
-| `close_ep_conn_with_error` | `quic/endpoint_conn.goose` | `wing_quic` | repeated errors do not overwrite close_reason or emit duplicate ConnectionClosed events. |
-| `discard_ep_handshake_keys_if_confirmed` | `quic/endpoint_conn.goose` | `wing_quic` | handshake_confirmed && !needs_ack_hs && tx_hs_crypto_sent >= tx_hs_crypto.len so Handshake keys |
-| `discard_ep_initial_keys` | `quic/endpoint_conn.goose` | `wing_quic` | tx_init_crypto, latches vn_processed = true, clears needs_ack_initial, and retires Initial |
-| `ep_retire_mp_path_cid` | `quic/endpoint_conn.goose` | `wing_quic` | when local_cid_retired is true, since handle_mp_retire_conn_id_frame does not unindex it) and |
+| `close_ep_conn_with_error` | `quic/endpoint_conn.goose` | `wing_quic` | Closes a connection once with an error; later errors keep the first reason and event |
+| `discard_ep_handshake_keys_if_confirmed` | `quic/endpoint_conn.goose` | `wing_quic` | Discards Handshake keys once confirmed and all Handshake CRYPTO bytes are sent |
+| `discard_ep_initial_keys` | `quic/endpoint_conn.goose` | `wing_quic` | Discards Initial keys and latches the transition on first Handshake TX or RX |
+| `ep_retire_mp_path_cid` | `quic/endpoint_conn.goose` | `wing_quic` | Retires a multipath path CID and removes it from the CID map |
 | `find_ep_conn_by_dcid` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper find_ep_conn_by_dcid |
 | `generate_ep_unique_cid` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper generate_ep_unique_cid |
 | `init_ep_conn_dgram_and_mp` | `quic/endpoint_conn.goose` | `wing_quic` | Internal helper init_ep_conn_dgram_and_mp |
