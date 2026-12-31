@@ -502,6 +502,7 @@ fn apply_ep_tls_status(
         return false;
     }
     let allow_deferred = st == tls::QuicTlsStatus.WantMore
+        || st == tls::QuicTlsStatus.NeedSniCredentials
         || (cslot.conn.role == QuicRole.Client && st != tls::QuicTlsStatus.Established);
     guard apply_ep_peer_tp_once(eslot, cslot, allow_deferred, now_ns) else { return false; }
     guard drain_ep_tls_secrets_and_crypto(cslot) else {

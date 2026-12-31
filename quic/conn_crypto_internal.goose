@@ -814,6 +814,7 @@ fn try_peer_key_update_open(
                 conn.app_space.next_traffic_secret,
                 conn.app_space.next_aead_key,
                 conn.app_space.next_aead_iv,
+                conn.app_space.use_system_crypto,
             ) else {
                 return quic_record_aead_decrypt_failure(conn, cs), false;
             }
@@ -828,6 +829,7 @@ fn try_peer_key_update_open(
         ciphertext,
         out_plaintext,
         path_id,
+        conn.app_space.use_system_crypto,
     ) else {
         return quic_record_aead_decrypt_failure(conn, cs), false;
     }
@@ -986,6 +988,7 @@ fn verify_and_decrypt_one_rtt_payload(
             ciphertext,
             out_plaintext,
             path_id,
+            conn.app_space.use_system_crypto,
         ) {
             return validate_post_decrypt_one_rtt(conn, hdr, unmasked_b0, path_id, full_pn, out_plaintext);
         }

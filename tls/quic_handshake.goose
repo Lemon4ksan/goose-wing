@@ -1377,7 +1377,10 @@ fn quic_tls_server_open(
     var nh: i64 = 0;
     if resolved_backend == TlsBackendKind.SystemOpenSsl {
         let defer_i32: i32 = if defer_sni { 1 } else { 0 };
-        nh = tls_internal::native_quic_tls_open_server(alpn_wire, local_tp, defer_i32, cert_pem, key_pem);
+        let pq_i32:    i32 = if pq_mode == QuicServerPqMode.PreferX25519Mlkem768 { 1 } else { 0 };
+        nh = tls_internal::native_quic_tls_open_server(
+            alpn_wire, local_tp, defer_i32, cert_pem, key_pem, pq_i32,
+        );
         guard nh > 0 else { return QuicTlsServer { .. }; }
     }
     var srv_cfg = ServerHandshakeConfig { .. };
@@ -1613,6 +1616,21 @@ fn quic_tls_server_set_credentials_pem(
     cert_pem: const u8[:],
     key_pem:  const u8[:],
 ) -> QuicTlsStatus {
+    tls_internal::native_tls_state_lock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+    let init_idx = lookup_live_srv_slot_idx(srv);
+    if init_idx < 0 || init_idx >= g_quic_tls_srv_slots.len {
+        tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        return QuicTlsStatus.AlertError;
+    }
+    let init_slot .= g_quic_tls_srv_slots[init_idx].value;
+    if init_slot.native_handle > 0 {
+        let st = tls_internal::native_quic_tls_set_credentials_pem(init_slot.native_handle, cert_pem, key_pem);
+        if st != tls_internal::QUIC_TLS_ST_ERROR { init_slot.has_creds = true; }
+        tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+        return native_quic_st_to_status(st);
+    }
+    tls_internal::native_tls_state_unlock(tls_internal::TLS_LOCK_ENDPOINT_SLOTS);
+
     var srv_cfg = ServerHandshakeConfig { .. };
     defer release_server_credentials(srv_cfg);
     var old_rsa_slot: i32 = -1;
@@ -1627,7 +1645,7 @@ fn quic_tls_server_set_credentials_pem(
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return QuicTlsStatus.AlertError; }
     let slot .= g_quic_tls_srv_slots[idx].value;
-    if slot.native_handle > 0 {
+    guard slot.native_handle == 0 else {
         let st = tls_internal::native_quic_tls_set_credentials_pem(slot.native_handle, cert_pem, key_pem);
         if st != tls_internal::QUIC_TLS_ST_ERROR { slot.has_creds = true; }
         return native_quic_st_to_status(st);
@@ -1781,6 +1799,7 @@ fn quic_tls_server_set_session_ticket_config(
     let idx = lookup_live_srv_slot_idx(srv);
     guard idx >= 0 && idx < g_quic_tls_srv_slots.len else { return false; }
     let slot .= g_quic_tls_srv_slots[idx].value;
+    if slot.native_handle > 0 { return !(enable_tickets || max_early_data_size > 0); }
     slot.enable_session_tickets = enable_tickets;
     slot.enable_early_data = enable_tickets && max_early_data_size > 0;
     slot.max_early_data_size = if slot.enable_early_data { max_early_data_size } else { 0 };
@@ -1850,6 +1869,13 @@ fn quic_tls_server_set_ocsp_response(srv: QuicTlsServer&, ocsp_handle: OcspStapl
         return false;
     }
     let slot .= g_quic_tls_srv_slots[idx].value;
+    if slot.native_handle > 0 {
+        if ocsp_handle.slot_idx >= 0 {
+            tls_ocsp_staple_release(ocsp_handle);
+            return false;
+        }
+        return true;
+    }
     tls_ocsp_staple_release(slot.stapled_ocsp);
     slot.stapled_ocsp = if ocsp_handle.slot_idx >= 0 { ocsp_handle } else { OcspStapleHandle { .. } };
     return true;
@@ -2774,14 +2800,15 @@ fn quic_tls_client_open_with_config(
         cfg.client_rsa_key_slot >= 0 ||
         cfg.ech_config_list.len > 0 ||
         cfg.expired_leaf_grace_sec > 0 ||
-        cfg.sni_mode == TlsSniMode.Omit;
+        cfg.sni_mode == TlsSniMode.Omit ||
+        key_share_mode == QuicClientKeyShareMode.OmitInitialShareForHrr;
     let resolved_backend, ok_b = resolve_quic_tls_backend(backend, needs_pure);
     guard ok_b else { return QuicTlsClient { .. }; }
 
+    let skip_verify = cfg.verify_mode == QuicClientVerifyMode.InsecureSkipVerify || cfg.insecure_skip_verify;
     var nh: i64 = 0;
     if resolved_backend == TlsBackendKind.SystemOpenSsl {
-        let skip_i32: i32 = if cfg.verify_mode == QuicClientVerifyMode.InsecureSkipVerify ||
-            cfg.insecure_skip_verify { 1 } else { 0 };
+        let skip_i32: i32 = if skip_verify { 1 } else { 0 };
         guard skip_i32 != 0 || (cfg.server_name.len > 0 && cfg.server_name.len < 256) else {
             return QuicTlsClient { .. };
         }
@@ -2841,7 +2868,7 @@ fn quic_tls_client_open_with_config(
     slot.client_cfg.client_rsa_key_slot = -1;
     slot.client_cfg.client_rsa_key_gen = 0;
     slot.owns_rsa_key_slot = false;
-    slot.client_cfg.insecure_skip_verify = cfg.verify_mode == QuicClientVerifyMode.InsecureSkipVerify;
+    slot.client_cfg.insecure_skip_verify = skip_verify;
     tls_internal::decode_alpn_wire_to_csv(alpn_wire, slot.alpn_csv);
 
     if cfg.client_rsa_key_slot >= 0 {

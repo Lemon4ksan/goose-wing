@@ -1188,9 +1188,14 @@ fn configure_ep_srv_tls(
         );
         return srv, srv.generation != 0;
     }
+    let srv_backend = if creds.kind == QuicEndpointCredsKind.Rpk {
+        tls::TlsBackendKind.PureGoose
+    } else {
+        eslot.tls_backend
+    };
     var srv = tls::quic_tls_server_open(
         eslot.alpn_wire[..], local_tp[..], true, "", "",
-        tls::QuicServerPqMode.PreferX25519Mlkem768, eslot.tls_backend,
+        tls::QuicServerPqMode.PreferX25519Mlkem768, srv_backend,
     );
     guard srv.generation != 0 else { return tls::QuicTlsServer { .. }, false; }
     if creds.kind == QuicEndpointCredsKind.Rpk {

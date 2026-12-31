@@ -582,11 +582,12 @@ extern fn native_quic_tls_open_client(
 ) -> i64 = "wing_quic_tls_open_client";
 
 extern fn native_quic_tls_open_server(
-    alpn_wire: const u8[:],
-    local_tp:  const u8[:],
-    defer_sni: i32,
-    cert_pem:  const u8[:],
-    key_pem:   const u8[:],
+    alpn_wire:        const u8[:],
+    local_tp:         const u8[:],
+    defer_sni:        i32,
+    cert_pem:         const u8[:],
+    key_pem:          const u8[:],
+    enable_pq_hybrid: i32,
 ) -> i64 = "wing_quic_tls_open_server";
 
 extern fn native_quic_tls_close(handle: i64) = "wing_quic_tls_close";

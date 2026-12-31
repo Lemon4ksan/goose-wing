@@ -6136,7 +6136,7 @@ quic/endpoint_rx.goose 1040 tlswing_tls::matches_ep_unvalidated_probing 1.00 0 0
 quic/endpoint_rx.goose 1051 tlswing_tls::update_ep_authenticated_peer_addr 81.00 0 0.00
 quic/endpoint_rx.goose 1094 tlswing_tls::maybe_schedule_ep_closing_close_tx 85.00 0 0.00
 quic/endpoint_rx.goose 1104 tlswing_tls::process_ep_conn_datagram 676.00 0 0.00
-quic/endpoint_rx.goose 1170 tlswing_tls::configure_ep_srv_tls 25.00 0 0.00
+quic/endpoint_rx.goose 1170 tlswing_tls::configure_ep_srv_tls 49.00 0 0.00
 quic/endpoint_rx.goose 1203 tlswing_tls::build_ep_retry_aad 1.00 0 0.00
 quic/endpoint_rx.goose 1219 tlswing_tls::seal_ep_retry_token 144.00 0 0.00
 quic/endpoint_rx.goose 1261 tlswing_tls::open_ep_retry_token 756.00 0 0.00
@@ -13071,7 +13071,7 @@ quic/server_endpoint.goose 1201 tlswing_tls::apply_peer_transport_params_once 25
 quic/server_endpoint.goose 1231 tlswing_tls::drain_tls_secrets_and_crypto 121.00 0 0.00
 quic/server_endpoint.goose 1268 tlswing_tls::queue_srv_alt_cid 36.00 0 0.00
 quic/server_endpoint.goose 1287 tlswing_tls::on_tls_handshake_established 4.00 0 0.00
-quic/server_endpoint.goose 1304 tlswing_tls::apply_tls_status 49.00 0 0.00
+quic/server_endpoint.goose 1304 tlswing_tls::apply_tls_status 64.00 0 0.00
 quic/server_endpoint.goose 1341 tlswing_tls::pump_conn_tls_crypto 36.00 0 0.00
 quic/server_endpoint.goose 1369 tlswing_tls::discard_initial_space_on_handshake 1.00 0 0.00
 quic/server_endpoint.goose 1382 tlswing_tls::discard_handshake_space_if_confirmed 16.00 0 0.00
@@ -13207,7 +13207,7 @@ tls/quic_handshake.goose 1299 tls_internalwing_tls_internal::resolve_quic_tls_ba
 tls/quic_handshake.goose 1317 tls_internalwing_tls_internal::native_quic_drain_into 94.00 0 0.00
 tls/quic_handshake.goose 1331 tls_internalwing_tls_internal::native_quic_take_secret 81.00 0 0.00
 tls/quic_handshake.goose 1353 tls_internalwing_tls_internal::native_quic_alert 16.00 0 0.00
-tls/quic_handshake.goose 1361 tls_internalwing_tls_internal::quic_tls_server_open 960.00 0 0.00
+tls/quic_handshake.goose 1361 tls_internalwing_tls_internal::quic_tls_server_open 1149.00 0 0.00
 tls/quic_handshake.goose 1435 tls_internalwing_tls_internal::quic_tls_server_close 25.00 0 0.00
 tls/quic_handshake.goose 1458 tls_internalwing_tls_internal::is_srv_hs_stage 1.00 0 0.00
 tls/quic_handshake.goose 1464 tls_internalwing_tls_internal::dispatch_srv_crypto_stage 81.00 0 0.00
@@ -13219,15 +13219,15 @@ tls/quic_handshake.goose 1549 tls_internalwing_tls_internal::quic_tls_server_pee
 tls/quic_handshake.goose 1566 tls_internalwing_tls_internal::quic_tls_server_negotiated_alpn 36.00 0 0.00
 tls/quic_handshake.goose 1583 tls_internalwing_tls_internal::quic_tls_server_selected_group 49.00 0 0.00
 tls/quic_handshake.goose 1596 tls_internalwing_tls_internal::resume_srv_pending_ch 1.00 0 0.00
-tls/quic_handshake.goose 1611 tls_internalwing_tls_internal::quic_tls_server_set_credentials_pem 144.00 0 0.00
+tls/quic_handshake.goose 1614 tls_internalwing_tls_internal::quic_tls_server_set_credentials_pem 289.00 0 0.00
 tls/quic_handshake.goose 1653 tls_internalwing_tls_internal::quic_tls_server_set_credentials_rpk 225.00 0 0.00
 tls/quic_handshake.goose 1705 tls_internalwing_tls_internal::quic_tls_server_set_credentials_rpk_pem 324.00 0 0.00
-tls/quic_handshake.goose 1774 tls_internalwing_tls_internal::quic_tls_server_set_session_ticket_config 25.00 0 0.00
+tls/quic_handshake.goose 1774 tls_internalwing_tls_internal::quic_tls_server_set_session_ticket_config 49.00 0 0.00
 tls/quic_handshake.goose 1790 tls_internalwing_tls_internal::drain_quic_tx_buf 1.00 0 0.00
 tls/quic_handshake.goose 1800 tls_internalwing_tls_internal::quic_tls_server_drain_crypto 36.00 0 0.00
 tls/quic_handshake.goose 1818 tls_internalwing_tls_internal::quic_tls_server_take_secrets 9.00 0 0.00
 tls/quic_handshake.goose 1830 tls_internalwing_tls_internal::quic_tls_server_last_alert 9.00 0 0.00
-tls/quic_handshake.goose 1841 tls_internalwing_tls_internal::quic_tls_server_set_ocsp_response 64.00 0 0.00
+tls/quic_handshake.goose 1841 tls_internalwing_tls_internal::quic_tls_server_set_ocsp_response 121.00 0 0.00
 tls/quic_handshake.goose 1858 tls_internalwing_tls_internal::generate_cli_pq_keypair 36.00 0 0.00
 tls/quic_handshake.goose 1881 tls_internalwing_tls_internal::generate_cli_p384_keypair 49.00 0 0.00
 tls/quic_handshake.goose 1903 tls_internalwing_tls_internal::generate_cli_keypair 121.00 0 0.00

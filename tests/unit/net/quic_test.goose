@@ -3896,6 +3896,82 @@ fn test_quic_system_crypto_and_tls_backend(t: lit::T&) {
             "Auto routes CtPolicy.RequireQuorum to PureGoose",
         );
         tls::quic_tls_client_close(c_ct_auto);
+
+        // Regression: OmitInitialShareForHrr requires PureGoose.
+        var hrr_cfg = tls::ClientHandshakeConfig {
+            verify_mode: tls::QuicClientVerifyMode.InsecureSkipVerify,
+            ..
+        };
+        sub.assert_true(hrr_cfg.server_name.try_set("example.com"), "set hrr_cfg server_name");
+        let c_hrr_sys = tls::quic_tls_client_open_with_config(
+            hrr_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.OmitInitialShareForHrr, tls::TlsBackendKind.SystemOnly,
+        );
+        sub.assert_eq(c_hrr_sys.generation, 0, "SystemOnly rejects OmitInitialShareForHrr");
+        var c_hrr_auto = tls::quic_tls_client_open_with_config(
+            hrr_cfg, "\x02h3", local_tp[..], rfc::GROUP_X25519,
+            tls::QuicClientKeyShareMode.OmitInitialShareForHrr, tls::TlsBackendKind.Auto,
+        );
+        sub.assert_true(c_hrr_auto.generation != 0, "Auto opens OmitInitialShareForHrr via PureGoose");
+        sub.assert_eq(
+            tls::quic_tls_client_active_backend(c_hrr_auto), tls::TlsBackendKind.PureGoose,
+            "Auto routes OmitInitialShareForHrr to PureGoose",
+        );
+        tls::quic_tls_client_close(c_hrr_auto);
+
+        // Regression: QuicEndpoint opened with Auto preserves Auto so RPK dials fall back to PureGoose.
+        let ep_auto_cfg = quic::QuicEndpointConfig {
+            tls_backend: tls::TlsBackendKind.Auto,
+            ..
+        };
+        var ep_auto, ok_ep_auto = quic::quic_endpoint_open(ep_auto_cfg);
+        sub.assert_true(ok_ep_auto, "quic_endpoint_open accepts Auto");
+        var rpk_cli_cfg = tls::ClientHandshakeConfig {
+            verify_mode: tls::QuicClientVerifyMode.VerifyRawPublicKeyAny,
+            ..
+        };
+        sub.assert_true(rpk_cli_cfg.server_name.try_set("example.com"), "set rpk_cli_cfg server_name");
+        let _rpk_cid, ok_rpk_dial = quic::quic_endpoint_dial(
+            ep_auto, "127.0.0.1", 4433, "\x02h3", rpk_cli_cfg, 1000,
+        );
+        sub.assert_true(ok_rpk_dial, "Auto endpoint dials RPK via PureGoose fallback");
+        quic::quic_endpoint_close(ep_auto);
+
+        // Regression: ticket config and OCSP stapling on PureGoose vs native QUIC-TLS server slots.
+        var s_pure = tls::quic_tls_server_open(
+            "\x02h3", local_tp[..], true, "", "", tls::QuicServerPqMode.Disabled,
+            tls::TlsBackendKind.PureGoose,
+        );
+        sub.assert_true(s_pure.generation != 0, "PureGoose server open ok");
+        sub.assert_true(
+            tls::quic_tls_server_set_session_ticket_config(s_pure, true, 1024),
+            "PureGoose accepts session ticket config",
+        );
+        sub.assert_true(
+            tls::quic_tls_server_set_ocsp_response(s_pure, tls::OcspStapleHandle { .. }),
+            "PureGoose accepts clearing OCSP staple",
+        );
+        tls::quic_tls_server_close(s_pure);
+        if tls::quic_tls_backend_available(tls::TlsBackendKind.SystemOnly) {
+            var s_nat = tls::quic_tls_server_open(
+                "\x02h3", local_tp[..], true, "", "", tls::QuicServerPqMode.Disabled,
+                tls::TlsBackendKind.SystemOnly,
+            );
+            sub.assert_true(s_nat.generation != 0, "native server open ok");
+            sub.assert_false(
+                tls::quic_tls_server_set_session_ticket_config(s_nat, true, 0),
+                "native server rejects enabling session tickets",
+            );
+            sub.assert_true(
+                tls::quic_tls_server_set_session_ticket_config(s_nat, false, 0),
+                "native server accepts disabling session tickets",
+            );
+            sub.assert_true(
+                tls::quic_tls_server_set_ocsp_response(s_nat, tls::OcspStapleHandle { .. }),
+                "native server accepts clearing OCSP staple",
+            );
+            tls::quic_tls_server_close(s_nat);
+        }
     };
 
     t.run("QUIC-SYS-02: native EVP packet crypto parity and ChaCha20 rejection") { sub =>

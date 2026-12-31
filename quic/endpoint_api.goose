@@ -59,7 +59,7 @@ fn quic_endpoint_open(cfg: const QuicEndpointConfig&) -> QuicEndpoint, bool {
         && (!cfg.enable_multipath || cfg.initial_max_path_id <= 63) else {
         return QuicEndpoint { .. }, false;
     }
-    let ep_backend, ep_use_sys, ok_b = resolve_quic_endpoint_backend(
+    let _, ep_use_sys, ok_b = resolve_quic_endpoint_backend(
         cfg.tls_backend, cfg.default_creds.kind == QuicEndpointCredsKind.Rpk,
     );
     guard ok_b else { return QuicEndpoint { .. }, false; }
@@ -91,7 +91,7 @@ fn quic_endpoint_open(cfg: const QuicEndpointConfig&) -> QuicEndpoint, bool {
         address_discovery_mode:    cfg.address_discovery_mode,
         nat_traversal_concurrency: cfg.nat_traversal_concurrency,
         default_creds:             cfg.default_creds,
-        tls_backend:               ep_backend,
+        tls_backend:               cfg.tls_backend,
         use_system_crypto:         ep_use_sys,
         ..
     };

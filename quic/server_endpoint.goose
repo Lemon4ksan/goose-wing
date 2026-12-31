@@ -1313,9 +1313,9 @@ fn apply_tls_status(
         close_conn_with_error(eslot, cslot, qerr, "tls alert", false, now_ns);
         return false;
     }
-    guard apply_peer_transport_params_once(
-        eslot, cslot, st == tls::QuicTlsStatus.WantMore, now_ns,
-    ) else {
+    let allow_deferred = st == tls::QuicTlsStatus.WantMore
+        || st == tls::QuicTlsStatus.NeedSniCredentials;
+    guard apply_peer_transport_params_once(eslot, cslot, allow_deferred, now_ns) else {
         return false;
     }
     guard drain_tls_secrets_and_crypto(cslot) else {
