@@ -1083,7 +1083,7 @@ manually.
 
 ## grpc-meta-crlf
 
-- [grpc/internal.goose:85](../../grpc/internal.goose#L85) (`is_valid_custom_metadata`):
+- [grpc/internal.goose:90](../../grpc/internal.goose#L90) (`is_valid_custom_metadata`):
   Rejects reserved keys, non-[a-z0-9._-] key bytes, and CR/LF/CTL/NUL values so
   custom metadata cannot inject gRPC-Web trailers or spoof grpc-status.
 
@@ -1129,9 +1129,14 @@ manually.
   Sizes path_buf to u8[..288] (max 258 bytes for two 128-byte segments plus
   slashes) so oversized names cannot abort.
 
+## grpc-path-traversal
+
+- [grpc/internal.goose:78](../../grpc/internal.goose#L78) (`is_valid_path_segment`):
+  Backslash and percent can alter URL path splitting or encode dot segments.
+
 ## grpc-pseudo-status
 
-- [grpc/internal.goose:265](../../grpc/internal.goose#L265) (`resolve_effective_http_status`):
+- [grpc/internal.goose:270](../../grpc/internal.goose#L270) (`resolve_effective_http_status`):
   Reads :status when headers.status_code is 0 or 200 and rejects negative codes
   before u16 cast.
 
@@ -1155,7 +1160,7 @@ manually.
 
 ## grpc-web-framing
 
-- [grpc/internal.goose:447](../../grpc/internal.goose#L447) (`parse_status_proto_field`):
+- [grpc/internal.goose:452](../../grpc/internal.goose#L452) (`parse_status_proto_field`):
   Rejects duplicate/reordered trailer frames, rolls back out on LPM overflow,
   and rejects >u32 status varints.
 

@@ -557,6 +557,34 @@ fn test_grpc_client_rpc_exchange(t: lit::T&) {
             grpc::StatusCode.InvalidArgument,
             "method containing query delimiter rejected",
         );
+        var dot_seg = grpc::CallConfig { .. };
+        let _ = dot_seg.service.try_set(".");
+        let _ = dot_seg.method.try_set("Call");
+        sub.assert_eq(
+            grpc::validate_call_config(dot_seg),
+            grpc::StatusCode.InvalidArgument,
+            "dot path segment rejected",
+        );
+        var dotdot_seg = grpc::CallConfig { .. };
+        let _ = dotdot_seg.service.try_set("pkg.Service");
+        let _ = dotdot_seg.method.try_set("..");
+        sub.assert_eq(
+            grpc::validate_call_config(dotdot_seg),
+            grpc::StatusCode.InvalidArgument,
+            "dot-dot path segment rejected",
+        );
+        let backslash_seg = grpc::new_call_config("pkg\\Svc", "Call");
+        sub.assert_eq(
+            grpc::validate_call_config(backslash_seg),
+            grpc::StatusCode.InvalidArgument,
+            "backslash in path segment rejected",
+        );
+        let percent_seg = grpc::new_call_config("pkg.Service", "%2e%2e");
+        sub.assert_eq(
+            grpc::validate_call_config(percent_seg),
+            grpc::StatusCode.InvalidArgument,
+            "percent escape in path segment rejected",
+        );
         var long_name: u8[..140] = [];
         for _ in 13 {
             long_name.append("0123456789");
@@ -598,6 +626,16 @@ fn test_grpc_client_rpc_exchange(t: lit::T&) {
         sub.assert_eq(req.url.len, 0, "failed request builder clears url");
         sub.assert_eq(req.headers.entries.len, 0, "failed request builder clears headers");
         sub.assert_eq(req.body.len, 0, "failed request builder clears body");
+
+        var traversal = grpc::CallConfig { .. };
+        let _ = traversal.service.try_set("..");
+        let _ = traversal.method.try_set("Call");
+        var traversal_req = http::new_request("POST", "https://stale.example/");
+        sub.assert_false(
+            grpc::try_build_http_request(traversal, "https://example.com/gateway", "payload", traversal_req),
+            "try_build_http_request rejects dot-dot service traversal",
+        );
+        sub.assert_eq(traversal_req.url.len, 0, "traversal config clears url");
 
         var sess = client::new_session(client::SessionConfig {
             allow_loopback_ssrf: true,

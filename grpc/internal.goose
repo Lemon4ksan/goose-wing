@@ -73,11 +73,16 @@ inline fn is_metadata_key_char(b: u8) -> bool {
 }
 
 // Validates one gRPC service or method path segment.
-// Allows ASCII 0x21..0x7E except '/', '?' and '#'; max 128 bytes.
+// Allows ASCII 0x21..0x7E except '/', '?', '#', '\\' and '%'; max 128 bytes.
+// Rejects '.' and '..' so WHATWG URL normalization cannot traverse base paths.
+// Defense(grpc-path-traversal): Backslash and percent can alter URL path splitting or encode dot segments.
 inline fn is_valid_path_segment(seg: const u8[:]) -> bool {
     guard seg.len > 0 && seg.len <= 128 else { return false; }
+    guard !seg.eq_ascii_fold(".") && !seg.eq_ascii_fold("..") else { return false; }
     for b in seg {
-        guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' else { return false; }
+        guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' && b != '\\' && b != '%' else {
+            return false;
+        }
     }
     return true;
 }
