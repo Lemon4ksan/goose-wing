@@ -62,6 +62,7 @@ fn test_virtual_keepalive_exchange() {
     assert(ok_pair);
 
     let srv_idx = async_io::spawn_h1_server_task(rt, host, srv_link);
+    assert(srv_idx);
     let cli_idx = async_io::spawn_h1_client_task(rt, host, cli_link, true, 5);
 
     var now_ns: u64 = 1000000;
@@ -94,6 +95,7 @@ fn test_fragmented_ingress_and_shutdown() {
     assert(ok_pair);
 
     let srv_idx = async_io::spawn_h1_server_task(rt, host, srv_link);
+    assert(srv_idx);
     var probe = FragmentProbeDriver { cli_link: cli_link, .. };
 
     let wire: const u8[:] = "GET /frag HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
@@ -143,7 +145,9 @@ fn test_timers_and_cooperative_cancel() {
     );
     assert(ok_pair);
     let srv_idle = async_io::spawn_h1_server_task(rt, host, srv_link);
+    assert(srv_idle);
     let t_long = async_io::spawn_timer_task(rt, host, 60000);
+    assert(t_long);
 
     let conns_mid, bufs_mid = async_io::async_conn_pool_leased();
     let frames_mid = async_io::async_frame_pools_leased();
@@ -210,6 +214,7 @@ fn test_pipelined_rx_during_flush_and_yield() {
     );
     assert(ok_pair);
     let srv_idx = async_io::spawn_h1_server_task(rt, host, srv_link);
+    assert(srv_idx);
     var probe = FragmentProbeDriver { cli_link: cli_link, .. };
 
     var filler: u8[4096] = ['A'; 4096];
@@ -248,6 +253,7 @@ fn test_pipelined_rx_during_flush_and_yield() {
     );
     assert(ok2);
     let srv2_idx = async_io::spawn_h1_server_task(rt, host, srv2);
+    assert(srv2_idx);
     var probe2 = FragmentProbeDriver { cli_link: cli2, .. };
     var unused = net_internal::UnusedHostArg {};
 
@@ -289,10 +295,10 @@ fn test_ready_queue_overflow_safety() {
     let rt = async_io::g_coro_runtime;
     defer async_io::shutdown_coro_runtime(rt, host);
 
-    var task_ids: i32[>..] = [];
+    var task_ids: async_io::TaskId[>..] = [];
     for _ in 4500 {
         let tid = async_io::spawn_h1_server_task(rt, host, core::IoLink { .. });
-        assert(tid >= 0);
+        assert(tid);
         task_ids.push(tid);
     }
     for &tid in task_ids {
@@ -321,7 +327,7 @@ fn test_task_slot_reuse_and_gen_guard() {
     var now_ns: u64 = 1000000;
     for _ in 16 {
         let tid = async_io::spawn_timer_task(rt, host, 5);
-        assert(tid >= 0);
+        assert(tid);
     }
     now_ns = goose_core::add_sat_u64(now_ns, 10000000);
     let _ = async_io::step_coro_runtime(rt, host, 0, now_ns);
@@ -332,7 +338,7 @@ fn test_task_slot_reuse_and_gen_guard() {
     for _ in 30 {
         for _ in 16 {
             let tid = async_io::spawn_timer_task(rt, host, 5);
-            assert(tid >= 0);
+            assert(tid);
         }
         now_ns = goose_core::add_sat_u64(now_ns, 10000000);
         let _ = async_io::step_coro_runtime(rt, host, 0, now_ns);
@@ -342,7 +348,7 @@ fn test_task_slot_reuse_and_gen_guard() {
     assert(rt.free_tasks.len == peak_len);
 
     let s_old = async_io::spawn_h1_server_task(rt, host, core::IoLink { .. });
-    assert(s_old >= 0);
+    assert(s_old);
     async_io::apply_task_wait(rt, host, s_old, async_io::Wait.YieldNow);
     assert(rt.ready_queue.len == 1);
     assert(async_io::cancel_coro_task(rt, host, s_old));
@@ -352,6 +358,7 @@ fn test_task_slot_reuse_and_gen_guard() {
     );
     assert(ok_pair);
     let srv_idx = async_io::spawn_h1_server_task(rt, host, srv_link);
+    assert(srv_idx);
     assert(srv_idx == s_old);
 
     var filler: u8[4096] = ['B'; 4096];
@@ -399,6 +406,7 @@ fn test_writable_hard_failure_cleanup() {
     );
     assert(ok_pair);
     let srv_idx = async_io::spawn_h1_server_task(rt, host, srv_link);
+    assert(srv_idx);
 
     var filler: u8[4096] = ['W'; 4096];
     let f_sent, f_err = core::host_send(host, srv_link, filler[..]);
@@ -440,7 +448,7 @@ fn test_closed_link_slot_reuse_safety() {
     assert(ok1);
     let srv1_slot = core::io_link_slot(srv1);
     let srv1_idx = async_io::spawn_h1_server_task(rt, host, srv1);
-    assert(srv1_idx >= 0);
+    assert(srv1_idx);
 
     async_io::apply_task_wait(rt, host, srv1_idx, async_io::Wait.YieldNow);
     assert(rt.tasks[srv1_idx].wait_kind == async_io::TaskWaitKind.YieldNow);
@@ -460,7 +468,8 @@ fn test_closed_link_slot_reuse_safety() {
     let peer_link = if core::io_link_slot(srv2) == srv1_slot { cli2 } else { srv2 };
     assert(core::io_link_slot(target_link) == srv1_slot);
     let srv2_idx = async_io::spawn_h1_server_task(rt, host, target_link);
-    assert(srv2_idx >= 0 && srv2_idx != srv1_idx);
+    assert(srv2_idx);
+    assert(srv2_idx != srv1_idx);
     assert(rt.link_to_task[srv1_slot] == srv2_idx);
 
     async_io::drain_ready_queue(rt, host);
@@ -498,6 +507,7 @@ fn test_flush_survives_peer_eof_half_close() {
     );
     assert(ok_pair);
     let srv_idx = async_io::spawn_h1_server_task(rt, host, srv_link);
+    assert(srv_idx);
     var probe = FragmentProbeDriver { cli_link: cli_link, .. };
 
     var filler: u8[4096] = ['F'; 4096];
