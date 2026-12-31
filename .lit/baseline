@@ -12795,7 +12795,7 @@ quic/conn_crypto_internal.goose 50 tls_internalwing_tls_internal::is_system_quic
 quic/conn_crypto_internal.goose 57 tls_internalwing_tls_internal::quic_random_bytes 1.00 0 0.00
 quic/conn_crypto_internal.goose 64 tls_internalwing_tls_internal::quic_hkdf_expand_label_maybe_sys 25.00 0 0.00
 quic/conn_crypto_internal.goose 85 tls_internalwing_tls_internal::quic_derive_and_install_keys 361.00 0 0.00
-quic/conn_crypto_internal.goose 148 tls_internalwing_tls_internal::quic_derive_initial_space_keys 81.00 0 0.00
+quic/conn_crypto_internal.goose 148 tls_internalwing_tls_internal::quic_derive_initial_space_keys 121.00 0 0.00
 quic/conn_crypto_internal.goose 199 tls_internalwing_tls_internal::quic_aead_confidentiality_limit 1.00 0 0.00
 quic/conn_crypto_internal.goose 207 tls_internalwing_tls_internal::quic_aead_integrity_limit 1.00 0 0.00
 quic/conn_crypto_internal.goose 215 tls_internalwing_tls_internal::quic_derive_next_key_update 196.00 0 0.00
@@ -12859,7 +12859,7 @@ quic/connection.goose 390 tls_internalwing_tls_internal::step_payload_frame 121.
 quic/connection.goose 420 tls_internalwing_tls_internal::process_payload 81.00 0 0.00
 quic/connection.goose 450 tls_internalwing_tls_internal::install_initial_keys 1.00 0 0.00
 quic/connection.goose 472 tls_internalwing_tls_internal::resolve_quic_endpoint_backend 81.00 0 0.00
-quic/connection.goose 495 tls_internalwing_tls_internal::install_tls_secret 36.00 0 0.00
+quic/connection.goose 495 tls_internalwing_tls_internal::install_tls_secret 64.00 0 0.00
 quic/connection.goose 531 tls_internalwing_tls_internal::clear_space_keys 1.00 0 0.00
 quic/connection.goose 559 tls_internalwing_tls_internal::zeroize_connection_secrets 1.00 0 0.00
 quic/connection.goose 583 tls_internalwing_tls_internal::is_valid_quic_cipher_key_lens 36.00 0 0.00

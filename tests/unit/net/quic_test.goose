@@ -4058,7 +4058,7 @@ fn test_quic_system_crypto_and_tls_backend(t: lit::T&) {
         sub.assert_false(
             quic_internal::quic_derive_and_install_keys(
                 chacha_space, chacha_sec[..], rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256,
-                rfc::QUIC_VERSION_1, true, true,
+                rfc::QUIC_VERSION_1, true, quic_internal::QuicKeyCryptoMode.System,
             ),
             "ChaCha20 key derivation rejected under system crypto",
         );

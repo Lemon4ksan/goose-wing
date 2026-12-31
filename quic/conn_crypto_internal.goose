@@ -79,17 +79,22 @@ inline fn quic_hkdf_expand_label_maybe_sys(
     return tls_internal::hkdf_expand_label(hash_id, secret, label, ctx, length, out);
 }
 
+enum QuicKeyCryptoMode {
+    PureGoose,
+    System,
+}
+
 // Derives AEAD key, IV, and Header Protection key from `secret` and installs them into `space`
 // (RFC 9001 Section 5.1, RFC 9369 Section 3.3.2).
 fn quic_derive_and_install_keys(
-    space:             quic::PnSpaceState&,
-    secret:            const u8[:],
-    cipher_suite:      u16,
-    version:           u32,
-    keep_app_secret:   bool,
-    use_system_crypto: bool = false,
+    space:           quic::PnSpaceState&,
+    secret:          const u8[:],
+    cipher_suite:    u16,
+    version:         u32,
+    keep_app_secret: bool,
+    crypto_mode:     QuicKeyCryptoMode = QuicKeyCryptoMode.PureGoose,
 ) -> bool {
-    let sys = use_system_crypto || space.use_system_crypto;
+    let sys = crypto_mode == QuicKeyCryptoMode.System || space.use_system_crypto;
     let prefix = rfc::quic_hkdf_label_prefix(version);
     guard prefix.len > 0 && is_supported_quic_cipher_suite(cipher_suite) else { return false; }
     guard !sys || is_system_quic_cipher_suite(cipher_suite) else { return false; }
@@ -178,19 +183,20 @@ fn quic_derive_initial_space_keys(
             return false;
         }
 
+    let mode = if use_system_crypto { QuicKeyCryptoMode.System } else { QuicKeyCryptoMode.PureGoose };
     if role == quic::QuicRole.Client {
         return quic_derive_and_install_keys(
-            tx_space, client_secret[..], 0x1301, version, false, use_system_crypto,
+            tx_space, client_secret[..], 0x1301, version, false, mode,
         )
             && quic_derive_and_install_keys(
-                rx_space, server_secret[..], 0x1301, version, false, use_system_crypto,
+                rx_space, server_secret[..], 0x1301, version, false, mode,
             );
     }
     return quic_derive_and_install_keys(
-        rx_space, client_secret[..], 0x1301, version, false, use_system_crypto,
+        rx_space, client_secret[..], 0x1301, version, false, mode,
     )
         && quic_derive_and_install_keys(
-            tx_space, server_secret[..], 0x1301, version, false, use_system_crypto,
+            tx_space, server_secret[..], 0x1301, version, false, mode,
         );
 }
 

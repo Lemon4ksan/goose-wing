@@ -499,28 +499,29 @@ fn install_tls_secret(
     secret:       const u8[:],
     cipher_suite: u16,
 ) -> bool {
+    let mode = if conn.use_system_crypto {
+        quic_internal::QuicKeyCryptoMode.System
+    } else {
+        quic_internal::QuicKeyCryptoMode.PureGoose
+    };
     if level == tls::QuicTlsLevel.Handshake {
         if is_read {
             return quic_internal::quic_derive_and_install_keys(
-                conn.handshake_space, secret, cipher_suite, conn.version, false,
-                conn.use_system_crypto,
+                conn.handshake_space, secret, cipher_suite, conn.version, false, mode,
             );
         }
         return quic_internal::quic_derive_and_install_keys(
-            conn.tx_handshake_space, secret, cipher_suite, conn.version, false,
-            conn.use_system_crypto,
+            conn.tx_handshake_space, secret, cipher_suite, conn.version, false, mode,
         );
     }
     if level == tls::QuicTlsLevel.Application {
         if is_read {
             return quic_internal::quic_derive_and_install_keys(
-                conn.app_space, secret, cipher_suite, conn.version, true,
-                conn.use_system_crypto,
+                conn.app_space, secret, cipher_suite, conn.version, true, mode,
             );
         }
         return quic_internal::quic_derive_and_install_keys(
-            conn.tx_app_space, secret, cipher_suite, conn.version, true,
-            conn.use_system_crypto,
+            conn.tx_app_space, secret, cipher_suite, conn.version, true, mode,
         );
     }
     return false;

@@ -6224,6 +6224,7 @@ typedef struct {
     int ossl35_tx_level;
     int ossl35_rx_level;
     int rx_rcd_active;
+    int rx_rcd_level;
     size_t rx_rcd_len;
     uint16_t cipher_suite;
     uint16_t selected_group;
@@ -6373,6 +6374,7 @@ static int quic_m2_crypto_recv_rcd(void *ssl, const unsigned char **buf, size_t 
     *buf = s->rx_stage[lvl].data;
     *bytes_read = s->rx_stage[lvl].len;
     s->rx_rcd_active = 1;
+    s->rx_rcd_level = lvl;
     s->rx_rcd_len = s->rx_stage[lvl].len;
     return 1;
 }
@@ -6381,12 +6383,13 @@ static int quic_m2_crypto_release_rcd(void *ssl, size_t bytes_read, void *arg) {
     (void)ssl;
     wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
     if (s == NULL) return 0;
-    int lvl = s->ossl35_rx_level;
+    int lvl = s->rx_rcd_active ? s->rx_rcd_level : s->ossl35_rx_level;
     if (lvl < 0 || lvl > 3) return 0;
     if (bytes_read > 0) {
         tls_buf_consume(&s->rx_stage[lvl], bytes_read);
     }
     s->rx_rcd_active = 0;
+    s->rx_rcd_level = 0;
     s->rx_rcd_len = 0;
     return 1;
 }
