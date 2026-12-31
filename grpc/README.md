@@ -160,8 +160,10 @@ struct ClientStreamOptions { .. }
 struct ClientStream { .. }
 
 fn new_call_config(service: const u8[:], method: const u8[:]) -> CallConfig
+fn validate_call_config(cfg: const CallConfig&) -> StatusCode
 fn is_success(res: const Response&) -> bool
-fn build_request_headers(cfg: const CallConfig&, host: const u8[:], scheme: const u8[:], out_headers: wing::HeaderMap&)
+fn build_request_headers(cfg: const CallConfig&, host: const u8[:], scheme: const u8[:], out_headers: wing::HeaderMap&) -> bool
+fn try_build_http_request(cfg: const CallConfig&, base_url: const u8[:], serialized_msg: const u8[:], out_req: wing::Request&) -> bool
 fn build_http_request(cfg: const CallConfig&, base_url: const u8[:], serialized_msg: const u8[:], out_req: wing::Request&)
 fn parse_unary_response(res_headers: const wing::HeaderMap&, res_trailers: const wing::HeaderMap&, body: const u8[:], is_web: bool, out_resp: Response&) -> bool
 fn parse_status_code(status_val: const u8[:]) -> u32
@@ -181,7 +183,12 @@ fn close_client_stream(session: wing::Session&, stream: ClientStream&)
 
 `CallConfig` specifies the target service, method, timeout, compression (`gzip`,
 `deflate`, or `zstd`), gRPC-Web mode (`is_web`, `is_web_text`), and custom
-metadata headers. `unary_call` executes a unary exchange over `wing::Session`.
+metadata headers. `validate_call_config` rejects malformed service or method
+path segments with `InvalidArgument` and unsupported compression encodings
+with `Unimplemented`. `new_call_config` leaves both path fields empty when
+validation fails instead of truncating them. `try_build_http_request` keeps
+request output transactional and clears url, headers, and body on failure.
+`unary_call` executes a unary exchange over `wing::Session`.
 `ClientStream` supports both offline LPM chunk assembly (`write_stream_message`,
 `feed_stream_chunk`, `read_stream_message`) and live HTTP/2 streaming sessions
 (`open_client_stream`, `send_stream_message`, `close_send_stream`,

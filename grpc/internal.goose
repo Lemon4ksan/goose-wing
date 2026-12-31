@@ -72,6 +72,16 @@ inline fn is_metadata_key_char(b: u8) -> bool {
     return (b >= 'a' && b <= 'z') || goose_core::is_ascii_digit(b) || b == '-' || b == '_' || b == '.';
 }
 
+// Validates one gRPC service or method path segment.
+// Allows ASCII 0x21..0x7E except '/', '?' and '#'; max 128 bytes.
+inline fn is_valid_path_segment(seg: const u8[:]) -> bool {
+    guard seg.len > 0 && seg.len <= 128 else { return false; }
+    for b in seg {
+        guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' else { return false; }
+    }
+    return true;
+}
+
 // Defense(grpc-meta-crlf): Rejects reserved keys, non-[a-z0-9._-] key bytes, and CR/LF/CTL/NUL
 // values so custom metadata cannot inject gRPC-Web trailers or spoof grpc-status.
 fn is_valid_custom_metadata(key: const u8[:], val: const u8[:]) -> bool {
@@ -88,6 +98,76 @@ fn is_valid_custom_metadata(key: const u8[:], val: const u8[:]) -> bool {
         guard v == '\t' || (v >= 0x20 && v <= 0x7E) || v >= 0x80 else { return false; }
     }
     return true;
+}
+
+fn append_call_content_type_headers(
+    cfg:         const grpc::CallConfig&,
+    out_headers: http::HeaderMap&,
+) -> bool {
+    if cfg.is_web_text {
+        return out_headers.append_header("content-type", rfc::GRPC_WEB_TEXT_PROTO)
+            && out_headers.append_header("accept", rfc::GRPC_WEB_TEXT_PROTO);
+    }
+    if cfg.is_web {
+        return out_headers.append_header("content-type", rfc::GRPC_WEB_CONTENT_TYPE_PROTO);
+    }
+    return out_headers.append_header("content-type", rfc::GRPC_CONTENT_TYPE_PROTO);
+}
+
+fn append_call_metadata_headers(
+    cfg:         const grpc::CallConfig&,
+    out_headers: http::HeaderMap&,
+) -> bool {
+    for &m in cfg.metadata {
+        if is_valid_custom_metadata(m.key[..], m.value[..]) {
+            guard out_headers.append_header(m.key[..], m.value[..]) else { return false; }
+        }
+    }
+    return true;
+}
+
+// Validates the call config and builds a unary HTTP request, filling out_resp on failure.
+fn prepare_unary_call_request(
+    cfg:         const grpc::CallConfig&,
+    base_url:    const u8[:],
+    request_msg: const u8[:],
+    out_resp:    grpc::Response&,
+    out_req:     http::Request&,
+) -> bool {
+    let cfg_st = grpc::validate_call_config(cfg);
+    if cfg_st != grpc::StatusCode.Ok {
+        out_resp.status = cfg_st;
+        let msg = if cfg_st == grpc::StatusCode.Unimplemented {
+            "Unsupported gRPC compression encoding"
+        } else {
+            "Invalid gRPC service or method"
+        };
+        let _ = out_resp.message.try_set(msg);
+        return false;
+    }
+    if !cfg.try_build_http_request(base_url, request_msg, out_req) {
+        out_resp.status = grpc::StatusCode.Unimplemented;
+        let _ = out_resp.message.try_set("Failed to encode gRPC request payload");
+        return false;
+    }
+    return true;
+}
+
+// Applies resolved request compression to a stream, disabling unsupported encodings.
+fn apply_client_stream_compression(
+    stream:   grpc::ClientStream&,
+    use_comp: bool,
+    comp_enc: const u8[:],
+) {
+    let enc, is_comp = grpc::resolve_client_compression(use_comp, comp_enc);
+    stream.use_compression = is_comp;
+    if is_comp {
+        guard is_compressed_grpc_encoding(enc)
+            && stream.compression_encoding.try_set(enc) else {
+            stream.status = grpc::StatusCode.Unimplemented;
+            stream.is_active = false;
+        }
+    }
 }
 
 // Parses a gRPC-Web `grpc-status` trailer value into `out_status` and flags.

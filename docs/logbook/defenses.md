@@ -510,7 +510,7 @@ manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:1043](../../grpc/client.goose#L1043):
+- [grpc/client.goose:1047](../../grpc/client.goose#L1047):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -1059,13 +1059,13 @@ manually.
 
 ## grpc-ka-nonblocking-poll
 
-- [grpc/client.goose:1319](../../grpc/client.goose#L1319):
+- [grpc/client.goose:1323](../../grpc/client.goose#L1323):
   Never return 0 to recv_slice because blocking TCP sockets treat timeout_ms ==
   0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
 
 ## grpc-lpm-min-len
 
-- [grpc/server_internal.goose:657](../../grpc/server_internal.goose#L657) (`decode_and_validate_single_lpm`):
+- [grpc/server_internal.goose:649](../../grpc/server_internal.goose#L649) (`decode_and_validate_single_lpm`):
   Rejects request bodies shorter than the 5-byte LPM header with InvalidArgument
   so empty RPC bodies are not accepted as valid frames.
 
@@ -1083,7 +1083,7 @@ manually.
 
 ## grpc-meta-crlf
 
-- [grpc/internal.goose:75](../../grpc/internal.goose#L75) (`is_valid_custom_metadata`):
+- [grpc/internal.goose:85](../../grpc/internal.goose#L85) (`is_valid_custom_metadata`):
   Rejects reserved keys, non-[a-z0-9._-] key bytes, and CR/LF/CTL/NUL values so
   custom metadata cannot inject gRPC-Web trailers or spoof grpc-status.
 
@@ -1101,7 +1101,7 @@ manually.
 
 ## grpc-mux-sibling-iso
 
-- [grpc/client.goose:1941](../../grpc/client.goose#L1941):
+- [grpc/client.goose:1942](../../grpc/client.goose#L1942):
   Mark retiring connections no_new_exchanges and release this stream slot so
   active sibling streams keep their socket and queued mux headers.
 
@@ -1125,19 +1125,19 @@ manually.
 
 ## grpc-path-cap
 
-- [grpc/client.goose:114](../../grpc/client.goose#L114) (`build_request_headers`):
+- [grpc/client.goose:134](../../grpc/client.goose#L134) (`build_request_headers`):
   Sizes path_buf to u8[..288] (max 258 bytes for two 128-byte segments plus
   slashes) so oversized names cannot abort.
 
 ## grpc-pseudo-status
 
-- [grpc/internal.goose:185](../../grpc/internal.goose#L185) (`resolve_effective_http_status`):
+- [grpc/internal.goose:265](../../grpc/internal.goose#L265) (`resolve_effective_http_status`):
   Reads :status when headers.status_code is 0 or 200 and rejects negative codes
   before u16 cast.
 
 ## grpc-server-path-cap
 
-- [grpc/server_internal.goose:67](../../grpc/server_internal.goose#L67) (`register_method`):
+- [grpc/server_internal.goose:59](../../grpc/server_internal.goose#L59) (`register_method`):
   Guards service/method <= 128 bytes via try_set before assembling full_path in
   u8[..260], preventing registration aborts.
 
@@ -1155,7 +1155,7 @@ manually.
 
 ## grpc-web-framing
 
-- [grpc/internal.goose:367](../../grpc/internal.goose#L367) (`parse_status_proto_field`):
+- [grpc/internal.goose:447](../../grpc/internal.goose#L447) (`parse_status_proto_field`):
   Rejects duplicate/reordered trailer frames, rolls back out on LPM overflow,
   and rejects >u32 status varints.
 

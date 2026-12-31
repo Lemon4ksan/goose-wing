@@ -426,7 +426,10 @@ fn test_grpc_client_rpc_exchange(t: lit::T&) {
         cfg.timeout_ms = 5000;
 
         var h2_headers = http::HeaderMap { .. };
-        grpc::build_request_headers(cfg, "grpc.example.com", "https", h2_headers);
+        sub.assert_true(
+            grpc::build_request_headers(cfg, "grpc.example.com", "https", h2_headers),
+            "build_request_headers accepts valid call config",
+        );
 
         sub.assert_bytes_eq(http::get_header(h2_headers, ":method"), "POST", ":method is POST");
         sub.assert_bytes_eq(http::get_header(h2_headers, ":scheme"), "https", ":scheme is https");
@@ -527,6 +530,95 @@ fn test_grpc_client_rpc_exchange(t: lit::T&) {
         sub.assert_bytes_eq(s_msg[..], "Server Event 2", "Event 2 matches");
 
         sub.assert_false(grpc::read_stream_message(client_stream, s_msg, s_comp), "No more messages");
+    };
+
+    t.run("6. CallConfig Validation Rejects Malformed Service, Method & Compression") { sub =>
+        let valid = grpc::new_call_config("pkg.Service", "Call");
+        sub.assert_eq(
+            grpc::validate_call_config(valid),
+            grpc::StatusCode.Ok,
+            "valid service and method accepted",
+        );
+        let empty_service = grpc::new_call_config("", "Call");
+        sub.assert_eq(
+            grpc::validate_call_config(empty_service),
+            grpc::StatusCode.InvalidArgument,
+            "empty service rejected",
+        );
+        let bad_service = grpc::new_call_config("pkg/Svc", "Call");
+        sub.assert_eq(
+            grpc::validate_call_config(bad_service),
+            grpc::StatusCode.InvalidArgument,
+            "service containing slash rejected",
+        );
+        let bad_method = grpc::new_call_config("pkg.Service", "Call?x");
+        sub.assert_eq(
+            grpc::validate_call_config(bad_method),
+            grpc::StatusCode.InvalidArgument,
+            "method containing query delimiter rejected",
+        );
+        var long_name: u8[..140] = [];
+        for _ in 13 {
+            long_name.append("0123456789");
+        }
+        let oversized = grpc::new_call_config(long_name[..], "Call");
+        sub.assert_eq(
+            grpc::validate_call_config(oversized),
+            grpc::StatusCode.InvalidArgument,
+            "oversized service is not truncated into a valid path",
+        );
+
+        var unsupported = grpc::new_call_config("pkg.Service", "Call");
+        unsupported.use_compression = true;
+        let _ = unsupported.compression_encoding.try_set("snappy");
+        sub.assert_eq(
+            grpc::validate_call_config(unsupported),
+            grpc::StatusCode.Unimplemented,
+            "unsupported compression encoding rejected",
+        );
+    };
+
+    t.run("7. Invalid Config Fails Request Builders & Unary Call Before Transport") { sub =>
+        let invalid = grpc::new_call_config("", "Call");
+
+        var headers = http::HeaderMap { .. };
+        sub.assert_false(
+            grpc::build_request_headers(invalid, "example.com", "https", headers),
+            "build_request_headers rejects invalid config",
+        );
+        sub.assert_eq(headers.entries.len, 0, "invalid config emits no headers");
+
+        var req = http::new_request("POST", "https://stale.example/");
+        http::append_header(req.headers, "x-stale", "1");
+        req.body.append("stale");
+        sub.assert_false(
+            grpc::try_build_http_request(invalid, "https://example.com", "payload", req),
+            "try_build_http_request rejects invalid config",
+        );
+        sub.assert_eq(req.url.len, 0, "failed request builder clears url");
+        sub.assert_eq(req.headers.entries.len, 0, "failed request builder clears headers");
+        sub.assert_eq(req.body.len, 0, "failed request builder clears body");
+
+        var sess = client::new_session(client::SessionConfig {
+            allow_loopback_ssrf: true,
+            ..
+        });
+        defer sess.close();
+        var resp = grpc::Response { .. };
+        sub.assert_false(
+            grpc::unary_call(sess, "https://example.com", invalid, "payload", resp),
+            "unary_call rejects invalid config before dialing",
+        );
+        sub.assert_eq(resp.status, grpc::StatusCode.InvalidArgument, "unary_call reports InvalidArgument");
+        sub.assert_bytes_eq(resp.message[..], "Invalid gRPC service or method", "unary_call describes config error");
+
+        var stream = grpc::new_client_stream(1, grpc::ClientStreamOptions {
+            use_compression:      true,
+            compression_encoding: "snappy",
+            ..
+        });
+        sub.assert_false(stream.is_active, "stream with unsupported compression is inactive");
+        sub.assert_eq(stream.status, grpc::StatusCode.Unimplemented, "stream reports Unimplemented");
     };
 }
 
