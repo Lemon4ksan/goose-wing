@@ -720,7 +720,7 @@ fn try_overwrite_single_header_in_place(
     is_sensitive: bool,
 ) -> bool {
     let idx = find_first_header_index(map, "", name);
-    guard idx >= 0 && idx < map.entries.len else { return false; }
+    guard idx >= 0 else { return false; }
     let e = map.entries[idx];
     guard e.next_idx == 0xFF && e.reserved == http::HEADER_SRC_STACK else { return false; }
     let old_val_begin = e.values_begin;
@@ -789,8 +789,8 @@ fn prev_matches_custom_entry(
     name_i:           const u8[:],
     unresolved_arena: bool,
     spill_raw:        const u8[:],
-) -> bool {
-    guard prev_i >= 0 && prev_i < map.entries.len else { return false; }
+) -> bool
+    requires prev_i >= 0 && prev_i < map.entries.len {
     guard map.entries[prev_i].name_hash == hname else { return false; }
     if unresolved_arena {
         return map.entries[prev_i].reserved == http::HEADER_SRC_ARENA;
@@ -848,7 +848,8 @@ fn find_first_header_index(
     map:  const http::HeaderMap&,
     raw:  const u8[:],
     name: const u8[:],
-) -> i64 {
+) -> at: i64
+    ensures at >= -1 && at < map.entries.len {
     let slot = http::classify_well_known_slot(name);
     if slot < 63 {
         let first = map.inline_slots[slot & 63];

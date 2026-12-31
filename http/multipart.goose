@@ -769,7 +769,7 @@ fn step_stream_headers(p: MultipartStreamParser&, out_part: MultipartPart&) -> M
         return if p.eof { stream_fail(p, MultipartError.PrematureEOF) } else { MultipartStreamEvent.NeedMore };
     }
     var part_headers = HeaderMap { .. };
-    guard skip >= 0 && skip <= hdr_end && hdr_end <= p.buf.len else {
+    guard skip >= 0 && skip <= hdr_end else {
         return stream_fail(p, MultipartError.InvalidPartHeaders);
     }
     let raw_hdrs = p.buf[skip..hdr_end];
@@ -822,7 +822,7 @@ fn step_stream_body(p: MultipartStreamParser&, out_data: u8[>..]&) -> MultipartS
     let delim_pos = http_internal::find_next_boundary_delim(
         p.buf[..], 0, p.part_delim[..], p.shift_table, p.eof,
     );
-    if delim_pos >= 0 && delim_pos <= p.buf.len {
+    if delim_pos >= 0 {
         var data_end = delim_pos;
         if data_end > 0 && data_end <= p.buf.len && p.buf[data_end - 1] == '\r' {
             data_end -= 1;
