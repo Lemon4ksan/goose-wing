@@ -100,6 +100,83 @@ fn realtime_remaining_ms(deadline_ns: u64, fallback_ms: u32) -> u32, bool {
     return min(rem_ms, 60000) as u32, true;
 }
 
+fn realtime_deadline_ns(timeout_ms: i64) -> u64 {
+    guard timeout_ms > 0 else { return 0; }
+    return goose_core::add_sat_u64(
+        core::monotonic_now().as_nanos(),
+        goose_core::mul_sat_u64(timeout_ms as! u64, 1000000),
+    );
+}
+
+fn report_realtime_error(tr: const TransferSpec&, msg: const u8[:]) {
+    guard !tr.silent || tr.show_error else { return; }
+    write_stderr(msg);
+}
+
+struct RealtimeSessionTimeouts {
+    timeout_ms:         i64,
+    connect_timeout_ms: i64,
+    read_timeout_ms:    i64,
+}
+
+fn apply_realtime_timeout(sess: client::Client&, timeout_ms: i64) -> RealtimeSessionTimeouts {
+    let saved = RealtimeSessionTimeouts {
+        timeout_ms:         sess.timeout_ms,
+        connect_timeout_ms: sess.connect_timeout_ms,
+        read_timeout_ms:    sess.read_timeout_ms,
+    };
+    if timeout_ms > 0 {
+        sess.timeout_ms = timeout_ms;
+        if sess.connect_timeout_ms <= 0 || sess.connect_timeout_ms > timeout_ms {
+            sess.connect_timeout_ms = timeout_ms;
+        }
+        if sess.read_timeout_ms <= 0 || sess.read_timeout_ms > timeout_ms {
+            sess.read_timeout_ms = timeout_ms;
+        }
+    }
+    return saved;
+}
+
+fn restore_realtime_timeout(sess: client::Client&, saved: const RealtimeSessionTimeouts&) {
+    sess.timeout_ms = saved.timeout_ms;
+    sess.connect_timeout_ms = saved.connect_timeout_ms;
+    sess.read_timeout_ms = saved.read_timeout_ms;
+}
+
+struct RealtimeOutput {
+    writer: core::SafeFileWriter = core::SafeFileWriter {},
+    active: bool                 = false,
+}
+
+fn open_realtime_output(out_path: const u8[:], tr: const TransferSpec&, out: RealtimeOutput&) -> bool {
+    guard out_path.len > 0 else { return true; }
+    if tr.create_dirs {
+        guard core::ensure_parent_dirs(out_path) else {
+            report_realtime_error(tr, "wing: failed to create parent directories\n");
+            return false;
+        }
+    }
+    let w, ok_w = core::safe_file_writer_open(out_path, core::FileWriteMode.Truncate);
+    guard ok_w else {
+        guard !tr.silent || tr.show_error else { return false; }
+        var err_out: u8[>..] = [];
+        err_out.append("wing: failed to open output file: ");
+        sanitize_terminal_text(out_path, err_out);
+        err_out.push('\n');
+        write_stderr(err_out);
+        return false;
+    }
+    out.writer = w;
+    out.active = true;
+    return true;
+}
+
+fn write_realtime_output(out: RealtimeOutput&, data: const u8[:]) -> bool {
+    if out.active { return core::safe_file_writer_write(out.writer, data); }
+    write_stdout(data);
+    return true;
+}
+
 fn format_sse_event_out(
     ev:         const realtime::SseEvent&,
     raw_output: bool,
@@ -150,72 +227,27 @@ fn execute_sse_client_cmd(
     var extra_hdrs: u8[>..] = [];
     build_realtime_extra_headers(plan, tr, false, extra_hdrs);
 
-    let deadline_ns: u64 = if tr.timeout_ms > 0 {
-        goose_core::add_sat_u64(
-            core::monotonic_now().as_nanos(),
-            goose_core::mul_sat_u64(tr.timeout_ms as! u64, 1000000),
-        )
-    } else {
-        0
-    };
-    let saved_to = sess.timeout_ms;
-    let saved_cto = sess.connect_timeout_ms;
-    let saved_rto = sess.read_timeout_ms;
-    defer {
-        sess.timeout_ms = saved_to;
-        sess.connect_timeout_ms = saved_cto;
-        sess.read_timeout_ms = saved_rto;
-    };
-    if tr.timeout_ms > 0 {
-        sess.timeout_ms = tr.timeout_ms;
-        if sess.connect_timeout_ms <= 0 || sess.connect_timeout_ms > tr.timeout_ms {
-            sess.connect_timeout_ms = tr.timeout_ms;
-        }
-        if sess.read_timeout_ms <= 0 || sess.read_timeout_ms > tr.timeout_ms {
-            sess.read_timeout_ms = tr.timeout_ms;
-        }
-    }
+    let deadline_ns = realtime_deadline_ns(tr.timeout_ms);
+    let saved_timeouts = apply_realtime_timeout(sess, tr.timeout_ms);
+    defer restore_realtime_timeout(sess, saved_timeouts);
 
     var sse_conn = client::SseConn { .. };
     guard client::dial_sse(sess, url_str, sse_conn, bearer, last_id, extra_hdrs[..]) else {
-        if !tr.silent || tr.show_error {
-            write_stderr("wing: SSE connection/handshake failed\n");
-        }
+        report_realtime_error(tr, "wing: SSE connection/handshake failed\n");
         return 1;
     }
     defer client::sse_close(sse_conn);
 
-    var fw = core::SafeFileWriter {};
-    var has_fw = false;
-    if out_path.len > 0 {
-        if tr.create_dirs {
-            guard core::ensure_parent_dirs(out_path) else {
-                if !tr.silent || tr.show_error { write_stderr("wing: failed to create parent directories\n"); }
-                return 23;
-            }
-        }
-        let w, ok_w = core::safe_file_writer_open(out_path, core::FileWriteMode.Truncate);
-        guard ok_w else {
-            if !tr.silent || tr.show_error {
-                var err_out: u8[>..] = [];
-                err_out.append("wing: failed to open output file: ");
-                sanitize_terminal_text(out_path, err_out);
-                err_out.push('\n');
-                write_stderr(err_out);
-            }
-            return 23;
-        }
-        fw = w;
-        has_fw = true;
-    }
-    defer if has_fw { core::safe_file_writer_close(fw); };
+    var output = RealtimeOutput {};
+    guard open_realtime_output(out_path, tr, output) else { return 23; }
+    defer if output.active { core::safe_file_writer_close(output.writer); };
 
     var ev = realtime::SseEvent { .. };
     var out_buf: u8[>..] = [];
     loop {
         let wait_ms, has_time = realtime_remaining_ms(deadline_ns, 10000);
         if !has_time {
-            if !tr.silent || tr.show_error { write_stderr("wing: SSE receive timed out\n"); }
+            report_realtime_error(tr, "wing: SSE receive timed out\n");
             return 28;
         }
         let rc = client::sse_recv_event(sse_conn, ev, wait_ms);
@@ -223,19 +255,15 @@ fn execute_sse_client_cmd(
         if rc == -2 {
             let _, still_has_time = realtime_remaining_ms(deadline_ns, 10000);
             if still_has_time { continue; }
-            if !tr.silent || tr.show_error { write_stderr("wing: SSE receive timed out\n"); }
+            report_realtime_error(tr, "wing: SSE receive timed out\n");
             return 28;
         }
         guard rc == 1 else {
-            if !tr.silent || tr.show_error { write_stderr("wing: SSE receive failed\n"); }
+            report_realtime_error(tr, "wing: SSE receive failed\n");
             return 56;
         }
         format_sse_event_out(ev, plan.raw_output, out_buf);
-        if has_fw {
-            guard core::safe_file_writer_write(fw, out_buf[..]) else { return 23; }
-        } else {
-            write_stdout(out_buf);
-        }
+        guard write_realtime_output(output, out_buf[..]) else { return 23; }
     }
     return 0;
 }
@@ -256,9 +284,7 @@ fn build_ws_auth_header(
     }
     if tr.basic_user.len > 0 {
         if tr.auth_mode == AuthMode.Digest {
-            if !tr.silent || tr.show_error {
-                write_stderr("wing: Digest authentication is not supported for WebSocket\n");
-            }
+            report_realtime_error(tr, "wing: Digest authentication is not supported for WebSocket\n");
             return false;
         }
         var cred: u8[..512] = [];
@@ -294,37 +320,13 @@ fn execute_ws_client_cmd(
     var extra_hdrs: u8[>..] = [];
     build_realtime_extra_headers(plan, tr, true, extra_hdrs);
 
-    let deadline_ns: u64 = if tr.timeout_ms > 0 {
-        goose_core::add_sat_u64(
-            core::monotonic_now().as_nanos(),
-            goose_core::mul_sat_u64(tr.timeout_ms as! u64, 1000000),
-        )
-    } else {
-        0
-    };
-    let saved_to = sess.timeout_ms;
-    let saved_cto = sess.connect_timeout_ms;
-    let saved_rto = sess.read_timeout_ms;
-    defer {
-        sess.timeout_ms = saved_to;
-        sess.connect_timeout_ms = saved_cto;
-        sess.read_timeout_ms = saved_rto;
-    };
-    if tr.timeout_ms > 0 {
-        sess.timeout_ms = tr.timeout_ms;
-        if sess.connect_timeout_ms <= 0 || sess.connect_timeout_ms > tr.timeout_ms {
-            sess.connect_timeout_ms = tr.timeout_ms;
-        }
-        if sess.read_timeout_ms <= 0 || sess.read_timeout_ms > tr.timeout_ms {
-            sess.read_timeout_ms = tr.timeout_ms;
-        }
-    }
+    let deadline_ns = realtime_deadline_ns(tr.timeout_ms);
+    let saved_timeouts = apply_realtime_timeout(sess, tr.timeout_ms);
+    defer restore_realtime_timeout(sess, saved_timeouts);
 
     var ws_conn = realtime::WsConn { .. };
     guard client::dial_ws(sess, url_str, ws_conn, auth_hdr[..], subproto, "", extra_hdrs[..]) else {
-        if !tr.silent || tr.show_error {
-            write_stderr("wing: WebSocket connection/handshake failed\n");
-        }
+        report_realtime_error(tr, "wing: WebSocket connection/handshake failed\n");
         return 1;
     }
     defer realtime::ws_close(ws_conn);
@@ -337,35 +339,14 @@ fn execute_ws_client_cmd(
             realtime::ws_send_binary(ws_conn, body)
         };
         guard ok_tx else {
-            if !tr.silent || tr.show_error { write_stderr("wing: WebSocket send failed\n"); }
+            report_realtime_error(tr, "wing: WebSocket send failed\n");
             return 55;
         }
     }
 
-    var fw = core::SafeFileWriter {};
-    var has_fw = false;
-    if out_path.len > 0 {
-        if tr.create_dirs {
-            guard core::ensure_parent_dirs(out_path) else {
-                if !tr.silent || tr.show_error { write_stderr("wing: failed to create parent directories\n"); }
-                return 23;
-            }
-        }
-        let w, ok_w = core::safe_file_writer_open(out_path, core::FileWriteMode.Truncate);
-        guard ok_w else {
-            if !tr.silent || tr.show_error {
-                var err_out: u8[>..] = [];
-                err_out.append("wing: failed to open output file: ");
-                sanitize_terminal_text(out_path, err_out);
-                err_out.push('\n');
-                write_stderr(err_out);
-            }
-            return 23;
-        }
-        fw = w;
-        has_fw = true;
-    }
-    defer if has_fw { core::safe_file_writer_close(fw); };
+    var output = RealtimeOutput {};
+    guard open_realtime_output(out_path, tr, output) else { return 23; }
+    defer if output.active { core::safe_file_writer_close(output.writer); };
 
     var out_op:  u8      = 0;
     var payload: u8[>..] = [];
@@ -373,7 +354,7 @@ fn execute_ws_client_cmd(
     loop {
         let wait_ms, has_time = realtime_remaining_ms(deadline_ns, 2000);
         if !has_time {
-            if !tr.silent || tr.show_error { write_stderr("wing: WebSocket receive timed out\n"); }
+            report_realtime_error(tr, "wing: WebSocket receive timed out\n");
             return 28;
         }
         let rc = realtime::ws_recv_frame(ws_conn, out_op, payload, wait_ms);
@@ -383,15 +364,15 @@ fn execute_ws_client_cmd(
                 let _, still_has_time = realtime_remaining_ms(deadline_ns, 2000);
                 if still_has_time { continue; }
             }
-            if !tr.silent || tr.show_error { write_stderr("wing: WebSocket receive timed out\n"); }
+            report_realtime_error(tr, "wing: WebSocket receive timed out\n");
             return 28;
         }
         guard rc == 1 else {
-            if !tr.silent || tr.show_error { write_stderr("wing: WebSocket receive failed\n"); }
+            report_realtime_error(tr, "wing: WebSocket receive failed\n");
             return 56;
         }
-        if has_fw {
-            guard core::safe_file_writer_write(fw, payload[..]) else { return 23; }
+        if output.active {
+            guard core::safe_file_writer_write(output.writer, payload[..]) else { return 23; }
             continue;
         }
         out_buf.clear();
