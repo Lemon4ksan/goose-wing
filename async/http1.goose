@@ -5,6 +5,7 @@
 namespace wing_async;
 
 import std;
+import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import wing from "..";
 import .protocol;
 
@@ -215,7 +216,7 @@ fn parse_h1_client_response_body(
             wire[header_end_idx..], out_res.body, out_res.trailers,
         );
         if dec_err == http::ChunkedDecodeError.None {
-            return H1ClientRespStatus.Complete, core::add_sat_i64(header_end_idx, chunked_consumed);
+            return H1ClientRespStatus.Complete, goose_core::add_sat_i64(header_end_idx, chunked_consumed);
         }
         let is_eof_chunk = dec_err == http::ChunkedDecodeError.EmptyInput ||
             dec_err == http::ChunkedDecodeError.UnexpectedEof;
@@ -228,7 +229,7 @@ fn parse_h1_client_response_body(
         return H1ClientRespStatus.Complete, header_end_idx;
     }
     if framing.has_cl {
-        let body_end = core::add_sat_i64(header_end_idx, framing.cl_len);
+        let body_end = goose_core::add_sat_i64(header_end_idx, framing.cl_len);
         guard framing.cl_len >= 0 && body_end >= header_end_idx && body_end <= ASYNC_BUF_CAP else {
             return H1ClientRespStatus.Malformed, 0;
         }
@@ -264,18 +265,18 @@ fn parse_h1_client_response_once(
     out_res:  http::Response&,
 ) -> H1ClientRespStatus, i64 {
     guard wire.len > 0 else { return H1ClientRespStatus.Incomplete, 0; }
-    let hdr_end = core::fast_find_crlfcrlf(wire);
+    let hdr_end = goose_core::fast_find_crlfcrlf(wire);
     if hdr_end < 0 {
         return classify_h1_resp_prefix(wire, eof_seen), 0;
     }
-    let header_end_idx = core::add_sat_i64(hdr_end, 4);
+    let header_end_idx = goose_core::add_sat_i64(hdr_end, 4);
     guard header_end_idx >= 4 && header_end_idx <= MAX_H1_CLIENT_HDR_BYTES &&
           header_end_idx <= wire.len else {
         return H1ClientRespStatus.Malformed, 0;
     }
     let header_bytes = wire[..header_end_idx];
     let line_end = core::find_crlf(header_bytes);
-    let rest_start = core::add_sat_i64(line_end, 2);
+    let rest_start = goose_core::add_sat_i64(line_end, 2);
     guard line_end > 0 && line_end <= header_bytes.len &&
           rest_start >= 2 && rest_start <= header_bytes.len else {
         return H1ClientRespStatus.Malformed, 0;
@@ -361,8 +362,8 @@ coro fn serve_http1(c: AsyncConn&<u32 in g_async_conns.items>) -> i64 yield Wait
     loop {
         let has_reply, close_after = try_process_h1_ingress(c);
         if has_reply {
-            c.requests_served = core::add_sat_i64(c.requests_served, 1);
-            batch = core::add_sat_i64(batch, 1);
+            c.requests_served = goose_core::add_sat_i64(c.requests_served, 1);
+            batch = goose_core::add_sat_i64(batch, 1);
             guard flush_tx(c) else { return c.requests_served; }
             if close_after {
                 return c.requests_served;
@@ -389,7 +390,7 @@ coro fn client_http1_requests(
 ) -> i64 yield Wait resume Event {
     var verified: i64 = 0;
     guard wait_connected(c) else { return verified; }
-    let last_req = core::sub_sat_i64(count, 1);
+    let last_req = goose_core::sub_sat_i64(count, 1);
     for req_idx in count {
         let keep_alive = req_idx < last_req;
         guard prepare_h1_client_request(c, "/ping", keep_alive) else { return verified; }
@@ -400,7 +401,7 @@ coro fn client_http1_requests(
             let outcome = try_consume_h1_client_response(c);
             if outcome.status == H1ClientRespStatus.Complete {
                 if outcome.ok_200 {
-                    verified = core::add_sat_i64(verified, 1);
+                    verified = goose_core::add_sat_i64(verified, 1);
                 }
                 close_conn = outcome.close_after;
                 break;
