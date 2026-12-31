@@ -33,6 +33,7 @@ import .connection;
 import .conn_internal;
 import tls.record;
 import tls.key_schedule;
+import tls.backend_native_internal;
 
 namespace core = wing_core;
 namespace quic = wing_quic;
@@ -46,17 +47,53 @@ inline fn is_supported_quic_cipher_suite(cipher_suite: u16) -> bool {
         || cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256;
 }
 
+inline fn is_system_quic_cipher_suite(cipher_suite: u16) -> bool {
+    return cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256
+        || cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384;
+}
+
+// Fills `dst` with random bytes from the native crypto library when `use_system_crypto` is true,
+// or from the OS CSPRNG otherwise. Fails closed without fallback on error.
+fn quic_random_bytes(dst: u8[:], use_system_crypto: bool) -> bool {
+    if use_system_crypto {
+        return tls_internal::native_quic_crypto_rand_bytes(dst) != 0;
+    }
+    return core::csprng_fill(dst);
+}
+
+inline fn quic_hkdf_expand_label_maybe_sys(
+    hash_id:           u8,
+    secret:            const u8[:],
+    label:             const u8[:],
+    ctx:               const u8[:],
+    length:            u16,
+    out:               u8[:],
+    use_system_crypto: bool,
+) -> bool {
+    if use_system_crypto {
+        let h_i32: i32 = if hash_id == tls_internal::HASH_SHA384 { 1 } else { 0 };
+        guard out.len >= length else { return false; }
+        return tls_internal::native_quic_crypto_hkdf_expand_label(
+            h_i32, secret, label, ctx, out[..length],
+        ) != 0;
+    }
+    return tls_internal::hkdf_expand_label(hash_id, secret, label, ctx, length, out);
+}
+
 // Derives AEAD key, IV, and Header Protection key from `secret` and installs them into `space`
 // (RFC 9001 Section 5.1, RFC 9369 Section 3.3.2).
 fn quic_derive_and_install_keys(
-    space:           quic::PnSpaceState&,
-    secret:          const u8[:],
-    cipher_suite:    u16,
-    version:         u32,
-    keep_app_secret: bool,
+    space:             quic::PnSpaceState&,
+    secret:            const u8[:],
+    cipher_suite:      u16,
+    version:           u32,
+    keep_app_secret:   bool,
+    use_system_crypto: bool = false,
 ) -> bool {
+    let sys = use_system_crypto || space.use_system_crypto;
     let prefix = rfc::quic_hkdf_label_prefix(version);
     guard prefix.len > 0 && is_supported_quic_cipher_suite(cipher_suite) else { return false; }
+    guard !sys || is_system_quic_cipher_suite(cipher_suite) else { return false; }
 
     let is_sha384 = cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384;
     let hash_id = if is_sha384 { tls_internal::HASH_SHA384 } else { tls_internal::HASH_SHA256 };
@@ -71,6 +108,9 @@ fn quic_derive_and_install_keys(
     var lbl_iv: u8[..16] = [];
     lbl_iv.append(prefix);
     lbl_iv.append("iv");
+    var lbl_hp: u8[..16] = [];
+    lbl_hp.append(prefix);
+    lbl_hp.append("hp");
 
     var aead_key: u8[32] = [0; 32];
     defer core::secure_zeroize_32(aead_key);
@@ -80,49 +120,79 @@ fn quic_derive_and_install_keys(
     defer core::secure_zeroize_32(hp_key);
 
     let klen_i = key_len as i64;
-    guard tls_internal::hkdf_expand_label(hash_id, sec, lbl_key[..], [], key_len, aead_key[..klen_i])
-        && tls_internal::hkdf_expand_label(hash_id, sec, lbl_iv[..], [], 12, aead_iv[..])
-        && tls_internal::ks_derive_quic_hp_key(hash_id, sec, key_len, hp_key[..klen_i], version) else {
+    let ok_hp = if sys {
+        quic_hkdf_expand_label_maybe_sys(hash_id, sec, lbl_hp[..], [], key_len, hp_key[..klen_i], true)
+    } else {
+        tls_internal::ks_derive_quic_hp_key(hash_id, sec, key_len, hp_key[..klen_i], version)
+    };
+    guard quic_hkdf_expand_label_maybe_sys(hash_id, sec, lbl_key[..], [], key_len, aead_key[..klen_i], sys)
+        && quic_hkdf_expand_label_maybe_sys(hash_id, sec, lbl_iv[..], [], 12, aead_iv[..], sys)
+        && ok_hp else {
         return false;
     }
-    if keep_app_secret {
-        return quic::install_keys_with_secret(
+    let installed = if keep_app_secret {
+        quic::install_keys_with_secret(
             space, hp_key[..klen_i], aead_key[..klen_i], aead_iv[..], sec, cipher_suite,
-        );
+        )
+    } else {
+        quic::install_keys(space, hp_key[..klen_i], aead_key[..klen_i], aead_iv[..], cipher_suite)
+    };
+    if installed {
+        space.use_system_crypto = sys;
     }
-    return quic::install_keys(space, hp_key[..klen_i], aead_key[..klen_i], aead_iv[..], cipher_suite);
+    return installed;
 }
 
 // Derives QUIC Initial encryption keys and header protection keys for client and server
 // from the initial Destination Connection ID (RFC 9001 Section 5.2, RFC 9369 Section 3.3).
 fn quic_derive_initial_space_keys(
-    dcid:     const u8[:],
-    version:  u32,
-    role:     quic::QuicRole,
-    rx_space: quic::PnSpaceState&,
-    tx_space: quic::PnSpaceState&,
+    dcid:              const u8[:],
+    version:           u32,
+    role:              quic::QuicRole,
+    rx_space:          quic::PnSpaceState&,
+    tx_space:          quic::PnSpaceState&,
+    use_system_crypto: bool = false,
 ) -> bool {
     let salt = rfc::quic_initial_salt(version);
     guard salt.len == 20 else { return false; }
 
-    var initial_secret = core::hkdf_extract(salt, dcid);
+    var initial_secret: u8[32] = [0; 32];
     defer core::secure_zeroize_32(initial_secret);
+    if use_system_crypto {
+        guard tls_internal::native_quic_crypto_hkdf_extract(0, salt, dcid, initial_secret[..]) == 32 else {
+            return false;
+        }
+    } else {
+        initial_secret = core::hkdf_extract(salt, dcid);
+    }
     var client_secret: u8[32] = [0; 32];
     defer core::secure_zeroize_32(client_secret);
     var server_secret: u8[32] = [0; 32];
     defer core::secure_zeroize_32(server_secret);
     let sha256 = tls_internal::HASH_SHA256;
-    guard tls_internal::hkdf_expand_label(sha256, initial_secret[..], "client in", [], 32, client_secret[..])
-        && tls_internal::hkdf_expand_label(sha256, initial_secret[..], "server in", [], 32, server_secret[..]) else {
-        return false;
-    }
+    guard quic_hkdf_expand_label_maybe_sys(
+        sha256, initial_secret[..], "client in", [], 32, client_secret[..], use_system_crypto,
+    )
+        && quic_hkdf_expand_label_maybe_sys(
+            sha256, initial_secret[..], "server in", [], 32, server_secret[..], use_system_crypto,
+        ) else {
+            return false;
+        }
 
     if role == quic::QuicRole.Client {
-        return quic_derive_and_install_keys(tx_space, client_secret[..], 0x1301, version, false)
-            && quic_derive_and_install_keys(rx_space, server_secret[..], 0x1301, version, false);
+        return quic_derive_and_install_keys(
+            tx_space, client_secret[..], 0x1301, version, false, use_system_crypto,
+        )
+            && quic_derive_and_install_keys(
+                rx_space, server_secret[..], 0x1301, version, false, use_system_crypto,
+            );
     }
-    return quic_derive_and_install_keys(rx_space, client_secret[..], 0x1301, version, false)
-        && quic_derive_and_install_keys(tx_space, server_secret[..], 0x1301, version, false);
+    return quic_derive_and_install_keys(
+        rx_space, client_secret[..], 0x1301, version, false, use_system_crypto,
+    )
+        && quic_derive_and_install_keys(
+            tx_space, server_secret[..], 0x1301, version, false, use_system_crypto,
+        );
 }
 
 // RFC 9001 Section 6.6: Limits on AEAD Usage - Per-key confidentiality packet limit.
@@ -143,15 +213,17 @@ inline fn quic_aead_integrity_limit(cipher_suite: u16) -> u64 {
 
 // Derives the next 1-RTT traffic secret, AEAD key, and IV (RFC 9001 §6.1, RFC 9369 §3.3.2).
 fn quic_derive_next_key_update(
-    cipher_suite: u16,
-    version:      u32,
-    cur_secret:   const u8[:],
-    next_secret:  u8[..48]&,
-    next_key:     u8[..32]&,
-    next_iv:      u8[..12]&,
+    cipher_suite:      u16,
+    version:           u32,
+    cur_secret:        const u8[:],
+    next_secret:       u8[..48]&,
+    next_key:          u8[..32]&,
+    next_iv:           u8[..12]&,
+    use_system_crypto: bool = false,
 ) -> bool {
     let prefix = rfc::quic_hkdf_label_prefix(version);
     guard prefix.len > 0 && is_supported_quic_cipher_suite(cipher_suite) else { return false; }
+    guard !use_system_crypto || is_system_quic_cipher_suite(cipher_suite) else { return false; }
 
     let is_sha384 = cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384;
     let hash_id = if is_sha384 { tls_internal::HASH_SHA384 } else { tls_internal::HASH_SHA256 };
@@ -172,10 +244,16 @@ fn quic_derive_next_key_update(
     next_secret.resize(hash_len as i64, 0);
     next_key.resize(key_len as i64, 0);
     next_iv.resize(12, 0);
-    let ok_ku = tls_internal::hkdf_expand_label(hash_id, cur_secret, lbl_ku[..], [], hash_len, next_secret[..]);
+    let ok_ku = quic_hkdf_expand_label_maybe_sys(
+        hash_id, cur_secret, lbl_ku[..], [], hash_len, next_secret[..], use_system_crypto,
+    );
     let ok_k = ok_ku
-        && tls_internal::hkdf_expand_label(hash_id, next_secret[..], lbl_key[..], [], key_len, next_key[..]);
-    let ok_iv = ok_k && tls_internal::hkdf_expand_label(hash_id, next_secret[..], lbl_iv[..], [], 12, next_iv[..]);
+        && quic_hkdf_expand_label_maybe_sys(
+            hash_id, next_secret[..], lbl_key[..], [], key_len, next_key[..], use_system_crypto,
+        );
+    let ok_iv = ok_k && quic_hkdf_expand_label_maybe_sys(
+        hash_id, next_secret[..], lbl_iv[..], [], 12, next_iv[..], use_system_crypto,
+    );
     guard ok_iv else {
         core::secure_zeroize_slice(next_secret[..]);
         core::secure_zeroize_slice(next_key[..]);
@@ -255,6 +333,7 @@ fn quic_ratchet_space_keys(space: quic::PnSpaceState&, version: u32) -> bool {
     defer core::secure_zeroize_slice(next_iv[..]);
     guard quic_derive_next_key_update(
         space.cipher_suite, version, space.traffic_secret[..], next_secret, next_key, next_iv,
+        space.use_system_crypto,
     ) else {
         return false;
     }
@@ -296,6 +375,16 @@ fn quic_compute_hp_mask_raw(
 
 fn quic_compute_hp_mask(space: const quic::PnSpaceState&, sample_slice: const u8[:]) -> u8[5], bool {
     guard space.keys_installed else { return [0; 5], false; }
+    if space.use_system_crypto {
+        guard is_system_quic_cipher_suite(space.cipher_suite) && sample_slice.len == 16 else {
+            return [0; 5], false;
+        }
+        var mask: u8[5] = [0; 5];
+        let ok = tls_internal::native_quic_crypto_hp_mask(
+            space.cipher_suite, space.hp_key[..], sample_slice, mask[..],
+        ) != 0;
+        return mask, ok;
+    }
     return quic_compute_hp_mask_raw(space.cipher_suite, space.hp_key[..], sample_slice);
 }
 
@@ -334,14 +423,15 @@ inline fn quic_aead_open_cipher_raw(
 }
 
 fn quic_aead_open_raw(
-    cipher_suite: u16,
-    aead_key:     const u8[:],
-    aead_iv:      const u8[:],
-    pn:           u64,
-    aad:          const u8[:],
-    ciphertext:   const u8[:],
-    out_plain:    u8[..16384]&,
-    path_id:      u64 = 0,
+    cipher_suite:      u16,
+    aead_key:          const u8[:],
+    aead_iv:           const u8[:],
+    pn:                u64,
+    aad:               const u8[:],
+    ciphertext:        const u8[:],
+    out_plain:         u8[..16384]&,
+    path_id:           u64  = 0,
+    use_system_crypto: bool = false,
 ) -> bool {
     guard ciphertext.len >= 16 && aead_iv.len == 12 else { return false; }
     let pt_len = ciphertext.len - 16;
@@ -358,6 +448,17 @@ fn quic_aead_open_raw(
     let ct_slice = ciphertext[..pt_len];
 
     out_plain.resize(pt_len, 0);
+    if use_system_crypto {
+        let ok_sys = is_system_quic_cipher_suite(cipher_suite) &&
+            tls_internal::native_quic_crypto_aead_open(
+                cipher_suite, aead_key, nonce[..], aad, ct_slice, tag[..], out_plain[..pt_len],
+            ) != 0;
+        guard ok_sys else {
+            zeroize_clear_buf(out_plain);
+            return false;
+        }
+        return true;
+    }
     guard quic_aead_open_cipher_raw(cipher_suite, aead_key, nonce, aad, ct_slice, tag, out_plain) else {
         zeroize_clear_buf(out_plain);
         return false;
@@ -375,7 +476,8 @@ fn quic_aead_open_payload(
 ) -> bool {
     guard space.keys_installed else { return false; }
     return quic_aead_open_raw(
-        space.cipher_suite, space.aead_key[..], space.aead_iv[..], pn, aad, ciphertext, out_plain, path_id,
+        space.cipher_suite, space.aead_key[..], space.aead_iv[..], pn, aad, ciphertext, out_plain,
+        path_id, space.use_system_crypto,
     );
 }
 
@@ -385,6 +487,15 @@ fn quic_aead_seal_payload_inplace(
     aad:   const u8[:],
     ct:    u8[:],
 ) -> u8[16], bool {
+    if space.use_system_crypto {
+        guard is_system_quic_cipher_suite(space.cipher_suite) else { return [0; 16], false; }
+        var tag16: u8[16] = [0; 16];
+        let ok = tls_internal::native_quic_crypto_aead_seal(
+            space.cipher_suite, space.aead_key[..], nonce[..], aad, ct, tag16[..],
+        ) != 0;
+        if !ok { core::secure_zeroize_16(tag16); }
+        return tag16, ok;
+    }
     if space.cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 && space.aead_key.len == 16 {
         var key16: u8[16] = [0; 16];
         defer core::secure_zeroize_16(key16);
@@ -1029,7 +1140,9 @@ fn quic_process_retry_packet(
     let odcid = if conn.original_dcid.len > 0 { conn.original_dcid[..] } else { conn.dcid[..] };
     // RFC 9000 Section 17.2.5.2: Client MUST discard Retry whose SCID matches the original DCID.
     guard !core::ct_eq_bytes(hdr.scid[..], odcid) else { return false; }
-    guard quic::verify_retry_integrity_tag(odcid, retry_pkt, hdr.version) else { return false; }
+    guard quic::verify_retry_integrity_tag(odcid, retry_pkt, hdr.version, conn.use_system_crypto) else {
+        return false;
+    }
 
     guard conn.retry_token.try_set(hdr.token[..]) && conn.dcid.try_set(hdr.scid[..]) else {
         return false;
@@ -1038,6 +1151,7 @@ fn quic_process_retry_packet(
     if conn.initial_space.keys_installed || conn.tx_initial_space.keys_installed {
         return quic_derive_initial_space_keys(
             hdr.scid[..], hdr.version, conn.role, conn.initial_space, conn.tx_initial_space,
+            conn.use_system_crypto,
         );
     }
     return true;

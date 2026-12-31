@@ -505,3 +505,126 @@ fn open_native_ossl_ep_with_groups(
     guard nid > 0 && st_i32 == 0 else { return -1, native_i32_to_status(st_i32); }
     return nid, tls::TlsBackendStatus.Ok;
 }
+
+const QUIC_TLS_ST_WANT_MORE: i32 = 0;
+
+const QUIC_TLS_ST_NEED_SNI: i32 = 1;
+
+const QUIC_TLS_ST_ESTABLISHED: i32 = 2;
+
+const QUIC_TLS_ST_ERROR: i32 = -1;
+
+extern fn native_quic_crypto_available() -> i32 = "wing_quic_crypto_available";
+
+extern fn native_quic_tls_available() -> i32 = "wing_quic_tls_available";
+
+extern fn native_quic_crypto_fips_active() -> i32 = "wing_quic_crypto_fips_active";
+
+extern fn native_quic_crypto_rand_bytes(dst: u8[:]) -> i32 = "wing_quic_crypto_rand_bytes";
+
+extern fn native_quic_crypto_hkdf_extract(
+    hash_id: i32,
+    salt:    const u8[:],
+    ikm:     const u8[:],
+    out:     u8[:],
+) -> i64 = "wing_quic_crypto_hkdf_extract";
+
+extern fn native_quic_crypto_hkdf_expand_label(
+    hash_id: i32,
+    secret:  const u8[:],
+    label:   const u8[:],
+    ctx:     const u8[:],
+    out:     u8[:],
+) -> i32 = "wing_quic_crypto_hkdf_expand_label";
+
+extern fn native_quic_crypto_aead_seal(
+    cipher_suite: u16,
+    key:          const u8[:],
+    nonce:        const u8[:],
+    aad:          const u8[:],
+    ct_inplace:   u8[:],
+    out_tag16:    u8[:],
+) -> i32 = "wing_quic_crypto_aead_seal";
+
+extern fn native_quic_crypto_aead_open(
+    cipher_suite: u16,
+    key:          const u8[:],
+    nonce:        const u8[:],
+    aad:          const u8[:],
+    ct:           const u8[:],
+    tag16:        const u8[:],
+    out_pt:       u8[:],
+) -> i32 = "wing_quic_crypto_aead_open";
+
+extern fn native_quic_crypto_hp_mask(
+    cipher_suite: u16,
+    hp_key:       const u8[:],
+    sample16:     const u8[:],
+    out_mask5:    u8[:],
+) -> i32 = "wing_quic_crypto_hp_mask";
+
+extern fn native_quic_crypto_hp_mask_batch(
+    cipher_suite: u16,
+    hp_key:       const u8[:],
+    samples:      const u8[:],
+    count:        i64,
+    out_masks:    u8[:],
+) -> i64 = "wing_quic_crypto_hp_mask_batch";
+
+extern fn native_quic_tls_open_client(
+    sni:                  const u8[:],
+    alpn_wire:            const u8[:],
+    local_tp:             const u8[:],
+    trust_pem:            const u8[:],
+    use_system_roots:     i32,
+    insecure_skip_verify: i32,
+    preferred_group:      u16,
+) -> i64 = "wing_quic_tls_open_client";
+
+extern fn native_quic_tls_open_server(
+    alpn_wire: const u8[:],
+    local_tp:  const u8[:],
+    defer_sni: i32,
+    cert_pem:  const u8[:],
+    key_pem:   const u8[:],
+) -> i64 = "wing_quic_tls_open_server";
+
+extern fn native_quic_tls_close(handle: i64) = "wing_quic_tls_close";
+
+extern fn native_quic_tls_set_credentials_pem(
+    handle:   i64,
+    cert_pem: const u8[:],
+    key_pem:  const u8[:],
+) -> i32 = "wing_quic_tls_set_credentials_pem";
+
+extern fn native_quic_tls_start(handle: i64) -> i32 = "wing_quic_tls_start";
+
+extern fn native_quic_tls_provide_crypto(
+    handle: i64,
+    level:  i32,
+    data:   const u8[:],
+) -> i32 = "wing_quic_tls_provide_crypto";
+
+extern fn native_quic_tls_drain_crypto(
+    handle: i64,
+    level:  i32,
+    dst:    u8[:],
+) -> i64 = "wing_quic_tls_drain_crypto";
+
+extern fn native_quic_tls_take_secret(
+    handle:       i64,
+    out_level:    i32&,
+    out_is_write: i32&,
+    out_cipher:   u16&,
+    out_sec:      u8[:],
+) -> i64 = "wing_quic_tls_take_secret";
+
+extern fn native_quic_tls_peer_tp(handle: i64, dst: u8[:]) -> i64 = "wing_quic_tls_peer_tp";
+
+extern fn native_quic_tls_negotiated_alpn(handle: i64, dst: u8[:]) -> i64 = "wing_quic_tls_negotiated_alpn";
+
+extern fn native_quic_tls_client_sni(handle: i64, dst: u8[:]) -> i64 = "wing_quic_tls_client_sni";
+
+extern fn native_quic_tls_selected_group(handle: i64) -> i32 = "wing_quic_tls_selected_group";
+
+extern fn native_quic_tls_last_alert(handle: i64) -> i32 = "wing_quic_tls_last_alert";

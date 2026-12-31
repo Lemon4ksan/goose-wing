@@ -59,6 +59,10 @@ fn quic_endpoint_open(cfg: const QuicEndpointConfig&) -> QuicEndpoint, bool {
         && (!cfg.enable_multipath || cfg.initial_max_path_id <= 63) else {
         return QuicEndpoint { .. }, false;
     }
+    let ep_backend, ep_use_sys, ok_b = resolve_quic_endpoint_backend(
+        cfg.tls_backend, cfg.default_creds.kind == QuicEndpointCredsKind.Rpk,
+    );
+    guard ok_b else { return QuicEndpoint { .. }, false; }
     let ep_h, ok_ep = core::nest_arena_acquire(
         g_quic_ep_endpoints,
         g_quic_ep_endpoints_fs,
@@ -87,11 +91,13 @@ fn quic_endpoint_open(cfg: const QuicEndpointConfig&) -> QuicEndpoint, bool {
         address_discovery_mode:    cfg.address_discovery_mode,
         nat_traversal_concurrency: cfg.nat_traversal_concurrency,
         default_creds:             cfg.default_creds,
+        tls_backend:               ep_backend,
+        use_system_crypto:         ep_use_sys,
         ..
     };
     guard eslot.alpn_wire.try_set(cfg.alpn_wire[..])
-        && core::csprng_fill(eslot.reset_secret[..])
-        && core::csprng_fill(eslot.retry_secret[..]) else {
+        && quic_internal::quic_random_bytes(eslot.reset_secret[..], ep_use_sys)
+        && quic_internal::quic_random_bytes(eslot.retry_secret[..], ep_use_sys) else {
         let _ = core::nest_release_with(g_quic_ep_endpoints[..], g_quic_ep_endpoints_fs, ep_h) { v =>
             zeroize_ep_creds(v.default_creds);
             core::secure_zeroize_32(v.reset_secret);
@@ -150,7 +156,8 @@ fn quic_endpoint_dial(
 
     var scid:  u8[..20] = [];
     var odcid: u8[8]    = [0; 8];
-    guard generate_ep_unique_cid(ep_idx, eslot.generation, scid) && core::csprng_fill(odcid[..]) else {
+    guard generate_ep_unique_cid(ep_idx, eslot.generation, scid) &&
+        quic_internal::quic_random_bytes(odcid[..], eslot.use_system_crypto) else {
         return 0, false;
     }
     var local_tp: u8[..2048] = [];
@@ -158,7 +165,10 @@ fn quic_endpoint_dial(
     guard build_ep_local_tp(eslot, false, "", scid[..], zero_tok, local_tp) else {
         return 0, false;
     }
-    var tls_cli = tls::quic_tls_client_open_with_config(tls_cfg, alpn_wire, local_tp[..]);
+    var tls_cli = tls::quic_tls_client_open_with_config(
+        tls_cfg, alpn_wire, local_tp[..], rfc::GROUP_X25519,
+        tls::QuicClientKeyShareMode.SendInitialShare, eslot.tls_backend,
+    );
     guard tls_cli.generation != 0 else { return 0, false; }
 
     let c_idx = alloc_ep_conn_slot();
@@ -182,6 +192,8 @@ fn quic_endpoint_dial(
         ..
     };
     cslot.conn.version = eslot.preferred_version;
+    cslot.conn.use_system_crypto = tls::quic_tls_client_active_backend(cslot.tls_cli) !=
+        tls::TlsBackendKind.PureGoose;
     cslot.conn.bbr.strict_draft = true;
     cslot.conn.flow_ctrl = new_flow_control(
         quic_internal::QUIC_EP_DEFAULT_WINDOW, quic_internal::QUIC_EP_DEFAULT_WINDOW,
@@ -192,7 +204,7 @@ fn quic_endpoint_dial(
     guard cslot.peer_ip.try_set(peer_ip) else { return 0, false; }
     init_ep_conn_dgram_and_mp(eslot, cslot, peer_ip, peer_port);
     guard install_initial_keys(cslot.conn, odcid[..], eslot.preferred_version) else { return 0, false; }
-    cslot.pn_skip_rng = init_ep_skip_rng(now_ns);
+    cslot.pn_skip_rng = init_ep_skip_rng(now_ns, cslot.conn.use_system_crypto);
     ep_index_conn_slot(c_idx);
 
     let st = tls::quic_tls_client_start(cslot.tls_cli);
@@ -853,7 +865,7 @@ fn quic_endpoint_probe_path(
     guard !cslot.conn.migration.migration_disabled else { return false; }
     var tok: u8[8] = [0; 8];
     defer core::secure_zeroize_slice(tok[..]);
-    guard core::csprng_fill(tok[..]) else { return false; }
+    guard quic_internal::quic_random_bytes(tok[..], cslot.conn.use_system_crypto) else { return false; }
     let target_addr = new_endpoint_addr(peer_ip, peer_port);
     start_probing(cslot.conn.migration, target_addr, tok);
     cslot.path_probe_state = QuicEpPathProbeState.ChallengeProbing;
@@ -959,7 +971,7 @@ fn quic_endpoint_open_path(
         return 0, false;
     }
     var tok: u8[8] = [0; 8];
-    guard core::csprng_fill(tok[..]) else { return 0, false; }
+    guard quic_internal::quic_random_bytes(tok[..], cslot.conn.use_system_crypto) else { return 0, false; }
     let slot .= cslot.conn.mp.paths[p_idx];
     guard slot.peer_ip.try_set(peer_ip) else { return 0, false; }
     slot.peer_port = peer_port;

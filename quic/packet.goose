@@ -21,10 +21,12 @@ import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";
 import core;
 import .packet_internal;
+import tls.backend_native_internal;
 
 namespace core = wing_core;
 namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
+namespace tls_internal = wing_tls_internal;
 
 // Stream identifier classification helpers (RFC 9000 Section 2.1)
 abortfree inline fn is_client_stream(id: u64) -> bool { return (id & 0x01) == 0; }
@@ -130,13 +132,34 @@ fn encode_stateless_reset_packet<B>(
 
 // Computes up to 8 5-byte QUIC header protection masks in a batch (RFC 9001 §5.4).
 fn compute_hp_masks_batch(
-    cipher_suite: u16,
-    hp_key:       const u8[:],
-    samples:      const u8[16][:],
-    masks:        u8[5][:],
+    cipher_suite:      u16,
+    hp_key:            const u8[:],
+    samples:           const u8[16][:],
+    masks:             u8[5][:],
+    use_system_crypto: bool = false,
 ) -> i64 {
     let n = min(min(samples.len, masks.len), 8);
     guard n > 0 else { return 0; }
+    if use_system_crypto {
+        guard cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 ||
+            cipher_suite == rfc::TLS_CIPHER_AES_256_GCM_SHA384 else {
+            return 0;
+        }
+        var flat_s: u8[128] = [0; 128];
+        var flat_m: u8[40]  = [0; 40];
+        for b in n {
+            for j in 16 { flat_s[b * 16 + j] = samples[b][j]; }
+        }
+        let done = tls_internal::native_quic_crypto_hp_mask_batch(
+            cipher_suite, hp_key, flat_s[..n * 16], n, flat_m[..n * 5],
+        );
+        guard done > 0 && done <= n else { return 0; }
+        for b in done {
+            for j in 5 { masks[b][j] = flat_m[b * 5 + j]; }
+        }
+        core::secure_zeroize_slice(flat_m[..done * 5]);
+        return done;
+    }
     if cipher_suite == rfc::TLS_CIPHER_AES_128_GCM_SHA256 {
         return quic_internal::compute_batch_aes128_masks(hp_key, samples, masks, n);
     }

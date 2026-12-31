@@ -473,7 +473,7 @@ fn handle_ep_mp_path_challenge(cslot: QuicEpConnSlot&, rx_path_id: u64, payload:
         slot.lifecycle = QuicMpPathLifecycle.Opening;
     }
     if !slot.validated && !slot.has_challenge {
-        if core::csprng_fill(slot.challenge_data[..]) {
+        if quic_internal::quic_random_bytes(slot.challenge_data[..], cslot.conn.use_system_crypto) {
             slot.has_challenge = true;
             slot.challenge_tx_pending = true;
         }
@@ -1068,7 +1068,7 @@ fn update_ep_authenticated_peer_addr(
     }
     var tok: u8[8] = [0; 8];
     defer core::secure_zeroize_slice(tok[..]);
-    guard core::csprng_fill(tok[..]) else { return false; }
+    guard quic_internal::quic_random_bytes(tok[..], cslot.conn.use_system_crypto) else { return false; }
     // RFC 9000 Section 9.3: Validate new path via PATH_CHALLENGE/PATH_RESPONSE before switching peer_ip:peer_port.
     start_probing(cslot.conn.migration, new_addr, tok);
     // Defense(quic-anti-amplification): Share one 3x byte budget across PATH_RESPONSE and
@@ -1184,10 +1184,14 @@ fn configure_ep_srv_tls(
     if creds.kind == QuicEndpointCredsKind.X509Pem {
         let srv = tls::quic_tls_server_open(
             eslot.alpn_wire[..], local_tp[..], false, creds.cert_pem[..], creds.key_pem[..],
+            tls::QuicServerPqMode.PreferX25519Mlkem768, eslot.tls_backend,
         );
         return srv, srv.generation != 0;
     }
-    var srv = tls::quic_tls_server_open(eslot.alpn_wire[..], local_tp[..], true);
+    var srv = tls::quic_tls_server_open(
+        eslot.alpn_wire[..], local_tp[..], true, "", "",
+        tls::QuicServerPqMode.PreferX25519Mlkem768, eslot.tls_backend,
+    );
     guard srv.generation != 0 else { return tls::QuicTlsServer { .. }, false; }
     if creds.kind == QuicEndpointCredsKind.Rpk {
         guard tls::quic_tls_server_set_credentials_rpk(
@@ -1229,7 +1233,7 @@ fn seal_ep_retry_token(
     guard now_ns > 0 && odcid.len <= rfc::QUIC_MAX_CID_LEN else { return false; }
     var nonce: u8[12] = [0; 12];
     defer core::secure_zeroize_slice(nonce[..]);
-    guard core::csprng_fill(nonce[..]) else { return false; }
+    guard quic_internal::quic_random_bytes(nonce[..], eslot.use_system_crypto) else { return false; }
     var aad: u8[..96] = [];
     if tok_ver == QUIC_EP_RETRY_TOKEN_VERSION {
         guard odcid.len > 0 && build_ep_retry_aad(peer_ip, peer_port, retry_scid, aad) else { return false; }
@@ -1327,7 +1331,7 @@ fn maybe_queue_ep_retry(
 ) -> bool {
     guard hdr.dcid.len > 0 && eslot.stateless_tx.len < eslot.stateless_tx.cap else { return false; }
     var rscid: u8[8] = [0; 8];
-    guard core::csprng_fill(rscid[..]) else { return false; }
+    guard quic_internal::quic_random_bytes(rscid[..], eslot.use_system_crypto) else { return false; }
     if core::ct_eq_bytes(rscid[..], hdr.dcid[..]) {
         rscid[0] = rscid[0] ^ 0xFF;
     }
@@ -1349,7 +1353,9 @@ fn maybe_queue_ep_retry(
         && tx.pkt.try_append(tok[..]) else {
         return false;
     }
-    let tag, ok_tag = compute_retry_integrity_tag(hdr.dcid[..], tx.pkt[..], hdr.version);
+    let tag, ok_tag = compute_retry_integrity_tag(
+        hdr.dcid[..], tx.pkt[..], hdr.version, eslot.use_system_crypto,
+    );
     guard ok_tag && tx.pkt.try_append(tag[..]) else { return false; }
     return eslot.stateless_tx.try_push(tx);
 }
@@ -1420,6 +1426,8 @@ fn accept_ep_new_initial(
         ..
     };
     cslot.conn.version = hdr.version;
+    cslot.conn.use_system_crypto = tls::quic_tls_server_active_backend(cslot.tls_srv) !=
+        tls::TlsBackendKind.PureGoose;
     cslot.conn.bbr.strict_draft = true;
     cslot.conn.validated_address = retry_validated;
     cslot.conn.flow_ctrl = new_flow_control(
@@ -1428,7 +1436,7 @@ fn accept_ep_new_initial(
     let _ = cslot.peer_ip.try_set(peer_ip);
     init_ep_conn_dgram_and_mp(eslot, cslot, peer_ip, peer_port);
     let _ = install_initial_keys(cslot.conn, hdr.dcid[..], hdr.version);
-    cslot.pn_skip_rng = init_ep_skip_rng(now_ns);
+    cslot.pn_skip_rng = init_ep_skip_rng(now_ns, cslot.conn.use_system_crypto);
     eslot.active_conns = goose_core::add_sat_u32(eslot.active_conns, 1);
     ep_index_conn_slot(c_idx);
     return process_ep_conn_datagram(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, true);
@@ -1565,7 +1573,7 @@ fn maybe_queue_ep_stateless_reset(
     guard rand_len >= 5 else { return false; }
     var rand_bytes: u8[..25] = [];
     rand_bytes.resize(rand_len, 0);
-    guard core::csprng_fill(rand_bytes[..]) else { return false; }
+    guard quic_internal::quic_random_bytes(rand_bytes[..], eslot.use_system_crypto) else { return false; }
 
     var tok_hmac = core::hmac_sha256(eslot.reset_secret[..], dcid);
     defer core::secure_zeroize_32(tok_hmac);

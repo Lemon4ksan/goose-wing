@@ -113,19 +113,20 @@ struct QuicEndpointCreds {
 }
 
 struct QuicEndpointConfig {
-    accept_incoming:           bool              = true,
-    enable_retry:              bool              = false,
-    preferred_version:         u32               = rfc::QUIC_VERSION_1,
-    max_conns:                 i32               = 64,
-    idle_timeout_ms:           u64               = 30000,
-    max_datagram_frame_size:   u64               = 0,
-    enable_multipath:          bool              = false,
-    initial_max_path_id:       u64               = 0,
-    enable_address_discovery:  bool              = false,
-    address_discovery_mode:    u64               = 0,
-    nat_traversal_concurrency: u8                = 0,
-    alpn_wire:                 u8[..255]         = [],
-    default_creds:             QuicEndpointCreds = QuicEndpointCreds { .. },
+    accept_incoming:           bool                = true,
+    enable_retry:              bool                = false,
+    preferred_version:         u32                 = rfc::QUIC_VERSION_1,
+    max_conns:                 i32                 = 64,
+    idle_timeout_ms:           u64                 = 30000,
+    max_datagram_frame_size:   u64                 = 0,
+    enable_multipath:          bool                = false,
+    initial_max_path_id:       u64                 = 0,
+    enable_address_discovery:  bool                = false,
+    address_discovery_mode:    u64                 = 0,
+    nat_traversal_concurrency: u8                  = 0,
+    alpn_wire:                 u8[..255]           = [],
+    default_creds:             QuicEndpointCreds   = QuicEndpointCreds { .. },
+    tls_backend:               tls::TlsBackendKind = tls::TlsBackendKind.PureGoose,
 }
 
 // QuicEndpointEventKind classifies events delivered by quic_endpoint_poll_event for the
@@ -275,6 +276,8 @@ struct QuicEpEndpointSlot {
     retry_seen_cursor:         u32                    = 0,
     stateless_reset_window_ns: u64                    = 0,
     stateless_reset_count:     u32                    = 0,
+    tls_backend:               tls::TlsBackendKind    = tls::TlsBackendKind.PureGoose,
+    use_system_crypto:         bool                   = false,
 }
 
 // Quirk(quic-bool-collapse-map): Resolved - 23 bool fields collapsed into 8 enum/mask fields

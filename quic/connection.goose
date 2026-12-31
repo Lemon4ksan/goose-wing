@@ -34,11 +34,14 @@ import .conn_crypto_internal;
 import .internal;
 import tls.record;
 import tls.types;
+import tls.backend;
+import tls.backend_native_internal;
 
 namespace core = wing_core;
 namespace quic_internal = wing_quic_internal;
 namespace rfc = wing_rfc;
 namespace tls = wing_tls;
+namespace tls_internal = wing_tls_internal;
 
 // QuicConnState tracks the high-level lifecycle of a QuicConnection (RFC 9000 Section 10).
 // QuicConnection defaults to Initial. Closing, Draining, and Closed are all treated as
@@ -186,6 +189,7 @@ struct QuicConnection {
     peer_max_datagram_frame_size:  u64                   = 0,
     pending_path_response:         u8[8]                 = [0; 8],
     has_pending_path_response:     bool                  = false,
+    use_system_crypto:             bool                  = false,
     mp:                            QuicMultipathState    = QuicMultipathState { .. },
 }
 
@@ -454,11 +458,36 @@ fn install_initial_keys(
         conn.role,
         conn.initial_space,
         conn.tx_initial_space,
+        conn.use_system_crypto,
     ) else {
         return false;
     }
     conn.version = version;
     return true;
+}
+
+// Resolves a requested QUIC endpoint TLS backend into `(effective_backend, use_system_crypto, ok)`.
+// Rejects `SystemSchannel`, `SystemSecureTransport`, RPK with system backends, and unavailable
+// `SystemOnly`/`SystemOpenSsl` fail-closed.
+fn resolve_quic_endpoint_backend(
+    req:    tls::TlsBackendKind,
+    is_rpk: bool,
+) -> tls::TlsBackendKind, bool, bool {
+    if req == tls::TlsBackendKind.PureGoose {
+        return tls::TlsBackendKind.PureGoose, false, true;
+    }
+    if req == tls::TlsBackendKind.SystemSchannel || req == tls::TlsBackendKind.SystemSecureTransport {
+        return tls::TlsBackendKind.PureGoose, false, false;
+    }
+    let avail = tls::quic_tls_backend_available(tls::TlsBackendKind.SystemOpenSsl);
+    if req == tls::TlsBackendKind.SystemOnly || req == tls::TlsBackendKind.SystemOpenSsl {
+        guard avail && !is_rpk else { return tls::TlsBackendKind.PureGoose, false, false; }
+        return req, true, true;
+    }
+    if avail && !is_rpk {
+        return tls::TlsBackendKind.SystemOpenSsl, true, true;
+    }
+    return tls::TlsBackendKind.PureGoose, false, true;
 }
 
 // Derives and installs Handshake or Application traffic keys for `conn` from a TLS 1.3-over-QUIC
@@ -474,20 +503,24 @@ fn install_tls_secret(
         if is_read {
             return quic_internal::quic_derive_and_install_keys(
                 conn.handshake_space, secret, cipher_suite, conn.version, false,
+                conn.use_system_crypto,
             );
         }
         return quic_internal::quic_derive_and_install_keys(
             conn.tx_handshake_space, secret, cipher_suite, conn.version, false,
+            conn.use_system_crypto,
         );
     }
     if level == tls::QuicTlsLevel.Application {
         if is_read {
             return quic_internal::quic_derive_and_install_keys(
                 conn.app_space, secret, cipher_suite, conn.version, true,
+                conn.use_system_crypto,
             );
         }
         return quic_internal::quic_derive_and_install_keys(
             conn.tx_app_space, secret, cipher_suite, conn.version, true,
+            conn.use_system_crypto,
         );
     }
     return false;
@@ -590,7 +623,8 @@ fn install_zero_rtt_keys(
 fn compute_retry_integrity_tag(
     odcid:             const u8[:],
     retry_without_tag: const u8[:],
-    version:           u32 = rfc::QUIC_VERSION_1,
+    version:           u32  = rfc::QUIC_VERSION_1,
+    use_system_crypto: bool = false,
 ) -> u8[16], bool {
     guard odcid.len <= rfc::QUIC_MAX_CID_LEN && retry_without_tag.len >= 8 else {
         return [0; 16], false;
@@ -612,18 +646,34 @@ fn compute_retry_integrity_tag(
     var nonce12: u8[12] = [0; 12];
     for i in 12 { nonce12[i] = nonce_slice[i]; }
     var empty_ct: u8[..1] = [];
+    if use_system_crypto {
+        var tag16: u8[16] = [0; 16];
+        let ok = tls_internal::native_quic_crypto_aead_seal(
+            rfc::TLS_CIPHER_AES_128_GCM_SHA256,
+            key16[..],
+            nonce12[..],
+            pseudo[..],
+            empty_ct[..],
+            tag16[..],
+        ) != 0;
+        if !ok { core::secure_zeroize_16(tag16); }
+        return tag16, ok;
+    }
     return core::aes128_gcm_seal_inplace(key16, nonce12, empty_ct[..], pseudo[..]);
 }
 
 // Verifies the 16-byte Retry Integrity Tag in constant time (RFC 9001 §5.8, RFC 9369 §3.3.3).
 fn verify_retry_integrity_tag(
-    odcid:     const u8[:],
-    retry_pkt: const u8[:],
-    version:   u32 = rfc::QUIC_VERSION_1,
+    odcid:             const u8[:],
+    retry_pkt:         const u8[:],
+    version:           u32  = rfc::QUIC_VERSION_1,
+    use_system_crypto: bool = false,
 ) -> bool {
     guard retry_pkt.len >= 24 else { return false; }
     let tag_off = retry_pkt.len - 16;
-    let expected_tag, ok = compute_retry_integrity_tag(odcid, retry_pkt[..tag_off], version);
+    let expected_tag, ok = compute_retry_integrity_tag(
+        odcid, retry_pkt[..tag_off], version, use_system_crypto,
+    );
     guard ok else { return false; }
     return core::ct_eq_bytes(expected_tag[..], retry_pkt[tag_off..]);
 }

@@ -37,6 +37,7 @@ import http2.hpack;
 import quic.endpoint;
 import http3.connection;
 import tls.types;
+import tls.backend;
 import wire.types;
 import wire.pipeline;
 import wire.h1_exchange;
@@ -1708,7 +1709,7 @@ fn try_acquire_stream_h3_slot(
 
     let iso_hash = h3_hash_isolation(session, ctx, url_val.hostname());
     if session.http3_only {
-        guard proxy_chain.is_direct && is_https && session.tls_backend != tls::TlsBackendKind.SystemOnly else {
+        guard proxy_chain.is_direct && is_https && tls::quic_tls_backend_available(session.tls_backend) else {
             return -1, true, http::make_error(rfc::STATUS_BAD_GATEWAY, "http3", "HTTP/3 unavailable under proxy/TLS");
         }
         let slot_idx, st = h3_begin_pooled_or_race(
@@ -1730,7 +1731,7 @@ fn try_acquire_stream_h3_slot(
 
     guard !signal.aborted else { return -1, true, make_abort_error(signal); }
     guard proxy_chain.is_direct && is_https && session.enable_protocol_racing &&
-        session.tls_backend != tls::TlsBackendKind.SystemOnly &&
+        tls::quic_tls_backend_available(session.tls_backend) &&
         (has_h3 || has_pooled_h3_endpoint(session, origin_buf[..], now_sec, iso_hash)) else {
         return -1, false, http::Error { .. };
     }

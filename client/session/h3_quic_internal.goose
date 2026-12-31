@@ -29,6 +29,7 @@ import net.tcp;
 import net.udp;
 import tls.types;
 import tls.x509;
+import tls.backend;
 import tls.quic_handshake;
 import quic.bbr;
 import quic.stream;
@@ -715,6 +716,15 @@ fn h3_hash_session_tls_policy(
     h = core::hash_combine_u64(h, if session.tls_enable_pq_hybrid { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.enable_early_data { 1 } else { 0 });
     h = core::hash_combine_u64(h, if session.tls_require_ocsp_stapling { 1 } else { 0 });
+    let backend_tag: u64 = match session.tls_backend {
+        PureGoose => 1,
+        SystemOpenSsl => 2,
+        SystemSchannel => 3,
+        SystemSecureTransport => 4,
+        Auto => 5,
+        SystemOnly => 6,
+    };
+    h = core::hash_combine_u64(h, backend_tag);
     let min_ver_tag: u64 = if session.tls_min_version == tls::TlsMinVersion.Tls13 { 2 } else { 1 };
     h = core::hash_combine_u64(h, min_ver_tag);
     h = core::hash_combine_u64(h, session.tls_expired_leaf_grace_sec as! u64);
@@ -1230,6 +1240,7 @@ fn h3_ep_open_and_dial_slot(
         idle_timeout_ms:         30000,
         max_datagram_frame_size: 65535,
         alpn_wire:               "\x02h3",
+        tls_backend:             session.tls_backend,
         ..
     };
     var qep, ok_q = quic::quic_endpoint_open(ep_cfg);
@@ -1516,7 +1527,7 @@ fn h3_begin_pooled_or_race(
     isolation_hash:   u64 = 0,
 ) -> i64, i32 {
     guard !current_url.is_secure_scheme() ||
-        (session.tls_backend != tls::TlsBackendKind.SystemOnly &&
+        (tls::quic_tls_backend_available(session.tls_backend) &&
          !is_h3_quic_blocked_by_ech(session, current_url.hostname(), now_sec)) else {
             return -1, -1;
         }
@@ -1629,7 +1640,7 @@ fn execute_live_h3_hop(
     resp:        http::Response&,
 ) -> bool {
     if current_url.is_secure_scheme() {
-        guard session.tls_backend != tls::TlsBackendKind.SystemOnly &&
+        guard tls::quic_tls_backend_available(session.tls_backend) &&
             !is_h3_quic_blocked_by_ech(session, current_url.hostname(), now_sec) else {
             return false;
         }

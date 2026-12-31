@@ -192,7 +192,7 @@ static int load_fn_sym(void *dst, const void *src) {
     return 1;
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if !defined(__wasm__)
 typedef struct {
     uint8_t *data;
     size_t len;
@@ -315,6 +315,9 @@ typedef struct {
     int probed;
     int available;
     int is_boringssl;
+    int is_awslc;
+    int quic_crypto_available;
+    int quic_tls_mode; /* 0=none, 1=BoringSSL/AWS-LC SSL_set_quic_method, 2=OpenSSL 3.5+ SSL_set_quic_tls_cbs */
     int ssl_ex_idx;
     unsigned long version_num;
     unsigned long (*OpenSSL_version_num)(void);
@@ -406,6 +409,36 @@ typedef struct {
     int (*EVP_DigestInit_ex)(void *, const void *, void *);
     int (*EVP_DigestUpdate)(void *, const void *, size_t);
     int (*EVP_DigestFinal_ex)(void *, unsigned char *, unsigned int *);
+    void *(*EVP_CIPHER_CTX_new)(void);
+    void (*EVP_CIPHER_CTX_free)(void *);
+    int (*EVP_CIPHER_CTX_reset)(void *);
+    int (*EVP_CIPHER_CTX_ctrl)(void *, int, int, void *);
+    int (*EVP_CIPHER_CTX_set_padding)(void *, int);
+    int (*EVP_EncryptInit_ex)(void *, const void *, void *, const unsigned char *, const unsigned char *);
+    int (*EVP_EncryptUpdate)(void *, unsigned char *, int *, const unsigned char *, int);
+    int (*EVP_EncryptFinal_ex)(void *, unsigned char *, int *);
+    int (*EVP_DecryptInit_ex)(void *, const void *, void *, const unsigned char *, const unsigned char *);
+    int (*EVP_DecryptUpdate)(void *, unsigned char *, int *, const unsigned char *, int);
+    int (*EVP_DecryptFinal_ex)(void *, unsigned char *, int *);
+    const void *(*EVP_aes_128_gcm)(void);
+    const void *(*EVP_aes_256_gcm)(void);
+    const void *(*EVP_aes_128_ecb)(void);
+    const void *(*EVP_aes_256_ecb)(void);
+    const void *(*EVP_sha384)(void);
+    unsigned char *(*HMAC)(const void *, const void *, int, const unsigned char *, size_t, unsigned char *,
+                           unsigned int *);
+    int (*FIPS_mode)(void);
+    int (*EVP_default_properties_is_fips_enabled)(void *);
+    const void *(*SSL_get_current_cipher)(const void *);
+    unsigned long (*SSL_CIPHER_get_id)(const void *);
+    int (*SSL_CTX_set_ciphersuites)(void *, const char *);
+    int (*SSL_set_quic_method)(void *, const void *);
+    int (*SSL_provide_quic_data)(void *, int, const uint8_t *, size_t);
+    int (*SSL_set_quic_transport_params)(void *, const uint8_t *, size_t);
+    void (*SSL_get_peer_quic_transport_params)(const void *, const uint8_t **, size_t *);
+    int (*SSL_process_quic_post_handshake)(void *);
+    int (*SSL_set_quic_tls_cbs)(void *, const void *, void *);
+    int (*SSL_set_quic_tls_transport_params)(void *, const unsigned char *, size_t);
     int (*RAND_bytes)(unsigned char *, int);
     void (*ERR_clear_error)(void);
     int (*SSL_set_alpn_protos)(void *, const unsigned char *, unsigned int);
@@ -584,8 +617,8 @@ static void ossl_probe_impl(void) {
                                             "/opt/local/lib/libcrypto.3.dylib",
                                             NULL};
 #else
-    static const char *const ssl_names[] = {"libssl.so.3", NULL};
-    static const char *const cry_names[] = {"libcrypto.so.3", NULL};
+    static const char *const ssl_names[] = {"libssl.so.3", "libssl.so", NULL};
+    static const char *const cry_names[] = {"libcrypto.so.3", "libcrypto.so", NULL};
 #endif
     const char *env_cry = getenv("WING_CRYPTO_LIB");
     const char *env_ssl = getenv("WING_OPENSSL_LIB");
@@ -623,10 +656,21 @@ static void ossl_probe_impl(void) {
     void *ver_str_sym = dyn_sym(clib, "OpenSSL_version");
     if (ver_str_sym == NULL) ver_str_sym = dyn_sym(slib, "OpenSSL_version");
     (void)load_fn_sym(&g_ossl.OpenSSL_version, ver_str_sym);
+    if (dyn_sym(clib, "AWSLC_version") != NULL) {
+        g_ossl.is_awslc = 1;
+        g_ossl.is_boringssl = 1;
+    }
     if (dyn_sym(clib, "BORINGSSL_self_test") != NULL) g_ossl.is_boringssl = 1;
-    if (!g_ossl.is_boringssl && g_ossl.OpenSSL_version != NULL) {
+    if (g_ossl.OpenSSL_version != NULL) {
         const char *vs = g_ossl.OpenSSL_version(0);
-        if (vs != NULL && strstr(vs, "BoringSSL") != NULL) g_ossl.is_boringssl = 1;
+        if (vs != NULL) {
+            if (strstr(vs, "AWS-LC") != NULL) {
+                g_ossl.is_awslc = 1;
+                g_ossl.is_boringssl = 1;
+            } else if (strstr(vs, "BoringSSL") != NULL) {
+                g_ossl.is_boringssl = 1;
+            }
+        }
     }
     if (ok) {
         g_ossl.version_num = g_ossl.OpenSSL_version_num();
@@ -747,7 +791,41 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.EVP_DigestInit_ex, dyn_sym(clib, "EVP_DigestInit_ex"));
     (void)load_fn_sym(&g_ossl.EVP_DigestUpdate, dyn_sym(clib, "EVP_DigestUpdate"));
     (void)load_fn_sym(&g_ossl.EVP_DigestFinal_ex, dyn_sym(clib, "EVP_DigestFinal_ex"));
+    int qc_ok = 1;
+    qc_ok &= load_fn_sym(&g_ossl.EVP_CIPHER_CTX_new, dyn_sym(clib, "EVP_CIPHER_CTX_new"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_CIPHER_CTX_free, dyn_sym(clib, "EVP_CIPHER_CTX_free"));
+    (void)load_fn_sym(&g_ossl.EVP_CIPHER_CTX_reset, dyn_sym(clib, "EVP_CIPHER_CTX_reset"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_CIPHER_CTX_ctrl, dyn_sym(clib, "EVP_CIPHER_CTX_ctrl"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_CIPHER_CTX_set_padding, dyn_sym(clib, "EVP_CIPHER_CTX_set_padding"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_EncryptInit_ex, dyn_sym(clib, "EVP_EncryptInit_ex"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_EncryptUpdate, dyn_sym(clib, "EVP_EncryptUpdate"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_EncryptFinal_ex, dyn_sym(clib, "EVP_EncryptFinal_ex"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_DecryptInit_ex, dyn_sym(clib, "EVP_DecryptInit_ex"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_DecryptUpdate, dyn_sym(clib, "EVP_DecryptUpdate"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_DecryptFinal_ex, dyn_sym(clib, "EVP_DecryptFinal_ex"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_aes_128_gcm, dyn_sym(clib, "EVP_aes_128_gcm"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_aes_256_gcm, dyn_sym(clib, "EVP_aes_256_gcm"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_aes_128_ecb, dyn_sym(clib, "EVP_aes_128_ecb"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_aes_256_ecb, dyn_sym(clib, "EVP_aes_256_ecb"));
+    qc_ok &= load_fn_sym(&g_ossl.EVP_sha384, dyn_sym(clib, "EVP_sha384"));
+    qc_ok &= load_fn_sym(&g_ossl.HMAC, dyn_sym(clib, "HMAC"));
+    (void)load_fn_sym(&g_ossl.FIPS_mode, dyn_sym(clib, "FIPS_mode"));
+    (void)load_fn_sym(&g_ossl.EVP_default_properties_is_fips_enabled,
+                      dyn_sym(clib, "EVP_default_properties_is_fips_enabled"));
+    (void)load_fn_sym(&g_ossl.SSL_get_current_cipher, dyn_sym(slib, "SSL_get_current_cipher"));
+    (void)load_fn_sym(&g_ossl.SSL_CIPHER_get_id, dyn_sym(slib, "SSL_CIPHER_get_id"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set_ciphersuites, dyn_sym(slib, "SSL_CTX_set_ciphersuites"));
+    int qm1 = 1;
+    qm1 &= load_fn_sym(&g_ossl.SSL_set_quic_method, dyn_sym(slib, "SSL_set_quic_method"));
+    qm1 &= load_fn_sym(&g_ossl.SSL_provide_quic_data, dyn_sym(slib, "SSL_provide_quic_data"));
+    qm1 &= load_fn_sym(&g_ossl.SSL_set_quic_transport_params, dyn_sym(slib, "SSL_set_quic_transport_params"));
+    qm1 &= load_fn_sym(&g_ossl.SSL_get_peer_quic_transport_params, dyn_sym(slib, "SSL_get_peer_quic_transport_params"));
+    (void)load_fn_sym(&g_ossl.SSL_process_quic_post_handshake, dyn_sym(slib, "SSL_process_quic_post_handshake"));
+    int qm2 = 1;
+    qm2 &= load_fn_sym(&g_ossl.SSL_set_quic_tls_cbs, dyn_sym(slib, "SSL_set_quic_tls_cbs"));
+    qm2 &= load_fn_sym(&g_ossl.SSL_set_quic_tls_transport_params, dyn_sym(slib, "SSL_set_quic_tls_transport_params"));
     (void)load_fn_sym(&g_ossl.RAND_bytes, dyn_sym(clib, "RAND_bytes"));
+    qc_ok &= (g_ossl.EVP_sha256 != NULL && g_ossl.RAND_bytes != NULL);
     (void)load_fn_sym(&g_ossl.ERR_clear_error, dyn_sym(clib, "ERR_clear_error"));
     ok &= load_fn_sym(&g_ossl.SSL_set_alpn_protos, dyn_sym(slib, "SSL_set_alpn_protos"));
     ok &= load_fn_sym(&g_ossl.SSL_get0_alpn_selected, dyn_sym(slib, "SSL_get0_alpn_selected"));
@@ -777,6 +855,14 @@ static void ossl_probe_impl(void) {
     }
 
     g_ossl.available = ok;
+    g_ossl.quic_crypto_available = (ok && qc_ok) ? 1 : 0;
+    if (ok && qc_ok) {
+        if (qm1 && g_ossl.SSL_CIPHER_get_id != NULL) {
+            g_ossl.quic_tls_mode = 1;
+        } else if (qm2 && g_ossl.SSL_get_current_cipher != NULL && g_ossl.SSL_CIPHER_get_id != NULL) {
+            g_ossl.quic_tls_mode = 2;
+        }
+    }
 }
 
 #ifdef _WIN32
@@ -5639,3 +5725,1167 @@ int32_t wing_tls_set_process_ticket_keys(wing_tls_ro keys) {
     wing_tls_zeroize(next48, sizeof(next48));
     return 1;
 }
+
+/* ---- Native QUIC Packet Crypto & QUIC-TLS (RFC 9001, Issue #100) ------- */
+
+#define WING_EVP_CTRL_GCM_SET_IVLEN 0x9
+#define WING_EVP_CTRL_GCM_GET_TAG 0x10
+#define WING_EVP_CTRL_GCM_SET_TAG 0x11
+
+#define WING_QUIC_TLS_ST_WANT_MORE 0
+#define WING_QUIC_TLS_ST_NEED_SNI 1
+#define WING_QUIC_TLS_ST_ESTABLISHED 2
+#define WING_QUIC_TLS_ST_ERROR (-1)
+
+#define WING_QUIC_TLS_MAX_SLOTS 4096
+#define WING_QUIC_TLS_MAX_SECRETS 16
+
+#define WING_OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_SEND 2001
+#define WING_OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RECV_RCD 2002
+#define WING_OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RELEASE_RCD 2003
+#define WING_OSSL_FUNC_SSL_QUIC_TLS_YIELD_SECRET 2004
+#define WING_OSSL_FUNC_SSL_QUIC_TLS_GOT_TRANSPORT_PARAMS 2005
+#define WING_OSSL_FUNC_SSL_QUIC_TLS_ALERT 2006
+
+#if defined(__wasm__)
+
+int32_t wing_quic_crypto_available(void) { return 0; }
+int32_t wing_quic_tls_available(void) { return 0; }
+int32_t wing_quic_crypto_fips_active(void) { return 0; }
+int32_t wing_quic_crypto_rand_bytes(wing_tls_rw dst) {
+    if (dst.data != NULL && dst.len > 0) wing_tls_zeroize(dst.data, (size_t)dst.len);
+    return 0;
+}
+int64_t wing_quic_crypto_hkdf_extract(int32_t hash_id, wing_tls_ro salt, wing_tls_ro ikm, wing_tls_rw out) {
+    (void)hash_id;
+    (void)salt;
+    (void)ikm;
+    (void)out;
+    return 0;
+}
+int32_t wing_quic_crypto_hkdf_expand_label(int32_t hash_id, wing_tls_ro secret, wing_tls_ro label, wing_tls_ro ctx,
+                                           wing_tls_rw out) {
+    (void)hash_id;
+    (void)secret;
+    (void)label;
+    (void)ctx;
+    (void)out;
+    return 0;
+}
+int32_t wing_quic_crypto_aead_seal(uint16_t cipher_suite, wing_tls_ro key, wing_tls_ro nonce, wing_tls_ro aad,
+                                   wing_tls_rw ct_inplace, wing_tls_rw out_tag16) {
+    (void)cipher_suite;
+    (void)key;
+    (void)nonce;
+    (void)aad;
+    (void)ct_inplace;
+    (void)out_tag16;
+    return 0;
+}
+int32_t wing_quic_crypto_aead_open(uint16_t cipher_suite, wing_tls_ro key, wing_tls_ro nonce, wing_tls_ro aad,
+                                   wing_tls_ro ct, wing_tls_ro tag16, wing_tls_rw out_pt) {
+    (void)cipher_suite;
+    (void)key;
+    (void)nonce;
+    (void)aad;
+    (void)ct;
+    (void)tag16;
+    if (out_pt.data != NULL && out_pt.len > 0) wing_tls_zeroize(out_pt.data, (size_t)out_pt.len);
+    return 0;
+}
+int32_t wing_quic_crypto_hp_mask(uint16_t cipher_suite, wing_tls_ro hp_key, wing_tls_ro sample16,
+                                 wing_tls_rw out_mask5) {
+    (void)cipher_suite;
+    (void)hp_key;
+    (void)sample16;
+    (void)out_mask5;
+    return 0;
+}
+int64_t wing_quic_crypto_hp_mask_batch(uint16_t cipher_suite, wing_tls_ro hp_key, wing_tls_ro samples, int64_t count,
+                                       wing_tls_rw out_masks) {
+    (void)cipher_suite;
+    (void)hp_key;
+    (void)samples;
+    (void)count;
+    (void)out_masks;
+    return 0;
+}
+int64_t wing_quic_tls_open_client(wing_tls_ro sni, wing_tls_ro alpn_wire, wing_tls_ro local_tp, wing_tls_ro trust_pem,
+                                  int32_t use_system_roots, int32_t insecure_skip_verify, uint16_t preferred_group) {
+    (void)sni;
+    (void)alpn_wire;
+    (void)local_tp;
+    (void)trust_pem;
+    (void)use_system_roots;
+    (void)insecure_skip_verify;
+    (void)preferred_group;
+    return 0;
+}
+int64_t wing_quic_tls_open_server(wing_tls_ro alpn_wire, wing_tls_ro local_tp, int32_t defer_sni, wing_tls_ro cert_pem,
+                                  wing_tls_ro key_pem) {
+    (void)alpn_wire;
+    (void)local_tp;
+    (void)defer_sni;
+    (void)cert_pem;
+    (void)key_pem;
+    return 0;
+}
+void wing_quic_tls_close(int64_t handle) { (void)handle; }
+int32_t wing_quic_tls_set_credentials_pem(int64_t handle, wing_tls_ro cert_pem, wing_tls_ro key_pem) {
+    (void)handle;
+    (void)cert_pem;
+    (void)key_pem;
+    return WING_QUIC_TLS_ST_ERROR;
+}
+int32_t wing_quic_tls_start(int64_t handle) {
+    (void)handle;
+    return WING_QUIC_TLS_ST_ERROR;
+}
+int32_t wing_quic_tls_provide_crypto(int64_t handle, int32_t level, wing_tls_ro data) {
+    (void)handle;
+    (void)level;
+    (void)data;
+    return WING_QUIC_TLS_ST_ERROR;
+}
+int64_t wing_quic_tls_drain_crypto(int64_t handle, int32_t level, wing_tls_rw dst) {
+    (void)handle;
+    (void)level;
+    (void)dst;
+    return 0;
+}
+int64_t wing_quic_tls_take_secret(int64_t handle, int32_t *out_level, int32_t *out_is_write, uint16_t *out_cipher,
+                                  wing_tls_rw out_sec) {
+    (void)handle;
+    (void)out_level;
+    (void)out_is_write;
+    (void)out_cipher;
+    (void)out_sec;
+    return 0;
+}
+int64_t wing_quic_tls_peer_tp(int64_t handle, wing_tls_rw dst) {
+    (void)handle;
+    (void)dst;
+    return 0;
+}
+int64_t wing_quic_tls_negotiated_alpn(int64_t handle, wing_tls_rw dst) {
+    (void)handle;
+    (void)dst;
+    return 0;
+}
+int64_t wing_quic_tls_client_sni(int64_t handle, wing_tls_rw dst) {
+    (void)handle;
+    (void)dst;
+    return 0;
+}
+int32_t wing_quic_tls_selected_group(int64_t handle) {
+    (void)handle;
+    return 0;
+}
+int32_t wing_quic_tls_last_alert(int64_t handle) {
+    (void)handle;
+    return 0;
+}
+
+#else
+
+int32_t wing_quic_crypto_available(void) {
+    if (!ossl_probe()) return 0;
+    return g_ossl.quic_crypto_available ? 1 : 0;
+}
+
+int32_t wing_quic_tls_available(void) {
+    if (!ossl_probe()) return 0;
+    return (g_ossl.quic_crypto_available && g_ossl.quic_tls_mode != 0) ? 1 : 0;
+}
+
+int32_t wing_quic_crypto_fips_active(void) {
+    if (!ossl_probe()) return 0;
+    if (g_ossl.FIPS_mode != NULL) {
+        return g_ossl.FIPS_mode() != 0 ? 1 : 0;
+    }
+    if (g_ossl.EVP_default_properties_is_fips_enabled != NULL) {
+        return g_ossl.EVP_default_properties_is_fips_enabled(NULL) != 0 ? 1 : 0;
+    }
+    return 0;
+}
+
+int32_t wing_quic_crypto_rand_bytes(wing_tls_rw dst) {
+    if (dst.data == NULL || dst.len <= 0) return 0;
+    if (!ossl_probe() || !g_ossl.quic_crypto_available || g_ossl.RAND_bytes == NULL) {
+        wing_tls_zeroize(dst.data, (size_t)dst.len);
+        return 0;
+    }
+    int64_t off = 0;
+    while (off < dst.len) {
+        int64_t rem = dst.len - off;
+        int chunk = rem > 0x7FFFFFFF ? 0x7FFFFFFF : (int)rem;
+        if (g_ossl.RAND_bytes(dst.data + off, chunk) != 1) {
+            wing_tls_zeroize(dst.data, (size_t)dst.len);
+            return 0;
+        }
+        off += chunk;
+    }
+    return 1;
+}
+
+static const void *quic_evp_md(int32_t hash_id, int *out_hlen) {
+    if (hash_id == 0) {
+        *out_hlen = 32;
+        return g_ossl.EVP_sha256();
+    }
+    if (hash_id == 1) {
+        *out_hlen = 48;
+        return g_ossl.EVP_sha384();
+    }
+    return NULL;
+}
+
+int64_t wing_quic_crypto_hkdf_extract(int32_t hash_id, wing_tls_ro salt, wing_tls_ro ikm, wing_tls_rw out) {
+    if (!ossl_probe() || !g_ossl.quic_crypto_available || out.data == NULL) return 0;
+    int hlen = 0;
+    const void *md = quic_evp_md(hash_id, &hlen);
+    if (md == NULL || out.len < hlen) return 0;
+    uint8_t zero_salt[48];
+    memset(zero_salt, 0, sizeof(zero_salt));
+    const uint8_t *s_ptr = (salt.data != NULL && salt.len > 0) ? salt.data : zero_salt;
+    int s_len = (salt.data != NULL && salt.len > 0) ? clamp_i32(salt.len) : hlen;
+    const uint8_t *i_ptr = (ikm.data != NULL && ikm.len > 0) ? ikm.data : zero_salt;
+    size_t i_len = (ikm.data != NULL && ikm.len > 0) ? (size_t)ikm.len : 0;
+    unsigned int olen = 0;
+    if (g_ossl.HMAC(md, s_ptr, s_len, i_ptr, i_len, out.data, &olen) == NULL || (int)olen != hlen) {
+        wing_tls_zeroize(out.data, (size_t)hlen);
+        return 0;
+    }
+    return (int64_t)hlen;
+}
+
+int32_t wing_quic_crypto_hkdf_expand_label(int32_t hash_id, wing_tls_ro secret, wing_tls_ro label, wing_tls_ro ctx,
+                                           wing_tls_rw out) {
+    if (!ossl_probe() || !g_ossl.quic_crypto_available || out.data == NULL || out.len <= 0 || out.len > 65535) {
+        return 0;
+    }
+    if (secret.data == NULL || secret.len <= 0) return 0;
+    if (label.len < 0 || label.len > 249 || ctx.len < 0 || ctx.len > 255) return 0;
+    int hlen = 0;
+    const void *md = quic_evp_md(hash_id, &hlen);
+    if (md == NULL) return 0;
+    if (out.len > 255 * hlen) return 0;
+
+    uint8_t info[2 + 1 + 6 + 255 + 1 + 255];
+    size_t pos = 0;
+    uint16_t olen_u16 = (uint16_t)out.len;
+    info[pos++] = (uint8_t)(olen_u16 >> 8);
+    info[pos++] = (uint8_t)(olen_u16 & 0xFF);
+    info[pos++] = (uint8_t)(6 + label.len);
+    memcpy(info + pos, "tls13 ", 6);
+    pos += 6;
+    if (label.len > 0 && label.data != NULL) {
+        memcpy(info + pos, label.data, (size_t)label.len);
+        pos += (size_t)label.len;
+    }
+    info[pos++] = (uint8_t)ctx.len;
+    if (ctx.len > 0 && ctx.data != NULL) {
+        memcpy(info + pos, ctx.data, (size_t)ctx.len);
+        pos += (size_t)ctx.len;
+    }
+
+    uint8_t t[48];
+    uint8_t hmac_in[48 + sizeof(info) + 1];
+    size_t t_len = 0;
+    int64_t written = 0;
+    uint8_t counter = 1;
+    int ok = 1;
+
+    while (written < out.len) {
+        size_t mlen = 0;
+        if (t_len > 0) {
+            memcpy(hmac_in, t, t_len);
+            mlen += t_len;
+        }
+        memcpy(hmac_in + mlen, info, pos);
+        mlen += pos;
+        hmac_in[mlen++] = counter++;
+        unsigned int md_len = 0;
+        if (g_ossl.HMAC(md, secret.data, clamp_i32(secret.len), hmac_in, mlen, t, &md_len) == NULL ||
+            (int)md_len != hlen) {
+            ok = 0;
+            break;
+        }
+        t_len = (size_t)hlen;
+        int64_t take = out.len - written;
+        if (take > hlen) take = hlen;
+        memcpy(out.data + written, t, (size_t)take);
+        written += take;
+    }
+
+    wing_tls_zeroize(t, sizeof(t));
+    wing_tls_zeroize(hmac_in, sizeof(hmac_in));
+    wing_tls_zeroize(info, sizeof(info));
+    if (!ok) wing_tls_zeroize(out.data, (size_t)out.len);
+    return ok ? 1 : 0;
+}
+
+static const void *quic_evp_gcm_cipher(uint16_t cipher_suite, int64_t *out_key_len) {
+    if (cipher_suite == 0x1301) {
+        *out_key_len = 16;
+        return g_ossl.EVP_aes_128_gcm();
+    }
+    if (cipher_suite == 0x1302) {
+        *out_key_len = 32;
+        return g_ossl.EVP_aes_256_gcm();
+    }
+    return NULL;
+}
+
+static const void *quic_evp_ecb_cipher(uint16_t cipher_suite, int64_t *out_key_len) {
+    if (cipher_suite == 0x1301) {
+        *out_key_len = 16;
+        return g_ossl.EVP_aes_128_ecb();
+    }
+    if (cipher_suite == 0x1302) {
+        *out_key_len = 32;
+        return g_ossl.EVP_aes_256_ecb();
+    }
+    return NULL;
+}
+
+int32_t wing_quic_crypto_aead_seal(uint16_t cipher_suite, wing_tls_ro key, wing_tls_ro nonce, wing_tls_ro aad,
+                                   wing_tls_rw ct_inplace, wing_tls_rw out_tag16) {
+    if (!ossl_probe() || !g_ossl.quic_crypto_available) return 0;
+    int64_t expected_klen = 0;
+    const void *cipher = quic_evp_gcm_cipher(cipher_suite, &expected_klen);
+    if (cipher == NULL || key.data == NULL || key.len != expected_klen) return 0;
+    if (nonce.data == NULL || nonce.len != 12) return 0;
+    if (out_tag16.data == NULL || out_tag16.len < 16) return 0;
+    if (ct_inplace.len < 0 || ct_inplace.len > 0x7FFFFFFF) return 0;
+    if (aad.len < 0 || aad.len > 0x7FFFFFFF) return 0;
+
+    void *ctx = g_ossl.EVP_CIPHER_CTX_new();
+    if (ctx == NULL) return 0;
+    int ok = 1;
+    int outl = 0;
+    int finl = 0;
+    ok &= (g_ossl.EVP_EncryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1);
+    ok &= (g_ossl.EVP_CIPHER_CTX_ctrl(ctx, WING_EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1);
+    ok &= (g_ossl.EVP_EncryptInit_ex(ctx, NULL, NULL, key.data, nonce.data) == 1);
+    if (ok && aad.len > 0 && aad.data != NULL) {
+        ok &= (g_ossl.EVP_EncryptUpdate(ctx, NULL, &outl, aad.data, (int)aad.len) == 1);
+    }
+    if (ok && ct_inplace.len > 0 && ct_inplace.data != NULL) {
+        ok &= (g_ossl.EVP_EncryptUpdate(ctx, ct_inplace.data, &outl, ct_inplace.data, (int)ct_inplace.len) == 1);
+        ok &= (outl == (int)ct_inplace.len);
+    }
+    if (ok) {
+        uint8_t dummy[16];
+        ok &= (g_ossl.EVP_EncryptFinal_ex(ctx, dummy, &finl) == 1);
+        wing_tls_zeroize(dummy, sizeof(dummy));
+    }
+    if (ok) {
+        ok &= (g_ossl.EVP_CIPHER_CTX_ctrl(ctx, WING_EVP_CTRL_GCM_GET_TAG, 16, out_tag16.data) == 1);
+    }
+    g_ossl.EVP_CIPHER_CTX_free(ctx);
+    if (!ok) wing_tls_zeroize(out_tag16.data, 16);
+    return ok ? 1 : 0;
+}
+
+int32_t wing_quic_crypto_aead_open(uint16_t cipher_suite, wing_tls_ro key, wing_tls_ro nonce, wing_tls_ro aad,
+                                   wing_tls_ro ct, wing_tls_ro tag16, wing_tls_rw out_pt) {
+    if (!ossl_probe() || !g_ossl.quic_crypto_available) {
+        if (out_pt.data != NULL && out_pt.len > 0) wing_tls_zeroize(out_pt.data, (size_t)out_pt.len);
+        return 0;
+    }
+    int64_t expected_klen = 0;
+    const void *cipher = quic_evp_gcm_cipher(cipher_suite, &expected_klen);
+    if (cipher == NULL || key.data == NULL || key.len != expected_klen || nonce.data == NULL || nonce.len != 12 ||
+        tag16.data == NULL || tag16.len != 16 || ct.len < 0 || ct.len > 0x7FFFFFFF || out_pt.len < ct.len ||
+        aad.len < 0 || aad.len > 0x7FFFFFFF) {
+        if (out_pt.data != NULL && out_pt.len > 0) wing_tls_zeroize(out_pt.data, (size_t)out_pt.len);
+        return 0;
+    }
+    if (ct.len > 0 && (ct.data == NULL || out_pt.data == NULL)) return 0;
+
+    void *ctx = g_ossl.EVP_CIPHER_CTX_new();
+    if (ctx == NULL) {
+        if (out_pt.data != NULL && ct.len > 0) wing_tls_zeroize(out_pt.data, (size_t)ct.len);
+        return 0;
+    }
+    int ok = 1;
+    int outl = 0;
+    int finl = 0;
+    uint8_t tag_copy[16];
+    memcpy(tag_copy, tag16.data, 16);
+    ok &= (g_ossl.EVP_DecryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1);
+    ok &= (g_ossl.EVP_CIPHER_CTX_ctrl(ctx, WING_EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1);
+    ok &= (g_ossl.EVP_DecryptInit_ex(ctx, NULL, NULL, key.data, nonce.data) == 1);
+    if (ok && aad.len > 0 && aad.data != NULL) {
+        ok &= (g_ossl.EVP_DecryptUpdate(ctx, NULL, &outl, aad.data, (int)aad.len) == 1);
+    }
+    if (ok && ct.len > 0) {
+        ok &= (g_ossl.EVP_DecryptUpdate(ctx, out_pt.data, &outl, ct.data, (int)ct.len) == 1);
+        ok &= (outl == (int)ct.len);
+    }
+    if (ok) {
+        ok &= (g_ossl.EVP_CIPHER_CTX_ctrl(ctx, WING_EVP_CTRL_GCM_SET_TAG, 16, tag_copy) == 1);
+    }
+    if (ok) {
+        uint8_t dummy[16];
+        ok &= (g_ossl.EVP_DecryptFinal_ex(ctx, dummy, &finl) > 0);
+        wing_tls_zeroize(dummy, sizeof(dummy));
+    }
+    wing_tls_zeroize(tag_copy, sizeof(tag_copy));
+    g_ossl.EVP_CIPHER_CTX_free(ctx);
+    if (!ok && out_pt.data != NULL && ct.len > 0) {
+        wing_tls_zeroize(out_pt.data, (size_t)ct.len);
+    }
+    return ok ? 1 : 0;
+}
+
+int32_t wing_quic_crypto_hp_mask(uint16_t cipher_suite, wing_tls_ro hp_key, wing_tls_ro sample16,
+                                 wing_tls_rw out_mask5) {
+    if (!ossl_probe() || !g_ossl.quic_crypto_available) return 0;
+    int64_t expected_klen = 0;
+    const void *cipher = quic_evp_ecb_cipher(cipher_suite, &expected_klen);
+    if (cipher == NULL || hp_key.data == NULL || hp_key.len != expected_klen || sample16.data == NULL ||
+        sample16.len != 16 || out_mask5.data == NULL || out_mask5.len < 5) {
+        return 0;
+    }
+    void *ctx = g_ossl.EVP_CIPHER_CTX_new();
+    if (ctx == NULL) return 0;
+    uint8_t block[32];
+    int outl = 0;
+    int finl = 0;
+    int ok = 1;
+    ok &= (g_ossl.EVP_EncryptInit_ex(ctx, cipher, NULL, hp_key.data, NULL) == 1);
+    ok &= (g_ossl.EVP_CIPHER_CTX_set_padding(ctx, 0) == 1);
+    if (ok) ok &= (g_ossl.EVP_EncryptUpdate(ctx, block, &outl, sample16.data, 16) == 1 && outl == 16);
+    if (ok) ok &= (g_ossl.EVP_EncryptFinal_ex(ctx, block + outl, &finl) == 1);
+    if (ok) memcpy(out_mask5.data, block, 5);
+    wing_tls_zeroize(block, sizeof(block));
+    g_ossl.EVP_CIPHER_CTX_free(ctx);
+    return ok ? 1 : 0;
+}
+
+int64_t wing_quic_crypto_hp_mask_batch(uint16_t cipher_suite, wing_tls_ro hp_key, wing_tls_ro samples, int64_t count,
+                                       wing_tls_rw out_masks) {
+    if (count <= 0 || !ossl_probe() || !g_ossl.quic_crypto_available) return 0;
+    if (count > 0x7FFFFFFF / 16) return 0;
+    int64_t expected_klen = 0;
+    const void *cipher = quic_evp_ecb_cipher(cipher_suite, &expected_klen);
+    if (cipher == NULL || hp_key.data == NULL || hp_key.len != expected_klen) return 0;
+    if (samples.data == NULL || samples.len < count * 16) return 0;
+    if (out_masks.data == NULL || out_masks.len < count * 5) return 0;
+
+    void *ctx = g_ossl.EVP_CIPHER_CTX_new();
+    if (ctx == NULL) return 0;
+    int ok = 1;
+    ok &= (g_ossl.EVP_EncryptInit_ex(ctx, cipher, NULL, hp_key.data, NULL) == 1);
+    ok &= (g_ossl.EVP_CIPHER_CTX_set_padding(ctx, 0) == 1);
+    uint8_t block[32];
+    int64_t done = 0;
+    if (ok) {
+        for (int64_t i = 0; i < count; i++) {
+            int outl = 0;
+            if (g_ossl.EVP_EncryptUpdate(ctx, block, &outl, samples.data + i * 16, 16) != 1 || outl != 16) {
+                break;
+            }
+            memcpy(out_masks.data + i * 5, block, 5);
+            done++;
+        }
+    }
+    wing_tls_zeroize(block, sizeof(block));
+    g_ossl.EVP_CIPHER_CTX_free(ctx);
+    return done;
+}
+
+typedef struct {
+    int32_t level;
+    int32_t is_write;
+    uint16_t cipher_suite;
+    uint8_t secret[48];
+    int32_t secret_len;
+} wing_quic_secret_entry_t;
+
+typedef struct {
+    int in_use;
+    int is_server;
+    int defer_sni;
+    int has_creds;
+    int sni_paused;
+    int established;
+    int failed;
+    int last_alert;
+    int ossl35_tx_level;
+    int ossl35_rx_level;
+    int rx_rcd_active;
+    size_t rx_rcd_len;
+    uint16_t cipher_suite;
+    uint16_t selected_group;
+    void *ctx;
+    void *ssl;
+    char client_sni[256];
+    uint8_t offered_alpn[256];
+    size_t offered_alpn_len;
+    uint8_t negotiated_alpn[256];
+    size_t negotiated_alpn_len;
+    uint8_t peer_tp[2048];
+    size_t peer_tp_len;
+    tls_buf_t tx_buf[4];
+    tls_buf_t rx_stage;
+    wing_quic_secret_entry_t sec_q[WING_QUIC_TLS_MAX_SECRETS];
+    int sec_head;
+    int sec_count;
+} wing_quic_tls_slot_t;
+
+typedef struct {
+    int (*set_read_secret)(void *ssl, int level, const void *cipher, const uint8_t *secret, size_t secret_len);
+    int (*set_write_secret)(void *ssl, int level, const void *cipher, const uint8_t *secret, size_t secret_len);
+    int (*add_handshake_data)(void *ssl, int level, const uint8_t *data, size_t len);
+    int (*flush_flight)(void *ssl);
+    int (*send_alert)(void *ssl, int level, uint8_t alert);
+} wing_ssl_quic_method_t;
+
+typedef struct {
+    int function_id;
+    void (*function)(void);
+} wing_ossl_dispatch_t;
+
+#ifdef _WIN32
+static SRWLOCK g_quic_tls_lock = SRWLOCK_INIT;
+static void quic_tls_lock(void) { AcquireSRWLockExclusive(&g_quic_tls_lock); }
+static void quic_tls_unlock(void) { ReleaseSRWLockExclusive(&g_quic_tls_lock); }
+#else
+static pthread_mutex_t g_quic_tls_lock = PTHREAD_MUTEX_INITIALIZER;
+static void quic_tls_lock(void) { pthread_mutex_lock(&g_quic_tls_lock); }
+static void quic_tls_unlock(void) { pthread_mutex_unlock(&g_quic_tls_lock); }
+#endif
+
+static wing_quic_tls_slot_t *g_quic_tls_slots[WING_QUIC_TLS_MAX_SLOTS];
+
+static int quic_tls_push_secret(wing_quic_tls_slot_t *s, int level, int is_write, uint16_t cipher_suite,
+                                const uint8_t *secret, size_t secret_len) {
+    if (s == NULL || level < 0 || level > 3 || secret == NULL) return 0;
+    if (cipher_suite != 0x1301 && cipher_suite != 0x1302) {
+        s->failed = 1;
+        s->last_alert = 40; /* handshake_failure */
+        return 0;
+    }
+    size_t expected = (cipher_suite == 0x1302) ? 48 : 32;
+    if (secret_len != expected || s->sec_count >= WING_QUIC_TLS_MAX_SECRETS) {
+        s->failed = 1;
+        s->last_alert = 80; /* internal_error */
+        return 0;
+    }
+    int idx = (s->sec_head + s->sec_count) % WING_QUIC_TLS_MAX_SECRETS;
+    wing_quic_secret_entry_t *e = &s->sec_q[idx];
+    memset(e, 0, sizeof(*e));
+    e->level = (int32_t)level;
+    e->is_write = is_write ? 1 : 0;
+    e->cipher_suite = cipher_suite;
+    memcpy(e->secret, secret, secret_len);
+    e->secret_len = (int32_t)secret_len;
+    s->sec_count++;
+    s->cipher_suite = cipher_suite;
+    if (is_write)
+        s->ossl35_tx_level = level;
+    else
+        s->ossl35_rx_level = level;
+    return 1;
+}
+
+static uint16_t quic_cipher_id_from_ptr(const void *cipher) {
+    if (cipher == NULL || g_ossl.SSL_CIPHER_get_id == NULL) return 0;
+    return (uint16_t)(g_ossl.SSL_CIPHER_get_id(cipher) & 0xFFFFUL);
+}
+
+static wing_quic_tls_slot_t *quic_slot_from_ssl(const void *ssl) {
+    if (ssl == NULL || g_ossl.SSL_get_ex_data == NULL || g_ossl.ssl_ex_idx < 0) return NULL;
+    return (wing_quic_tls_slot_t *)g_ossl.SSL_get_ex_data(ssl, g_ossl.ssl_ex_idx);
+}
+
+static int quic_m1_set_read_secret(void *ssl, int level, const void *cipher, const uint8_t *secret, size_t secret_len) {
+    wing_quic_tls_slot_t *s = quic_slot_from_ssl(ssl);
+    return quic_tls_push_secret(s, level, 0, quic_cipher_id_from_ptr(cipher), secret, secret_len);
+}
+
+static int quic_m1_set_write_secret(void *ssl, int level, const void *cipher, const uint8_t *secret,
+                                    size_t secret_len) {
+    wing_quic_tls_slot_t *s = quic_slot_from_ssl(ssl);
+    return quic_tls_push_secret(s, level, 1, quic_cipher_id_from_ptr(cipher), secret, secret_len);
+}
+
+static int quic_m1_add_handshake_data(void *ssl, int level, const uint8_t *data, size_t len) {
+    wing_quic_tls_slot_t *s = quic_slot_from_ssl(ssl);
+    if (s == NULL || level < 0 || level > 3) return 0;
+    return tls_buf_append(&s->tx_buf[level], data, len);
+}
+
+static int quic_m1_flush_flight(void *ssl) {
+    (void)ssl;
+    return 1;
+}
+
+static int quic_m1_send_alert(void *ssl, int level, uint8_t alert) {
+    (void)level;
+    wing_quic_tls_slot_t *s = quic_slot_from_ssl(ssl);
+    if (s != NULL) {
+        s->failed = 1;
+        s->last_alert = (int)alert;
+    }
+    return 1;
+}
+
+static const wing_ssl_quic_method_t g_wing_quic_m1_method = {
+    quic_m1_set_read_secret, quic_m1_set_write_secret, quic_m1_add_handshake_data,
+    quic_m1_flush_flight,    quic_m1_send_alert,
+};
+
+static int quic_m2_crypto_send(void *ssl, const unsigned char *buf, size_t buf_len, size_t *consumed, void *arg) {
+    (void)ssl;
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
+    if (s == NULL || consumed == NULL) return 0;
+    int lvl = s->ossl35_tx_level;
+    if (lvl < 0 || lvl > 3) return 0;
+    if (!tls_buf_append(&s->tx_buf[lvl], buf, buf_len)) return 0;
+    *consumed = buf_len;
+    return 1;
+}
+
+static int quic_m2_crypto_recv_rcd(void *ssl, const unsigned char **buf, size_t *bytes_read, void *arg) {
+    (void)ssl;
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
+    if (s == NULL || buf == NULL || bytes_read == NULL) return 0;
+    if (s->rx_stage.len == 0) {
+        *buf = NULL;
+        *bytes_read = 0;
+        return 1;
+    }
+    *buf = s->rx_stage.data;
+    *bytes_read = s->rx_stage.len;
+    s->rx_rcd_active = 1;
+    s->rx_rcd_len = s->rx_stage.len;
+    return 1;
+}
+
+static int quic_m2_crypto_release_rcd(void *ssl, size_t bytes_read, void *arg) {
+    (void)ssl;
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
+    if (s == NULL) return 0;
+    if (bytes_read > 0) {
+        tls_buf_consume(&s->rx_stage, bytes_read);
+    }
+    s->rx_rcd_active = 0;
+    s->rx_rcd_len = 0;
+    return 1;
+}
+
+static int quic_m2_yield_secret(void *ssl, uint32_t prot_level, int direction, const unsigned char *secret,
+                                size_t secret_len, void *arg) {
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
+    uint16_t cs = 0;
+    if (g_ossl.SSL_get_current_cipher != NULL) {
+        cs = quic_cipher_id_from_ptr(g_ossl.SSL_get_current_cipher(ssl));
+    }
+    if (cs == 0) {
+        cs = (secret_len == 48) ? 0x1302 : 0x1301;
+    }
+    return quic_tls_push_secret(s, (int)prot_level, direction != 0, cs, secret, secret_len);
+}
+
+static int quic_m2_got_transport_params(void *ssl, const unsigned char *params, size_t params_len, void *arg) {
+    (void)ssl;
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
+    if (s == NULL) return 0;
+    if (params_len > sizeof(s->peer_tp)) return 0;
+    if (params_len > 0 && params != NULL) {
+        memcpy(s->peer_tp, params, params_len);
+    }
+    s->peer_tp_len = params_len;
+    return 1;
+}
+
+static int quic_m2_alert(void *ssl, unsigned char alert_code, void *arg) {
+    (void)ssl;
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
+    if (s != NULL) {
+        s->failed = 1;
+        s->last_alert = (int)alert_code;
+    }
+    return 1;
+}
+
+static const wing_ossl_dispatch_t g_wing_quic_m2_dispatch[] = {
+    {WING_OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_SEND, (void (*)(void))quic_m2_crypto_send},
+    {WING_OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RECV_RCD, (void (*)(void))quic_m2_crypto_recv_rcd},
+    {WING_OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RELEASE_RCD, (void (*)(void))quic_m2_crypto_release_rcd},
+    {WING_OSSL_FUNC_SSL_QUIC_TLS_YIELD_SECRET, (void (*)(void))quic_m2_yield_secret},
+    {WING_OSSL_FUNC_SSL_QUIC_TLS_GOT_TRANSPORT_PARAMS, (void (*)(void))quic_m2_got_transport_params},
+    {WING_OSSL_FUNC_SSL_QUIC_TLS_ALERT, (void (*)(void))quic_m2_alert},
+    {0, NULL},
+};
+
+static int quic_tls_client_hello_cb(void *ssl, int *al, void *arg) {
+    (void)al;
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)arg;
+    if (s == NULL) return 1;
+    if (g_ossl.SSL_get_servername != NULL && s->client_sni[0] == '\0') {
+        const char *sn = g_ossl.SSL_get_servername(ssl, OSSL_TLSEXT_NAMETYPE_HOST_NAME);
+        if (sn != NULL && sn[0] != '\0') {
+            (void)wing_norm_domain((const uint8_t *)sn, strlen(sn), s->client_sni, sizeof(s->client_sni));
+        }
+    }
+    if (s->defer_sni && !s->has_creds) {
+        s->sni_paused = 1;
+        return -1; /* SSL_CLIENT_HELLO_RETRY */
+    }
+    return 1;
+}
+
+static void quic_tls_capture_post_hs(wing_quic_tls_slot_t *s) {
+    if (s == NULL || s->ssl == NULL) return;
+    if (g_ossl.SSL_get0_alpn_selected != NULL) {
+        const unsigned char *alpn = NULL;
+        unsigned int alen = 0;
+        g_ossl.SSL_get0_alpn_selected(s->ssl, &alpn, &alen);
+        if (alpn != NULL && alen > 0 && alen <= sizeof(s->negotiated_alpn)) {
+            memcpy(s->negotiated_alpn, alpn, alen);
+            s->negotiated_alpn_len = (size_t)alen;
+        }
+    }
+    if (g_ossl.quic_tls_mode == 1 && g_ossl.SSL_get_peer_quic_transport_params != NULL) {
+        const uint8_t *tp = NULL;
+        size_t tp_len = 0;
+        g_ossl.SSL_get_peer_quic_transport_params(s->ssl, &tp, &tp_len);
+        if (tp != NULL && tp_len > 0 && tp_len <= sizeof(s->peer_tp)) {
+            memcpy(s->peer_tp, tp, tp_len);
+            s->peer_tp_len = tp_len;
+        }
+    }
+    if (g_ossl.SSL_get0_group_name != NULL) {
+        const char *gn = g_ossl.SSL_get0_group_name(s->ssl);
+        if (gn != NULL) {
+            if (strcmp(gn, "X25519") == 0 || strcmp(gn, "x25519") == 0)
+                s->selected_group = 0x001D;
+            else if (strcmp(gn, "P-256") == 0 || strcmp(gn, "prime256v1") == 0 || strcmp(gn, "secp256r1") == 0)
+                s->selected_group = 0x0017;
+            else if (strcmp(gn, "P-384") == 0 || strcmp(gn, "secp384r1") == 0)
+                s->selected_group = 0x0018;
+            else if (strcmp(gn, "X25519MLKEM768") == 0)
+                s->selected_group = 0x11EC;
+        }
+    }
+}
+
+static void quic_tls_slot_destroy(wing_quic_tls_slot_t *s) {
+    if (s == NULL) return;
+    if (s->ssl != NULL && g_ossl.SSL_free != NULL) g_ossl.SSL_free(s->ssl);
+    if (s->ctx != NULL && g_ossl.SSL_CTX_free != NULL) g_ossl.SSL_CTX_free(s->ctx);
+    for (int i = 0; i < 4; i++)
+        tls_buf_free(&s->tx_buf[i]);
+    tls_buf_free(&s->rx_stage);
+    wing_tls_zeroize(s, sizeof(*s));
+    free(s);
+}
+
+static int64_t quic_tls_slot_register(wing_quic_tls_slot_t *s) {
+    quic_tls_lock();
+    for (int i = 0; i < WING_QUIC_TLS_MAX_SLOTS; i++) {
+        if (g_quic_tls_slots[i] == NULL) {
+            g_quic_tls_slots[i] = s;
+            quic_tls_unlock();
+            return (int64_t)(i + 1);
+        }
+    }
+    quic_tls_unlock();
+    return 0;
+}
+
+static wing_quic_tls_slot_t *quic_tls_slot_get_locked(int64_t handle) {
+    if (handle <= 0 || handle > WING_QUIC_TLS_MAX_SLOTS) return NULL;
+    return g_quic_tls_slots[handle - 1];
+}
+
+static int quic_tls_attach_methods(wing_quic_tls_slot_t *s, wing_tls_ro local_tp) {
+    if (g_ossl.quic_tls_mode == 1) {
+        if (g_ossl.SSL_set_quic_method(s->ssl, &g_wing_quic_m1_method) != 1) return 0;
+        if (local_tp.len > 0 && local_tp.data != NULL) {
+            if (g_ossl.SSL_set_quic_transport_params(s->ssl, local_tp.data, (size_t)local_tp.len) != 1) return 0;
+        }
+        return 1;
+    }
+    if (g_ossl.quic_tls_mode == 2) {
+        if (g_ossl.SSL_set_quic_tls_cbs(s->ssl, g_wing_quic_m2_dispatch, s) != 1) return 0;
+        if (local_tp.len > 0 && local_tp.data != NULL) {
+            if (g_ossl.SSL_set_quic_tls_transport_params(s->ssl, local_tp.data, (size_t)local_tp.len) != 1) return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int quic_tls_drive_locked(wing_quic_tls_slot_t *s) {
+    if (s->failed) return WING_QUIC_TLS_ST_ERROR;
+    if (s->established) return WING_QUIC_TLS_ST_ESTABLISHED;
+    if (s->sni_paused && !s->has_creds) return WING_QUIC_TLS_ST_NEED_SNI;
+    s->sni_paused = 0;
+
+    int rc = g_ossl.SSL_do_handshake(s->ssl);
+    if (rc == 1) {
+        s->established = 1;
+        quic_tls_capture_post_hs(s);
+        return WING_QUIC_TLS_ST_ESTABLISHED;
+    }
+    int err = g_ossl.SSL_get_error(s->ssl, rc);
+    if (s->sni_paused && !s->has_creds) {
+        return WING_QUIC_TLS_ST_NEED_SNI;
+    }
+    if (err == OSSL_SSL_ERROR_WANT_READ || err == OSSL_SSL_ERROR_WANT_WRITE) {
+        return WING_QUIC_TLS_ST_WANT_MORE;
+    }
+    s->failed = 1;
+    if (s->last_alert == 0) s->last_alert = 40;
+    if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+    return WING_QUIC_TLS_ST_ERROR;
+}
+
+static int quic_tls_configure_fips_ctx(void *ctx) {
+    if (!ossl_ctx_set_min_proto(ctx, OSSL_TLS1_3_VERSION)) return 0;
+    if (g_ossl.SSL_CTX_set_ciphersuites != NULL) {
+        if (g_ossl.SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384") != 1) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int quic_tls_server_alpn_cb(void *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
+                                   unsigned int inlen, void *arg) {
+    (void)ssl;
+    const wing_quic_tls_slot_t *s = (const wing_quic_tls_slot_t *)arg;
+    if (s == NULL || s->offered_alpn_len == 0 || in == NULL || inlen == 0) return OSSL_TLSEXT_ERR_NOACK;
+    size_t si = 0;
+    while (si < s->offered_alpn_len) {
+        uint8_t sl = s->offered_alpn[si++];
+        if (sl == 0 || sl > s->offered_alpn_len - si) break;
+        size_t ci = 0;
+        while (ci < inlen) {
+            uint8_t cl = in[ci++];
+            if (cl == 0 || cl > inlen - ci) break;
+            if (cl == sl && memcmp(in + ci, s->offered_alpn + si, sl) == 0) {
+                *out = in + ci;
+                *outlen = cl;
+                return OSSL_TLSEXT_ERR_OK;
+            }
+            ci += cl;
+        }
+        si += sl;
+    }
+    return OSSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
+int64_t wing_quic_tls_open_client(wing_tls_ro sni, wing_tls_ro alpn_wire, wing_tls_ro local_tp, wing_tls_ro trust_pem,
+                                  int32_t use_system_roots, int32_t insecure_skip_verify, uint16_t preferred_group) {
+    if (!wing_quic_tls_available()) return 0;
+    if (g_ossl.ssl_ex_idx < 0 || local_tp.len > 2048 || alpn_wire.len > 255) return 0;
+
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)calloc(1, sizeof(wing_quic_tls_slot_t));
+    if (s == NULL) return 0;
+    s->in_use = 1;
+    s->ctx = g_ossl.SSL_CTX_new(g_ossl.TLS_client_method());
+    if (s->ctx == NULL || !quic_tls_configure_fips_ctx(s->ctx)) {
+        quic_tls_slot_destroy(s);
+        return 0;
+    }
+    if (preferred_group == 0x0017)
+        (void)ossl_ctx_set_groups(s->ctx, "P-256");
+    else if (preferred_group == 0x0018)
+        (void)ossl_ctx_set_groups(s->ctx, "P-384");
+    else if (preferred_group == 0x11EC)
+        (void)ossl_ctx_set_groups(s->ctx, "X25519MLKEM768:P-256:X25519");
+    else
+        (void)ossl_ctx_set_groups(s->ctx, "P-256:P-384:X25519");
+
+    if (insecure_skip_verify) {
+        g_ossl.SSL_CTX_set_verify(s->ctx, OSSL_SSL_VERIFY_NONE, NULL);
+    } else {
+        g_ossl.SSL_CTX_set_verify(s->ctx, OSSL_SSL_VERIFY_PEER, NULL);
+        if (trust_pem.len > 0 && trust_pem.data != NULL) {
+            if (!ossl_load_ca_pem(s->ctx, trust_pem)) {
+                quic_tls_slot_destroy(s);
+                return 0;
+            }
+        }
+        if (use_system_roots) {
+#ifdef _WIN32
+            (void)ossl_load_win_root_store(s->ctx);
+#else
+            (void)g_ossl.SSL_CTX_set_default_verify_paths(s->ctx);
+#endif
+        }
+    }
+
+    s->ssl = g_ossl.SSL_new(s->ctx);
+    if (s->ssl == NULL) {
+        quic_tls_slot_destroy(s);
+        return 0;
+    }
+    (void)g_ossl.SSL_set_ex_data(s->ssl, g_ossl.ssl_ex_idx, s);
+    g_ossl.SSL_set_connect_state(s->ssl);
+    if (sni.len > 0 && sni.data != NULL && (size_t)sni.len < sizeof(s->client_sni)) {
+        memcpy(s->client_sni, sni.data, (size_t)sni.len);
+        s->client_sni[sni.len] = '\0';
+        if (g_ossl.SSL_set_tlsext_host_name != NULL && (g_ossl.is_boringssl || g_ossl.SSL_ctrl == NULL)) {
+            (void)g_ossl.SSL_set_tlsext_host_name(s->ssl, s->client_sni);
+        } else if (g_ossl.SSL_ctrl != NULL) {
+            (void)g_ossl.SSL_ctrl(s->ssl, OSSL_CTRL_SET_SNI, 0, s->client_sni);
+        }
+        if (!insecure_skip_verify && g_ossl.SSL_set1_host(s->ssl, s->client_sni) != 1) {
+            quic_tls_slot_destroy(s);
+            return 0;
+        }
+    }
+    if (alpn_wire.len > 0 && alpn_wire.data != NULL) {
+        (void)g_ossl.SSL_set_alpn_protos(s->ssl, alpn_wire.data, (unsigned int)alpn_wire.len);
+    }
+    if (!quic_tls_attach_methods(s, local_tp)) {
+        quic_tls_slot_destroy(s);
+        return 0;
+    }
+    int64_t handle = quic_tls_slot_register(s);
+    if (handle <= 0) quic_tls_slot_destroy(s);
+    return handle;
+}
+
+int64_t wing_quic_tls_open_server(wing_tls_ro alpn_wire, wing_tls_ro local_tp, int32_t defer_sni, wing_tls_ro cert_pem,
+                                  wing_tls_ro key_pem) {
+    if (!wing_quic_tls_available()) return 0;
+    if (g_ossl.ssl_ex_idx < 0 || local_tp.len > 2048 || alpn_wire.len > 255) return 0;
+    if (!defer_sni && (cert_pem.len <= 0 || key_pem.len <= 0)) return 0;
+
+    wing_quic_tls_slot_t *s = (wing_quic_tls_slot_t *)calloc(1, sizeof(wing_quic_tls_slot_t));
+    if (s == NULL) return 0;
+    s->in_use = 1;
+    s->is_server = 1;
+    s->defer_sni = defer_sni ? 1 : 0;
+    if (alpn_wire.len > 0 && alpn_wire.data != NULL) {
+        memcpy(s->offered_alpn, alpn_wire.data, (size_t)alpn_wire.len);
+        s->offered_alpn_len = (size_t)alpn_wire.len;
+    }
+    s->ctx = g_ossl.SSL_CTX_new(g_ossl.TLS_server_method());
+    if (s->ctx == NULL || !quic_tls_configure_fips_ctx(s->ctx)) {
+        quic_tls_slot_destroy(s);
+        return 0;
+    }
+    (void)ossl_ctx_set_groups(s->ctx, "P-256:P-384:X25519");
+    if (cert_pem.len > 0 && key_pem.len > 0) {
+        if (!ossl_load_cert_key_pem(s->ctx, cert_pem, key_pem)) {
+            quic_tls_slot_destroy(s);
+            return 0;
+        }
+        s->has_creds = 1;
+    }
+    if (g_ossl.SSL_CTX_set_client_hello_cb != NULL) {
+        g_ossl.SSL_CTX_set_client_hello_cb(s->ctx, quic_tls_client_hello_cb, s);
+    }
+    if (g_ossl.SSL_CTX_set_alpn_select_cb != NULL) {
+        g_ossl.SSL_CTX_set_alpn_select_cb(s->ctx, quic_tls_server_alpn_cb, s);
+    }
+    s->ssl = g_ossl.SSL_new(s->ctx);
+    if (s->ssl == NULL) {
+        quic_tls_slot_destroy(s);
+        return 0;
+    }
+    (void)g_ossl.SSL_set_ex_data(s->ssl, g_ossl.ssl_ex_idx, s);
+    g_ossl.SSL_set_accept_state(s->ssl);
+    if (!quic_tls_attach_methods(s, local_tp)) {
+        quic_tls_slot_destroy(s);
+        return 0;
+    }
+    int64_t handle = quic_tls_slot_register(s);
+    if (handle <= 0) quic_tls_slot_destroy(s);
+    return handle;
+}
+
+void wing_quic_tls_close(int64_t handle) {
+    wing_quic_tls_slot_t *s = NULL;
+    quic_tls_lock();
+    if (handle > 0 && handle <= WING_QUIC_TLS_MAX_SLOTS) {
+        s = g_quic_tls_slots[handle - 1];
+        g_quic_tls_slots[handle - 1] = NULL;
+    }
+    quic_tls_unlock();
+    if (s != NULL) quic_tls_slot_destroy(s);
+}
+
+int32_t wing_quic_tls_set_credentials_pem(int64_t handle, wing_tls_ro cert_pem, wing_tls_ro key_pem) {
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    if (s == NULL || !s->is_server) {
+        quic_tls_unlock();
+        return WING_QUIC_TLS_ST_ERROR;
+    }
+    if (!ossl_load_cert_key_pem(s->ctx, cert_pem, key_pem)) {
+        s->failed = 1;
+        s->last_alert = 40;
+        quic_tls_unlock();
+        return WING_QUIC_TLS_ST_ERROR;
+    }
+    if (g_ossl.SSL_set_SSL_CTX != NULL) {
+        (void)g_ossl.SSL_set_SSL_CTX(s->ssl, s->ctx);
+    }
+    s->has_creds = 1;
+    int st = quic_tls_drive_locked(s);
+    quic_tls_unlock();
+    return st;
+}
+
+int32_t wing_quic_tls_start(int64_t handle) {
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    if (s == NULL || s->is_server) {
+        quic_tls_unlock();
+        return WING_QUIC_TLS_ST_ERROR;
+    }
+    int st = quic_tls_drive_locked(s);
+    quic_tls_unlock();
+    return st;
+}
+
+int32_t wing_quic_tls_provide_crypto(int64_t handle, int32_t level, wing_tls_ro data) {
+    if (level < 0 || level > 3) return WING_QUIC_TLS_ST_ERROR;
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    if (s == NULL) {
+        quic_tls_unlock();
+        return WING_QUIC_TLS_ST_ERROR;
+    }
+    if (s->failed) {
+        quic_tls_unlock();
+        return WING_QUIC_TLS_ST_ERROR;
+    }
+    if (data.len > 0 && data.data != NULL) {
+        if (g_ossl.quic_tls_mode == 1) {
+            if (g_ossl.SSL_provide_quic_data(s->ssl, level, data.data, (size_t)data.len) != 1) {
+                s->failed = 1;
+                if (s->last_alert == 0) s->last_alert = 40;
+                quic_tls_unlock();
+                return WING_QUIC_TLS_ST_ERROR;
+            }
+        } else {
+            if (!tls_buf_append(&s->rx_stage, data.data, (size_t)data.len)) {
+                s->failed = 1;
+                s->last_alert = 80;
+                quic_tls_unlock();
+                return WING_QUIC_TLS_ST_ERROR;
+            }
+        }
+    }
+    int st;
+    if (s->established) {
+        if (g_ossl.quic_tls_mode == 1 && g_ossl.SSL_process_quic_post_handshake != NULL) {
+            if (g_ossl.SSL_process_quic_post_handshake(s->ssl) != 1) {
+                s->failed = 1;
+                if (s->last_alert == 0) s->last_alert = 10;
+                st = WING_QUIC_TLS_ST_ERROR;
+            } else {
+                st = WING_QUIC_TLS_ST_ESTABLISHED;
+            }
+        } else {
+            st = WING_QUIC_TLS_ST_ESTABLISHED;
+        }
+    } else {
+        st = quic_tls_drive_locked(s);
+    }
+    quic_tls_unlock();
+    return st;
+}
+
+int64_t wing_quic_tls_drain_crypto(int64_t handle, int32_t level, wing_tls_rw dst) {
+    if (level < 0 || level > 3 || dst.data == NULL || dst.len <= 0) return 0;
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    if (s == NULL || s->tx_buf[level].len == 0) {
+        quic_tls_unlock();
+        return 0;
+    }
+    size_t n = s->tx_buf[level].len;
+    if (n > (size_t)dst.len) n = (size_t)dst.len;
+    memcpy(dst.data, s->tx_buf[level].data, n);
+    tls_buf_consume(&s->tx_buf[level], n);
+    quic_tls_unlock();
+    return (int64_t)n;
+}
+
+int64_t wing_quic_tls_take_secret(int64_t handle, int32_t *out_level, int32_t *out_is_write, uint16_t *out_cipher,
+                                  wing_tls_rw out_sec) {
+    if (out_level == NULL || out_is_write == NULL || out_cipher == NULL || out_sec.data == NULL) return 0;
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    if (s == NULL || s->sec_count <= 0) {
+        quic_tls_unlock();
+        return 0;
+    }
+    wing_quic_secret_entry_t *e = &s->sec_q[s->sec_head];
+    int64_t slen = (int64_t)e->secret_len;
+    if (out_sec.len < slen) {
+        quic_tls_unlock();
+        return 0;
+    }
+    *out_level = e->level;
+    *out_is_write = e->is_write;
+    *out_cipher = e->cipher_suite;
+    memcpy(out_sec.data, e->secret, (size_t)slen);
+    wing_tls_zeroize(e, sizeof(*e));
+    s->sec_head = (s->sec_head + 1) % WING_QUIC_TLS_MAX_SECRETS;
+    s->sec_count--;
+    quic_tls_unlock();
+    return slen;
+}
+
+static int64_t copy_out_rw(const uint8_t *src, size_t src_len, wing_tls_rw dst) {
+    if (src == NULL || src_len == 0 || dst.data == NULL || dst.len <= 0) return 0;
+    size_t n = src_len < (size_t)dst.len ? src_len : (size_t)dst.len;
+    memcpy(dst.data, src, n);
+    return (int64_t)n;
+}
+
+int64_t wing_quic_tls_peer_tp(int64_t handle, wing_tls_rw dst) {
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    int64_t n = (s != NULL) ? copy_out_rw(s->peer_tp, s->peer_tp_len, dst) : 0;
+    quic_tls_unlock();
+    return n;
+}
+
+int64_t wing_quic_tls_negotiated_alpn(int64_t handle, wing_tls_rw dst) {
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    int64_t n = (s != NULL && s->established) ? copy_out_rw(s->negotiated_alpn, s->negotiated_alpn_len, dst) : 0;
+    quic_tls_unlock();
+    return n;
+}
+
+int64_t wing_quic_tls_client_sni(int64_t handle, wing_tls_rw dst) {
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    int64_t n = (s != NULL) ? copy_out_rw((const uint8_t *)s->client_sni, strlen(s->client_sni), dst) : 0;
+    quic_tls_unlock();
+    return n;
+}
+
+int32_t wing_quic_tls_selected_group(int64_t handle) {
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    int32_t g = (s != NULL) ? (int32_t)s->selected_group : 0;
+    quic_tls_unlock();
+    return g;
+}
+
+int32_t wing_quic_tls_last_alert(int64_t handle) {
+    quic_tls_lock();
+    wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
+    int32_t a = (s != NULL) ? (int32_t)s->last_alert : 0;
+    quic_tls_unlock();
+    return a;
+}
+
+#endif /* !defined(__wasm__) */

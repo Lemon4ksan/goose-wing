@@ -139,6 +139,7 @@ struct PnSpaceState {
     next_traffic_secret:           u8[..48]              = [],
     next_aead_key:                 u8[..32]              = [],
     next_aead_iv:                  u8[..12]              = [],
+    use_system_crypto:             bool                  = false,
 }
 
 // Installs cryptographic keys for a QUIC packet number space (RFC 9001 §5).
