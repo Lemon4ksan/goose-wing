@@ -19,7 +19,6 @@ body:
     attributes:
       label: Proposed Solution
       description: Describe the proposed design, including hypothetical Goose API signatures and buffer ownership models.
-      render: goose
     validations:
       required: true
   - type: textarea

@@ -20,7 +20,6 @@ body:
     attributes:
       label: Steps to Reproduce
       description: Minimal Goose code, HTTP trace, or testcase that reproduces the issue.
-      render: goose
     validations:
       required: true
   - type: textarea
@@ -35,7 +34,6 @@ body:
     attributes:
       label: Actual Behavior / Logs
       description: Paste compiler errors, diagnostic output, or packet captures here.
-      render: shell
     validations:
       required: true
   - type: input
