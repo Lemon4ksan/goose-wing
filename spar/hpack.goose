@@ -483,11 +483,6 @@ fn hpack_decode_string(src: const u8[:], idx: i64&, scratch: u8[..16384]&) -> u1
         return 0, 0, false;
     }
     scratch.resize(mark + max_out, 0);
-    guard mark <= scratch.len else {
-        scratch.resize(mark);
-        idx = saved_idx;
-        return 0, 0, false;
-    }
     let n = hpack_huff_decode(raw, scratch[mark..]);
     if n < 0 {
         if mark <= scratch.len { hpack_zeroize_slice(scratch[mark..]); }
