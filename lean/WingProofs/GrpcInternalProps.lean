@@ -8,6 +8,113 @@ namespace WingProofs.GrpcInternalProps
 
 open WingProofs.Gen.GrpcInternal
 
+private def isBadPathSegByte (b : UInt8) : Bool :=
+  !(((((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) && (b != 92)) && (b != 37))
+
+private theorem foldl_path_seg (xs : List UInt8) (hnd hbad : Bool) :
+    List.foldl (fun a b => (a.fst || (b != 46),
+      a.snd || !(((((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) && (b != 92)) && (b != 37))))
+      (hnd, hbad) xs =
+    (hnd || xs.any (fun b => b != 46), hbad || xs.any isBadPathSegByte) := by
+  induction xs generalizing hnd hbad with
+  | nil => simp [List.any_nil]
+  | cons x xs ih =>
+    simp only [List.foldl_cons, List.any_cons]
+    unfold isBadPathSegByte
+    rw [ih (hnd || (x != 46))
+      (hbad || !(((((((x > 0x20) && (x < 0x7F)) && (x != 47)) && (x != 63)) && (x != 35)) && (x != 92)) && (x != 37)))]
+    simp only [Bool.or_assoc]
+    rfl
+
+private theorem forIn_path_seg_eq (xs : List UInt8) (hnd hbad : Bool) :
+    ForIn.forIn (m := Id) xs (hnd, hbad) (fun b s =>
+      pure (ForInStep.yield (s.fst || (b != 46),
+        s.snd || !(((((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) && (b != 92)) && (b != 37))))) =
+    pure (List.foldl (fun a b => (a.fst || (b != 46),
+      a.snd || !(((((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) && (b != 92)) && (b != 37))))
+      (hnd, hbad) xs) := by
+  induction xs generalizing hnd hbad with
+  | nil => simp [List.foldl]
+  | cons x xs ih =>
+    simp [List.foldl_cons]
+
+private theorem decide_hiss_len_gt_two (seg : Array UInt8) (hlen : seg.size < 2 ^ 63) :
+    decide (Hiss.len seg > 2) = decide (seg.size > 2) := by
+  apply decide_eq_decide.mpr
+  rw [gt_iff_lt, Int64.lt_iff_toInt_lt, Hiss.int64_len_toInt seg hlen]
+  have h2 : (2 : Int64).toInt = 2 := rfl
+  rw [h2]; omega
+
+private theorem path_seg_if_iff (a b c : Bool) :
+    ((if (!(!a && (b || c))) = true then false else true) = true) ↔
+      a = false ∧ (b = true ∨ c = true) := by
+  cases a <;> cases b <;> cases c <;> decide
+
+private theorem dot_only_short_iff (xs : List UInt8) (hpos : xs.length > 0) :
+    (xs.any (fun b => b != 46) = true ∨ xs.length > 2) ↔
+      xs ≠ [46] ∧ xs ≠ [46, 46] := by
+  cases xs with
+  | nil => simp at hpos
+  | cons x xs =>
+    by_cases hx : x = 46
+    · subst hx
+      cases xs with
+      | nil => simp
+      | cons y ys =>
+        by_cases hy : y = 46
+        · subst hy
+          cases ys with
+          | nil => simp
+          | cons z zs => simp
+        · simp [hy]
+    · simp [hx]
+
+theorem is_valid_path_segment_iff (seg : Array UInt8) (hlen : seg.size < 2 ^ 63) :
+    is_valid_path_segment seg = true ↔
+      0 < seg.size ∧ seg.size ≤ 128 ∧ seg.toList.any isBadPathSegByte = false ∧
+      seg.toList ≠ [46] ∧ seg.toList ≠ [46, 46] := by
+  unfold is_valid_path_segment
+  by_cases hr : 0 < seg.size ∧ seg.size ≤ 128
+  · have h1 : Hiss.len seg > 0 := by
+      rw [gt_iff_lt, Int64.lt_iff_toInt_lt, Hiss.int64_len_toInt seg hlen]
+      have h0 : (0 : Int64).toInt = 0 := rfl; rw [h0]; omega
+    have h2 : Hiss.len seg ≤ 128 := by
+      rw [Int64.le_iff_toInt_le, Hiss.int64_len_toInt seg hlen]
+      have h128 : (128 : Int64).toInt = 128 := rfl; rw [h128]; omega
+    simp only [h1, h2, decide_true, Bool.and_self, Bool.not_true, Bool.false_eq_true, ite_false]
+    rw [← Array.forIn_toList, forIn_path_seg_eq seg.toList false false,
+      foldl_path_seg seg.toList false false]
+    simp only [Id.run, pure, Pure.pure, Bind.bind, Bool.false_or]
+    have hpos : seg.toList.length > 0 := by simpa using hr.1
+    have hlt2 := decide_hiss_len_gt_two seg hlen
+    rw [hlt2]
+    rw [path_seg_if_iff]
+    simp only [decide_eq_true_eq]
+    have hdot : (seg.toList.any (fun b => b != 46) = true ∨ seg.size > 2) ↔
+        seg.toList ≠ [46] ∧ seg.toList ≠ [46, 46] := by
+      simpa using dot_only_short_iff seg.toList hpos
+    rw [hdot]
+    constructor
+    · intro h
+      exact ⟨hr.1, hr.2, h.1, h.2.1, h.2.2⟩
+    · intro h
+      exact ⟨h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+  · have hc : (decide (Hiss.len seg > 0) && decide (Hiss.len seg <= 128)) = false := by
+      cases h : (decide (Hiss.len seg > 0) && decide (Hiss.len seg <= 128))
+      · rfl
+      · exfalso
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        have h1 := Int64.lt_iff_toInt_lt.mp h.1
+        have h2 := Int64.le_iff_toInt_le.mp h.2
+        rw [Hiss.int64_len_toInt seg hlen] at h1 h2
+        have h0 : (0 : Int64).toInt = 0 := rfl
+        have h128 : (128 : Int64).toInt = 128 := rfl
+        rw [h0] at h1; rw [h128] at h2; omega
+    simp only [hc, Bool.not_false, ite_true, Id.run, pure, Pure.pure]
+    constructor
+    · intro h; cases h
+    · intro h; exact absurd ⟨h.1, h.2.1⟩ hr
+
 theorem merge_varint_septet_ignores_continuation_bit (acc : UInt64) (b : UInt8) (shift : UInt64) :
     merge_varint_septet acc (b ||| 0x80) shift = merge_varint_septet acc b shift := by
   unfold merge_varint_septet

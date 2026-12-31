@@ -14,14 +14,6 @@ structure CheckedI64 where
   overflow : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-def is_valid_path_segment (seg : Array UInt8) : Bool := Id.run do
-  if !(((Hiss.len seg) > 0) && ((Hiss.len seg) <= 128)) then
-    return false
-  for b in seg do
-    if !(((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) then
-      return false
-  return true
-
 def sat_mask_u64 (bit : UInt64) : UInt64 := Id.run do
   return 0 - (bit &&& 1)
 

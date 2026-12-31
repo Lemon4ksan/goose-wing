@@ -40,14 +40,6 @@ namespace rfc = wing_rfc;
 
 const GRPC_ACCEPT_ENCODING_ALL: const u8[:] = "identity,gzip,deflate,zstd";
 
-inline fn is_valid_path_segment(seg: const u8[:]) -> bool {
-    guard seg.len > 0 && seg.len <= 128 else { return false; }
-    for b in seg {
-        guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' else { return false; }
-    }
-    return true;
-}
-
 inline fn is_connect_unary_post(req: const http::Request&, ct: const u8[:]) -> bool {
     guard ct.len > 0 && is_connect_unary_media_type(ct) else { return false; }
     if ct.trim_lws().starts_with_fold(rfc::CONNECT_MIME_PROTO) {

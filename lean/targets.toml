@@ -631,14 +631,14 @@ args = ["--follow-imports", "--fn", "decode_lpm_slice,pb_read_varint,pb_skip_fie
 src = "grpc/internal.goose"
 namespace = "WingProofs.Gen.GrpcInternal"
 out = "GrpcInternal.lean"
-args = ["--follow-imports", "--fn", "merge_varint_septet,is_metadata_key_char,is_message_unencoded,convert_timeout_unit,protowire_varint_len,clamp_utf8_prefix_len,read_pb_tag,is_compressed_grpc_encoding,classify_compress_error"]
+args = ["--follow-imports", "--fn", "merge_varint_septet,is_metadata_key_char,is_valid_path_segment,is_message_unencoded,convert_timeout_unit,protowire_varint_len,clamp_utf8_prefix_len,read_pb_tag,is_compressed_grpc_encoding,classify_compress_error"]
 
 # status: exact-match (hiss v0.5.0)
 [[targets]]
 src = "grpc/server_internal.goose"
 namespace = "WingProofs.Gen.GrpcServerInternal"
 out = "GrpcServerInternal.lean"
-args = ["--follow-imports", "--fn", "is_valid_path_segment,compute_safe_deadline,is_reserved_header,is_valid_bin_segment,is_supported_encoding,calc_grpc_gzip_limit"]
+args = ["--follow-imports", "--fn", "compute_safe_deadline,is_reserved_header,is_valid_bin_segment,is_supported_encoding,calc_grpc_gzip_limit"]
 
 # status: exact-match (hiss v0.5.0)
 [[targets]]

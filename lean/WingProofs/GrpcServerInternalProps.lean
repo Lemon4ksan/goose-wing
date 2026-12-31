@@ -8,52 +8,6 @@ namespace WingProofs.GrpcServerInternalProps
 
 open WingProofs.Gen.GrpcServerInternal
 
-private def isBadPathSegByte (b : UInt8) : Bool :=
-  !(((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35))
-
-private theorem forIn_list_path_seg (xs : List UInt8) :
-    ForIn.forIn (m := Id) xs ((none : Option Bool), ()) (fun b _ =>
-      if !(((((b > 0x20) && (b < 0x7F)) && (b != 47)) && (b != 63)) && (b != 35)) then
-        pure (ForInStep.done (some false, ()))
-      else pure (ForInStep.yield (none, ()))) =
-    pure (if xs.any isBadPathSegByte then some false else none, ()) := by
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    unfold isBadPathSegByte
-    cases h : !(((((x > 0x20) && (x < 0x7F)) && (x != 47)) && (x != 63)) && (x != 35))
-    · simp only [List.forIn_cons, List.any_cons, h, Bool.false_eq_true, ite_false, Bool.false_or]
-      exact ih
-    · simp only [List.forIn_cons, List.any_cons, h, ite_true, Bool.true_or]; rfl
-
-theorem is_valid_path_segment_iff (seg : Array UInt8) (hlen : seg.size < 2 ^ 63) :
-    is_valid_path_segment seg = true ↔
-      0 < seg.size ∧ seg.size ≤ 128 ∧ seg.toList.any isBadPathSegByte = false := by
-  unfold is_valid_path_segment
-  by_cases hr : 0 < seg.size ∧ seg.size ≤ 128
-  · have h1 : Hiss.len seg > 0 := by
-      rw [gt_iff_lt, Int64.lt_iff_toInt_lt, Hiss.int64_len_toInt seg hlen]
-      have h0 : (0 : Int64).toInt = 0 := rfl; rw [h0]; omega
-    have h2 : Hiss.len seg ≤ 128 := by
-      rw [Int64.le_iff_toInt_le, Hiss.int64_len_toInt seg hlen]
-      have h128 : (128 : Int64).toInt = 128 := rfl; rw [h128]; omega
-    simp only [h1, h2, decide_true, Bool.and_self, Bool.not_true, Bool.false_eq_true, ite_false]
-    rw [← Array.forIn_toList, forIn_list_path_seg]
-    cases seg.toList.any isBadPathSegByte <;> simp [hr.1, hr.2, Id.run, pure, Pure.pure, Bind.bind]
-  · have hc : ((Hiss.len seg > 0) && (Hiss.len seg <= 128)) = false := by
-      cases h : ((Hiss.len seg > 0) && (Hiss.len seg <= 128))
-      · rfl
-      · exfalso
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-        have h1 := Int64.lt_iff_toInt_lt.mp h.1
-        have h2 := Int64.le_iff_toInt_le.mp h.2
-        rw [Hiss.int64_len_toInt seg hlen] at h1 h2
-        have h0 : (0 : Int64).toInt = 0 := rfl
-        have h128 : (128 : Int64).toInt = 128 := rfl
-        rw [h0] at h1; rw [h128] at h2; omega
-    simp [hc, Id.run, pure, Pure.pure]
-    omega
-
 private theorem u64_msb_iff (x : UInt64) :
     x.toBitVec.getLsbD 63 = decide (2 ^ 63 ≤ x.toNat) := by
   rw [BitVec.getLsbD_eq_getElem?_getD]

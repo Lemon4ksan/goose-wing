@@ -78,8 +78,12 @@ struct CallConfig {
 
 fn new_call_config(service: const u8[:], method: const u8[:]) -> CallConfig {
     var cfg = CallConfig { .. };
-    let _ = cfg.service.try_set(service);
-    let _ = cfg.method.try_set(method);
+    guard grpc_internal::is_valid_path_segment(service)
+        && grpc_internal::is_valid_path_segment(method)
+        && cfg.service.try_set(service)
+        && cfg.method.try_set(method) else {
+        return CallConfig { .. };
+    }
     return cfg;
 }
 
@@ -110,7 +114,23 @@ fn resolve_client_compression(use_comp: bool, comp_enc: const u8[:]) -> const u8
     return "identity", false;
 }
 
+// Validates service, method, and compression encoding before building a client call.
+// Returns Ok, InvalidArgument for malformed service/method, or Unimplemented for
+// an unsupported compression encoding.
+fn validate_call_config(cfg: const CallConfig&) -> StatusCode {
+    guard grpc_internal::is_valid_path_segment(cfg.service[..])
+        && grpc_internal::is_valid_path_segment(cfg.method[..]) else {
+        return StatusCode.InvalidArgument;
+    }
+    let comp_enc, is_comp = resolve_client_compression(cfg.use_compression, cfg.compression_encoding[..]);
+    guard !is_comp || grpc_internal::is_compressed_grpc_encoding(comp_enc) else {
+        return StatusCode.Unimplemented;
+    }
+    return StatusCode.Ok;
+}
+
 // Builds a low-level HeaderMap for native HTTP/2 or HTTP/3 framing.
+// Returns false without touching out_headers when the call config is invalid.
 // Defense(grpc-path-cap): Sizes path_buf to u8[..288] (max 258 bytes for two 128-byte segments
 // plus slashes) so oversized names cannot abort.
 fn build_request_headers(
@@ -118,53 +138,43 @@ fn build_request_headers(
     host:        const u8[:],
     scheme:      const u8[:],
     out_headers: http::HeaderMap&,
-) {
+) -> bool {
+    guard validate_call_config(cfg) == StatusCode.Ok else { return false; }
     out_headers.reset_for_keep_alive();
 
-    out_headers.append_header(":method", "POST");
-    out_headers.append_header(":scheme", scheme);
+    guard out_headers.append_header(":method", "POST")
+        && out_headers.append_header(":scheme", scheme) else { return false; }
 
     var path_buf: u8[..288] = [];
     path_buf.push('/');
     path_buf.append(cfg.service[..]);
     path_buf.push('/');
     path_buf.append(cfg.method[..]);
-    out_headers.append_header(":path", path_buf[..]);
-
-    out_headers.append_header(":authority", host);
-
-    if cfg.is_web_text {
-        out_headers.append_header("content-type", rfc::GRPC_WEB_TEXT_PROTO);
-        out_headers.append_header("accept", rfc::GRPC_WEB_TEXT_PROTO);
-    } else if cfg.is_web {
-        out_headers.append_header("content-type", rfc::GRPC_WEB_CONTENT_TYPE_PROTO);
-    } else {
-        out_headers.append_header("content-type", rfc::GRPC_CONTENT_TYPE_PROTO);
-    }
-
-    out_headers.append_header("te", "trailers");
+    guard out_headers.append_header(":path", path_buf[..])
+        && out_headers.append_header(":authority", host) else { return false; }
+    guard grpc_internal::append_call_content_type_headers(cfg, out_headers) else { return false; }
+    guard out_headers.append_header("te", "trailers") else { return false; }
 
     if cfg.timeout_ms > 0 {
         var timeout_buf: u8[..32] = [];
         encode_timeout(cfg.timeout_ms, timeout_buf);
-        out_headers.append_header(rfc::HEADER_GRPC_TIMEOUT, timeout_buf[..]);
+        guard out_headers.append_header(rfc::HEADER_GRPC_TIMEOUT, timeout_buf[..]) else { return false; }
     }
 
     let comp_enc, is_comp = resolve_client_compression(cfg.use_compression, cfg.compression_encoding[..]);
     if is_comp {
-        out_headers.append_header(rfc::HEADER_GRPC_ENCODING, comp_enc);
+        guard out_headers.append_header(rfc::HEADER_GRPC_ENCODING, comp_enc) else { return false; }
     }
-    out_headers.append_header(rfc::HEADER_GRPC_ACCEPT_ENCODING, "identity,gzip,deflate,zstd");
-
-    for &m in cfg.metadata {
-        if grpc_internal::is_valid_custom_metadata(m.key[..], m.value[..]) {
-            out_headers.append_header(m.key[..], m.value[..]);
-        }
+    guard out_headers.append_header(rfc::HEADER_GRPC_ACCEPT_ENCODING, "identity,gzip,deflate,zstd") else {
+        return false;
     }
+    guard grpc_internal::append_call_metadata_headers(cfg, out_headers) else { return false; }
+    return true;
 }
 
 // Builds a high-level Client Request object for dispatch through Session / Client.
-// Returns false and clears `out_req.body` if LPM encoding or compression fails.
+// Returns false and clears url, headers, and body if config validation, LPM encoding,
+// or compression fails.
 fn try_build_http_request(
     cfg:            const CallConfig&,
     base_url:       const u8[:],
@@ -174,8 +184,11 @@ fn try_build_http_request(
     var committed = false;
     defer if !committed {
         out_req.url.clear();
+        out_req.headers.clear();
+        out_req.presence_mask = 0;
         out_req.body.clear();
     };
+    guard validate_call_config(cfg) == StatusCode.Ok else { return false; }
     guard out_req.method.try_set("POST") else { return false; }
     out_req.timeout = cfg.timeout_ms as! i64;
 
@@ -218,10 +231,6 @@ fn try_build_http_request(
 
     let comp_enc, is_comp = resolve_client_compression(cfg.use_compression, cfg.compression_encoding[..]);
     if is_comp {
-        guard grpc_internal::is_compressed_grpc_encoding(comp_enc) else {
-            out_req.body.clear();
-            return false;
-        }
         out_req.set_header(rfc::HEADER_GRPC_ENCODING, comp_enc);
     }
     out_req.set_header(rfc::HEADER_GRPC_ACCEPT_ENCODING, "identity,gzip,deflate,zstd");
@@ -379,9 +388,7 @@ fn unary_call(
     out_resp.is_trailers_only = false;
 
     var req = http::new_request("POST", "");
-    guard cfg.try_build_http_request(base_url, request_msg, req) else {
-        out_resp.status = StatusCode.Unimplemented;
-        let _ = out_resp.message.try_set("Failed to encode gRPC request payload");
+    guard grpc_internal::prepare_unary_call_request(cfg, base_url, request_msg, out_resp, req) else {
         return false;
     }
 
@@ -510,22 +517,22 @@ fn new_client_stream(
         parser:               new_stream_parser(opts.max_message_size),
         ..
     };
-    let enc, is_comp = resolve_client_compression(opts.use_compression, opts.compression_encoding[..]);
-    stream.use_compression = is_comp;
-    if is_comp {
-        let _ = stream.compression_encoding.try_set(enc);
-    }
+    grpc_internal::apply_client_stream_compression(
+        stream, opts.use_compression, opts.compression_encoding[..],
+    );
     return stream;
 }
 
 // Serializes an outbound message into wire LPM format for streaming send, returning false on encode error.
 fn try_write_stream_message<B>(stream: ClientStream&, payload: const u8[:], out: B&) -> bool {
+    guard stream.is_active && stream.status == StatusCode.Ok else { return false; }
     let enc, is_comp = resolve_client_compression(stream.use_compression, stream.compression_encoding[..]);
     return try_encode_lpm(payload, out, is_comp, enc);
 }
 
 // Serializes an outbound message into wire LPM format for streaming send.
 fn write_stream_message<B>(stream: ClientStream&, payload: const u8[:], out: B&) {
+    guard stream.is_active && stream.status == StatusCode.Ok else { return; }
     if !try_write_stream_message(stream, payload, out) {
         stream.status = StatusCode.Unimplemented;
     }
@@ -1455,11 +1462,8 @@ fn open_client_stream(
     cfg:        const CallConfig&,
     out_stream: ClientStream&,
 ) -> bool {
+    guard validate_call_config(cfg) == StatusCode.Ok else { return false; }
     guard !cfg.is_web && !cfg.is_web_text else { return false; }
-    let comp_enc, is_comp = resolve_client_compression(cfg.use_compression, cfg.compression_encoding[..]);
-    if is_comp {
-        guard grpc_internal::is_compressed_grpc_encoding(comp_enc) else { return false; }
-    }
 
     var deadline_mono_ns = 0 as u64;
     if cfg.timeout_ms > 0 {
