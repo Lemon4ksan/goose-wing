@@ -3534,7 +3534,7 @@ Usage:
 
 ## quic/endpoint.goose
 
-Source: [quic/endpoint.goose:38](../../quic/endpoint.goose#L38)
+Source: [quic/endpoint.goose:42](../../quic/endpoint.goose#L42)
 
 ```text
 =========================================================================

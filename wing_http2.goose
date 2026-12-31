@@ -34,4 +34,8 @@ import http2.framing;
 import http2.frames;
 import http2.hpack;
 import http2.connection;
+import http2.edge_session_state;
+import http2.edge_session_frames;
+import http2.edge_session_ingress;
+import http2.edge_session_outbound;
 import http2.server_session;

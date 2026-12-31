@@ -38,4 +38,8 @@ import quic.conn_crypto_internal;
 import quic.connection;
 import quic.endpoint_core_internal;
 import quic.server_endpoint;
+import quic.endpoint_conn;
+import quic.endpoint_rx;
+import quic.endpoint_tx;
+import quic.endpoint_api;
 import quic.endpoint;

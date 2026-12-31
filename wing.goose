@@ -142,6 +142,10 @@ import http2.framing;
 import http2.frames;
 import http2.hpack;
 import http2.connection;
+import http2.edge_session_state;
+import http2.edge_session_frames;
+import http2.edge_session_ingress;
+import http2.edge_session_outbound;
 import http2.server_session;
 
 import auth.digest;
@@ -272,6 +276,10 @@ import quic.conn_crypto_internal;
 import quic.connection;
 import quic.endpoint_core_internal;
 import quic.server_endpoint;
+import quic.endpoint_conn;
+import quic.endpoint_rx;
+import quic.endpoint_tx;
+import quic.endpoint_api;
 import quic.endpoint;
 
 import http3.internal;
@@ -283,6 +291,10 @@ import http3.qpack;
 import http3.stream_internal;
 import http3.connection_internal;
 import http3.connection;
+import http3.edge_session_state;
+import http3.edge_session_streams;
+import http3.edge_session_events;
+import http3.edge_session_response;
 import http3.server_session;
 
 // ---- wire subsystem (Layer 9) ----------------------------------------------
@@ -380,6 +392,10 @@ import server.app;
 import server.reactor_async_internal;
 import server.reactor_conn_internal;
 import server.reactor_io_internal;
+import server.reactor_dispatch;
+import server.reactor_plaintext;
+import server.reactor_tls;
+import server.reactor_events;
 import server.reactor_accel_internal;
 import server.reactor;
 import server.async_reactor;
