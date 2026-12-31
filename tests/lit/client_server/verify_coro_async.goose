@@ -4,8 +4,7 @@
 // End-to-end verification of `wing_async` stackless coroutines + linear pools over `wing_net::Host`:
 // virtual duplex keep-alive HTTP/1.1, fragmented ingress, timers, cancellation, and real loopback TCP.
 // RUN: goose build -O2 -o %t.exe %s
-// RUN: %t.exe > %t.out
-// RUN: %FileCheck %s < %t.out
+// RUN: %t.exe | %FileCheck %s
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
