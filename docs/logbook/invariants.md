@@ -225,7 +225,7 @@ manually.
 
 ## grpc-idle-keepalive
 
-- [grpc/client.goose:1433](../../grpc/client.goose#L1433):
+- [grpc/client.goose:1436](../../grpc/client.goose#L1436):
   Return IdleTimeout even when deadline_mono_ns == 0 so long-lived streams
   without a deadline stay open across idle read slices.
 
@@ -244,13 +244,13 @@ manually.
 
 ## grpc-mux-drain-order
 
-- [grpc/client.goose:1253](../../grpc/client.goose#L1253):
+- [grpc/client.goose:1256](../../grpc/client.goose#L1256):
   Pop and process older complete queued frames before taking any handed-off raw
   tail into rx_buf so a partial frame cannot eat another frame's bytes.
 
 ## grpc-mux-drain-siblings
 
-- [grpc/client.goose:1226](../../grpc/client.goose#L1226):
+- [grpc/client.goose:1229](../../grpc/client.goose#L1229):
   After END_STREAM closes this stream, keep draining trailing sibling-stream and
   control frames out of rx_buf so they are not stranded; credit any skipped
   same-stream DATA bytes toward the connection-level receive window.
@@ -263,7 +263,7 @@ manually.
 
 ## grpc-status-parse
 
-- [grpc/client.goose:322](../../grpc/client.goose#L322) (`parse_status_code`):
+- [grpc/client.goose:325](../../grpc/client.goose#L325) (`parse_status_code`):
   Returns 2 (Unknown) on empty or non-numeric grpc-status strings so malformed
   error statuses cannot masquerade as 0 (Ok).
 

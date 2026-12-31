@@ -630,6 +630,8 @@ fn test_grpc_client_rpc_exchange(t: lit::T&) {
             grpc::build_request_headers(valid_cfg, "example.com\r\n", "https", bad_host_headers),
             "build_request_headers rejects invalid authority header",
         );
+        sub.assert_eq(bad_host_headers.entries.len, 0, "failed header build rolls back partial headers");
+        sub.assert_eq(bad_host_headers.raw_buf.len, 0, "failed header build leaves raw buffer empty");
 
         var req = http::new_request("POST", "https://stale.example/");
         http::append_header(req.headers, "x-stale", "1");

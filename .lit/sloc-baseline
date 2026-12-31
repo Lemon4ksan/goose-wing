@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 491 254585 179297 2056150 26676 -1 14
+TOTAL 491 254588 179303 2056172 26676 -1 14
 DIR . 31 1099 1104 5515 153 0
 DIR async 4 1069 751 7545 74 4
 DIR auth 24 8339 6575 68737 1244 0
@@ -9,7 +9,7 @@ DIR cookie 8 4543 3194 36259 755 0
 DIR core 58 21771 14875 202553 2119 1
 DIR dns 6 2592 1995 19823 395 0
 DIR fingerprint 8 2442 1565 18085 404 0
-DIR grpc 11 9102 6565 71374 814 0
+DIR grpc 11 9105 6571 71396 814 0
 DIR h1 7 4817 3717 41485 570 0
 DIR http 57 24505 19032 198085 3736 0
 DIR http2 13 7850 5414 60095 753 0
@@ -136,7 +136,7 @@ FILE fingerprint/p0f.goose 285 164 2119 39 58 -1 0
 FILE fingerprint/p0f_internal.goose 304 260 2481 52 86 -1 0
 FILE fingerprint/profile.goose 569 311 4281 66 55 -1 0
 FILE fingerprint/types.goose 195 27 1030 93 14 -1 0
-FILE grpc/client.goose 1755 1283 13390 82 73 -1 0
+FILE grpc/client.goose 1758 1289 13412 82 73 -1 0
 FILE grpc/connect.goose 163 120 1228 40 74 -1 0
 FILE grpc/connect_internal.goose 534 388 4045 64 73 -1 0
 FILE grpc/constants.goose 97 43 622 46 44 -1 0
