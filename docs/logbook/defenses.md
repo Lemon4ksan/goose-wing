@@ -197,7 +197,7 @@ manually.
 
 ## WsUpgradeOrigin
 
-- [server/reactor_plaintext.goose:205](../../server/reactor_plaintext.goose#L205):
+- [server/reactor_plaintext.goose:213](../../server/reactor_plaintext.goose#L213):
   Rebase `chunk` with `raw_off` so preliminary upgrade parsing and WS/h2c
   promotion apply suffix-relative `consumed` counts past drained GET requests.
 
@@ -1506,7 +1506,7 @@ manually.
 
 ## h2-settings-server-push
 
-- [http2/edge_session_outbound.goose:631](../../http2/edge_session_outbound.goose#L631) (`is_supported_edge_send_setting`):
+- [http2/edge_session_outbound.goose:639](../../http2/edge_session_outbound.goose#L639) (`is_supported_edge_send_setting`):
   Validates outbound SETTINGS as receiver-is-client so a server never emits
   SETTINGS_ENABLE_PUSH=1 (RFC 9113 §6.5.2); removing causes peer GOAWAY.
 
@@ -1518,7 +1518,7 @@ manually.
 
 ## h2-spanned-tx-txn
 
-- [http2/edge_session_outbound.goose:419](../../http2/edge_session_outbound.goose#L419) (`emit_spanned_tx_chunks`):
+- [http2/edge_session_outbound.goose:427](../../http2/edge_session_outbound.goose#L427) (`emit_spanned_tx_chunks`):
   Gathers bytes non-destructively before `append_edge_frame` and pops/advances
   FIFO chunks only on success so a wire-out failure never drops queued body
   bytes.
@@ -1557,7 +1557,7 @@ manually.
 
 ## h2-tx-cleanup-o1
 
-- [http2/edge_session_ingress.goose:561](../../http2/edge_session_ingress.goose#L561) (`cleanup_inactive_stream_tx_queues`):
+- [http2/edge_session_ingress.goose:569](../../http2/edge_session_ingress.goose#L569) (`cleanup_inactive_stream_tx_queues`):
   Skips scanning all 128 stream TX queues when no stream closed during the
   frame; visits only newly cleared bits of active_stream_bitmap via ctz.
 
@@ -1589,7 +1589,7 @@ manually.
 
 ## h3-connect-only-data
 
-- [http3/edge_session_response.goose:132](../../http3/edge_session_response.goose#L132) (`mark_edge_connect_tunnel_open`):
+- [http3/edge_session_response.goose:140](../../http3/edge_session_response.goose#L140) (`mark_edge_connect_tunnel_open`):
   Marks the edge stream as a CONNECT tunnel after a 2xx response so later
   HEADERS frames fail H3_FRAME_UNEXPECTED (RFC 9114 §4.4).
 - [http3/stream_internal.goose:711](../../http3/stream_internal.goose#L711) (`handle_bidi_headers`):
@@ -1987,13 +1987,13 @@ manually.
 
 ## ktls-eagain-nonfatal
 
-- [server/reactor_events.goose:345](../../server/reactor_events.goose#L345) (`classify_ktls_recv_turn`):
+- [server/reactor_events.goose:353](../../server/reactor_events.goose#L353) (`classify_ktls_recv_turn`):
   Treats recvd == -2 as non-fatal in classify_ktls_recv_turn; removing drops
   idle kTLS slots.
 
 ## ktls-eof-alert-close
 
-- [server/reactor_events.goose:357](../../server/reactor_events.goose#L357):
+- [server/reactor_events.goose:365](../../server/reactor_events.goose#L365):
   Always signals close on EOF/alert so level-triggered epoll cannot spin.
 
 ## ktls-no-worker-sleep
@@ -2119,7 +2119,7 @@ manually.
 
 ## mp-max-path-id-bound
 
-- [quic/endpoint_api.goose:49](../../quic/endpoint_api.goose#L49):
+- [quic/endpoint_api.goose:57](../../quic/endpoint_api.goose#L57):
   Caps advertised initial_max_path_id at 63 so peers cannot exhaust the 32-entry
   sparse abandoned_ranges table and trigger false PROTOCOL_VIOLATION.
 
@@ -2452,20 +2452,20 @@ manually.
 
 ## quic-alert-bound
 
-- [quic/endpoint_rx.goose:807](../../quic/endpoint_rx.goose#L807) (`maybe_decode_ep_peer_tls_alert`):
+- [quic/endpoint_rx.goose:815](../../quic/endpoint_rx.goose#L815) (`maybe_decode_ep_peer_tls_alert`):
   Decodes peer TLS alerts only when Draining && !handshake_confirmed and
   close_code is inside QUIC_CRYPTO_ERROR_BASE..QUIC_EP_CRYPTO_ERROR_MAX
   (0x0100..0x01FF).
 
 ## quic-anti-amplification
 
-- [quic/endpoint_rx.goose:1066](../../quic/endpoint_rx.goose#L1066):
+- [quic/endpoint_rx.goose:1074](../../quic/endpoint_rx.goose#L1074):
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
-- [quic/endpoint_tx.goose:1093](../../quic/endpoint_tx.goose#L1093):
+- [quic/endpoint_tx.goose:1101](../../quic/endpoint_tx.goose#L1101):
   Enforce 3x budget on server probes even before the first byte is sent, and
   clear pending probe flags when the unvalidated AA budget is exhausted.
-- [quic/endpoint_tx.goose:1140](../../quic/endpoint_tx.goose#L1140) (`try_emit_ep_unvalidated_path_resp_packet`):
+- [quic/endpoint_tx.goose:1148](../../quic/endpoint_tx.goose#L1148) (`try_emit_ep_unvalidated_path_resp_packet`):
   Clamps PATH_RESPONSE datagrams to calc_amplification_limit(path_resp_bytes_rx)
   - path_resp_bytes_tx and skips padding to 1200 B when the remaining 3x budget
   is smaller.
@@ -2475,21 +2475,21 @@ manually.
 
 ## quic-cid-map-retire-leak
 
-- [quic/endpoint_conn.goose:379](../../quic/endpoint_conn.goose#L379) (`ep_retire_mp_path_cid`):
+- [quic/endpoint_conn.goose:387](../../quic/endpoint_conn.goose#L387) (`ep_retire_mp_path_cid`):
   Removes a path > 0 local CID from g_quic_ep_cid_map (even when
   local_cid_retired is true, since handle_mp_retire_conn_id_frame does not
   unindex it) and clears it so rotations and drain-expiry slot reuse cannot leak
   global map entries.
-- [quic/endpoint_conn.goose:423](../../quic/endpoint_conn.goose#L423):
+- [quic/endpoint_conn.goose:431](../../quic/endpoint_conn.goose#L431):
   Unindex replaced CID before inserting the new one so PathRetireConnectionId
   floods cannot exhaust QUIC_EP_INDEX_MAX_CAP across endpoints.
-- [quic/endpoint_tx.goose:1844](../../quic/endpoint_tx.goose#L1844):
+- [quic/endpoint_tx.goose:1852](../../quic/endpoint_tx.goose#L1852):
   Unindex and clear path > 0 local_cid on drain expiry so mp_ensure_path_slot
   cannot overwrite the inactive slot and leak its CID entry.
 
 ## quic-close-backoff
 
-- [quic/endpoint_rx.goose:1084](../../quic/endpoint_rx.goose#L1084) (`maybe_schedule_ep_closing_close_tx`):
+- [quic/endpoint_rx.goose:1092](../../quic/endpoint_rx.goose#L1092) (`maybe_schedule_ep_closing_close_tx`):
   Throttles Closing CONNECTION_CLOSE retransmits with exponential backoff
   starting at QUIC_EP_CLOSE_MIN_RETRY_NS (5 ms) up to shift 6 (320 ms).
 
@@ -2547,7 +2547,7 @@ manually.
 
 ## quic-token-replay
 
-- [quic/endpoint_rx.goose:1250](../../quic/endpoint_rx.goose#L1250) (`open_ep_retry_token`):
+- [quic/endpoint_rx.goose:1258](../../quic/endpoint_rx.goose#L1258) (`open_ep_retry_token`):
   Verifies AES-128-GCM tag (AAD (peer_ip, peer_port, hdr.dcid) with peer_ip-only
   fallback), enforces 10 s Retry / 24 h NEW_TOKEN TTL, bounds odcid_len, and
   inserts into the 64-entry single-use retry_seen_hashes ring buffer.
@@ -2578,7 +2578,7 @@ manually.
 
 ## reactor-full-leftover-close
 
-- [server/reactor_tls.goose:142](../../server/reactor_tls.goose#L142):
+- [server/reactor_tls.goose:150](../../server/reactor_tls.goose#L150):
   Closes the slot when leftover hits REACTOR_INGRESS_CAP with zero bytes
   consumed.
 
@@ -2596,7 +2596,7 @@ manually.
 
 ## reactor-udata-gen-recheck
 
-- [server/reactor_events.goose:214](../../server/reactor_events.goose#L214):
+- [server/reactor_events.goose:222](../../server/reactor_events.goose#L222):
   Revalidates the packed 16-bit accel slot generation on dispatch so a slot
   closed and reused earlier in the same batch drops stale events.
 
@@ -3091,18 +3091,18 @@ manually.
 
 ## tls-eof-drain-tx
 
-- [server/reactor_plaintext.goose:295](../../server/reactor_plaintext.goose#L295):
+- [server/reactor_plaintext.goose:303](../../server/reactor_plaintext.goose#L303):
   Uses reactor_request_slot_close so queued response bytes drain before close.
 
 ## tls-ep-drain-all
 
-- [server/reactor_tls.goose:566](../../server/reactor_tls.goose#L566):
+- [server/reactor_tls.goose:574](../../server/reactor_tls.goose#L574):
   Drains outbound BIO until n <= 0 (bounded to 4096 iterations = 32 MiB) instead
   of stopping at 8 iterations (64 KiB) and stranding ciphertext.
 
 ## tls-ep-overflow-close
 
-- [server/reactor_tls.goose:697](../../server/reactor_tls.goose#L697):
+- [server/reactor_tls.goose:705](../../server/reactor_tls.goose#L705):
   Closes the native TLS endpoint when active slots overflow before clearing
   tls_hs_eps so the OpenSSL/SChannel handle cannot leak.
 
@@ -3121,7 +3121,7 @@ manually.
 
 ## tls-sni-mtls-strict
 
-- [server/reactor_tls.goose:988](../../server/reactor_tls.goose#L988):
+- [server/reactor_tls.goose:996](../../server/reactor_tls.goose#L996):
   Rejects unregistered non-empty SNI as well as absent SNI when mTLS overrides
   exist.
 - [server/server_transport_internal.goose:1582](../../server/server_transport_internal.goose#L1582):

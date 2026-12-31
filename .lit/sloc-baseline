@@ -1,5 +1,5 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 487 253399 178439 2047822 26490 -1 10
+TOTAL 487 253399 178439 2047822 26602 -1 10
 DIR . 31 1099 1104 5515 153 0
 DIR auth 24 8339 6575 68737 1244 0
 DIR cli 9 6626 5012 53832 342 0
@@ -11,15 +11,15 @@ DIR fingerprint 8 2442 1565 18085 404 0
 DIR grpc 11 9031 6522 70872 803 0
 DIR h1 7 4817 3717 41485 570 0
 DIR http 57 24497 19028 198034 3736 0
-DIR http2 13 7843 5404 60030 725 0
-DIR http3 14 9372 6459 71897 828 0
+DIR http2 13 7843 5404 60030 753 0
+DIR http3 14 9372 6459 71897 856 0
 DIR net 42 21743 15757 176093 2714 0
 DIR proxy 7 10146 6538 76476 607 0
-DIR quic 25 20144 13174 155654 1759 0
+DIR quic 25 20144 13174 155654 1787 0
 DIR realtime 10 6309 4542 49258 828 0
 DIR rfc 10 3426 1788 37094 436 0
 DIR security 13 5083 3730 41126 727 0
-DIR server 42 29134 19007 227530 2171 9
+DIR server 42 29134 19007 227530 2199 9
 DIR tls 51 28956 21733 239076 3168 0
 DIR wire 11 4383 3008 33545 673 0
 FILE auth.goose 6 6 24 3 100 -1 0
@@ -194,10 +194,10 @@ FILE http/status_diagnostics.goose 156 129 1144 42 83 -1 0
 FILE http/targeted_cache.goose 56 32 341 26 57 -1 0
 FILE http/trace.goose 199 183 1626 50 92 -1 0
 FILE http2/connection.goose 632 380 4463 95 60 -1 0
-FILE http2/edge_session_frames.goose 704 442 4833 26 63 -1 0
-FILE http2/edge_session_ingress.goose 718 528 5876 32 74 -1 0
-FILE http2/edge_session_outbound.goose 725 559 5755 30 77 -1 0
-FILE http2/edge_session_state.goose 375 289 2823 8 77 -1 0
+FILE http2/edge_session_frames.goose 704 442 4833 33 63 -1 0
+FILE http2/edge_session_ingress.goose 718 528 5876 39 74 -1 0
+FILE http2/edge_session_outbound.goose 725 559 5755 37 77 -1 0
+FILE http2/edge_session_state.goose 375 289 2823 15 77 -1 0
 FILE http2/frames.goose 112 93 812 30 83 -1 0
 FILE http2/frames_internal.goose 185 187 1725 36 101 -1 0
 FILE http2/framing.goose 175 131 1310 52 75 -1 0
@@ -208,10 +208,10 @@ FILE http2/internal.goose 653 513 5017 35 79 -1 0
 FILE http2/server_session.goose 741 521 5763 60 70 -1 0
 FILE http3/connection.goose 914 605 6892 55 66 -1 0
 FILE http3/connection_internal.goose 882 629 6605 38 71 -1 0
-FILE http3/edge_session_events.goose 551 416 4116 16 75 -1 0
-FILE http3/edge_session_response.goose 562 395 4281 27 70 -1 0
-FILE http3/edge_session_state.goose 1084 900 8505 55 83 -1 0
-FILE http3/edge_session_streams.goose 1177 809 8475 53 69 -1 0
+FILE http3/edge_session_events.goose 551 416 4116 23 75 -1 0
+FILE http3/edge_session_response.goose 562 395 4281 34 70 -1 0
+FILE http3/edge_session_state.goose 1084 900 8505 62 83 -1 0
+FILE http3/edge_session_streams.goose 1177 809 8475 60 69 -1 0
 FILE http3/framing.goose 273 252 2781 94 92 -1 0
 FILE http3/internal.goose 411 210 3211 28 51 -1 0
 FILE http3/qpack.goose 993 659 7210 141 66 -1 0
@@ -266,11 +266,11 @@ FILE quic/conn_internal.goose 1219 825 10105 35 68 -1 0
 FILE quic/connection.goose 695 361 4888 94 52 -1 0
 FILE quic/dplpmtud.goose 120 94 840 49 78 -1 0
 FILE quic/endpoint.goose 925 457 6443 118 49 -1 0
-FILE quic/endpoint_api.goose 1137 831 9440 58 73 -1 0
-FILE quic/endpoint_conn.goose 517 375 4196 30 73 -1 0
+FILE quic/endpoint_api.goose 1137 831 9440 65 73 -1 0
+FILE quic/endpoint_conn.goose 517 375 4196 37 73 -1 0
 FILE quic/endpoint_core_internal.goose 2538 1605 19628 43 63 -1 0
-FILE quic/endpoint_rx.goose 1483 933 11488 31 63 -1 0
-FILE quic/endpoint_tx.goose 1895 1171 15126 20 62 -1 0
+FILE quic/endpoint_rx.goose 1483 933 11488 38 63 -1 0
+FILE quic/endpoint_tx.goose 1895 1171 15126 27 62 -1 0
 FILE quic/flow_control.goose 213 126 1294 51 59 -1 0
 FILE quic/frames.goose 552 334 4012 148 61 -1 0
 FILE quic/frames_demux_internal.goose 399 283 3116 84 71 -1 0
@@ -340,11 +340,11 @@ FILE server/reactor.goose 651 413 5199 54 63 -1 0
 FILE server/reactor_accel_internal.goose 2246 1342 18019 120 60 -1 0
 FILE server/reactor_async_internal.goose 1906 1249 15925 99 66 -1 6
 FILE server/reactor_conn_internal.goose 1078 691 8520 33 64 -1 0
-FILE server/reactor_dispatch.goose 601 363 4634 3 60 -1 0
-FILE server/reactor_events.goose 346 211 2381 10 61 -1 0
+FILE server/reactor_dispatch.goose 601 363 4634 10 60 -1 0
+FILE server/reactor_events.goose 346 211 2381 17 61 -1 0
 FILE server/reactor_io_internal.goose 958 606 7656 25 63 -1 0
-FILE server/reactor_plaintext.goose 409 256 2930 7 63 -1 0
-FILE server/reactor_tls.goose 1052 754 8656 24 72 -1 0
+FILE server/reactor_plaintext.goose 409 256 2930 14 63 -1 0
+FILE server/reactor_tls.goose 1052 754 8656 31 72 -1 0
 FILE server/reply.goose 217 140 2013 34 65 -1 0
 FILE server/router.goose 647 415 4965 90 64 -1 0
 FILE server/router_internal.goose 730 574 6329 77 79 -1 0

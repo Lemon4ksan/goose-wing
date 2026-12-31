@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// ============================================================================
 // HTTP/3 edge response header/trailer encoding and QPACK control helpers.
+// ----------------------------------------------------------------------------
+//   Split by protocol concern; shares the parent module namespace and imports.
+//
+// Usage:
+//   Internal helpers are resolved through the parent package namespace.
+// ============================================================================
+
 namespace wing_http3;
 
 import goose_core from "Lemon4ksan/goose-core@v0.1.2";

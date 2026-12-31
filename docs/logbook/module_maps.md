@@ -2386,6 +2386,66 @@ Usage:
 ============================================================================
 ```
 
+## http2/edge_session_frames.goose
+
+Source: [http2/edge_session_frames.goose:4](../../http2/edge_session_frames.goose#L4)
+
+```text
+============================================================================
+HTTP/2 edge framing and header/pseudo-header materialization helpers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## http2/edge_session_ingress.goose
+
+Source: [http2/edge_session_ingress.goose:4](../../http2/edge_session_ingress.goose#L4)
+
+```text
+============================================================================
+HTTP/2 edge frame ingress handlers and preface/partial-frame reassembly.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## http2/edge_session_outbound.goose
+
+Source: [http2/edge_session_outbound.goose:4](../../http2/edge_session_outbound.goose#L4)
+
+```text
+============================================================================
+HTTP/2 edge outbound HPACK response helpers and data transmission scheduling.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## http2/edge_session_state.goose
+
+Source: [http2/edge_session_state.goose:4](../../http2/edge_session_state.goose#L4)
+
+```text
+============================================================================
+HTTP/2 edge session slot, arena, and pool lifecycle helpers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
 ## http2/frames.goose
 
 Source: [http2/frames.goose:8](../../http2/frames.goose#L8)
@@ -2537,6 +2597,66 @@ Sans-IO HTTP/2 Edge Server Session (http2/server_session.goose)
 Usage:
   var ev = http2::H2EdgeEvent { .. };
   let has_ev = http2::h2_edge_poll_event(sess, ev);
+============================================================================
+```
+
+## http3/edge_session_events.goose
+
+Source: [http3/edge_session_events.goose:4](../../http3/edge_session_events.goose#L4)
+
+```text
+============================================================================
+HTTP/3 edge QPACK stream handling and event queue delivery.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## http3/edge_session_response.goose
+
+Source: [http3/edge_session_response.goose:4](../../http3/edge_session_response.goose#L4)
+
+```text
+============================================================================
+HTTP/3 edge response header/trailer encoding and QPACK control helpers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## http3/edge_session_state.goose
+
+Source: [http3/edge_session_state.goose:4](../../http3/edge_session_state.goose#L4)
+
+```text
+============================================================================
+HTTP/3 edge session slot, pool, and unidirectional-stream state helpers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## http3/edge_session_streams.goose
+
+Source: [http3/edge_session_streams.goose:4](../../http3/edge_session_streams.goose#L4)
+
+```text
+============================================================================
+HTTP/3 edge request header validation, decoding, and bidirectional stream handling.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
 ============================================================================
 ```
 
@@ -3566,6 +3686,36 @@ Usage:
 =========================================================================
 ```
 
+## quic/endpoint_api.goose
+
+Source: [quic/endpoint_api.goose:4](../../quic/endpoint_api.goose#L4)
+
+```text
+============================================================================
+Public Sans-IO bidirectional QuicEndpoint API.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## quic/endpoint_conn.goose
+
+Source: [quic/endpoint_conn.goose:4](../../quic/endpoint_conn.goose#L4)
+
+```text
+============================================================================
+QUIC endpoint CID demultiplexing, connection slot initialization, and TLS CRYPTO pumping.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
 ## quic/endpoint_core_internal.goose
 
 Source: [quic/endpoint_core_internal.goose:6](../../quic/endpoint_core_internal.goose#L6)
@@ -3582,6 +3732,36 @@ Endpoint Transport Core (quic/endpoint_core_internal.goose, RFC 9000/9002)
 
 Usage:
   let n = quic_internal::ep_calc_total_in_flight_bytes(conn);
+============================================================================
+```
+
+## quic/endpoint_rx.goose
+
+Source: [quic/endpoint_rx.goose:4](../../quic/endpoint_rx.goose#L4)
+
+```text
+============================================================================
+QUIC endpoint stream reclamation and inbound plaintext frame handlers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## quic/endpoint_tx.goose
+
+Source: [quic/endpoint_tx.goose:4](../../quic/endpoint_tx.goose#L4)
+
+```text
+============================================================================
+QUIC endpoint outbound packet assembly, retransmission, probing, and TX scheduling.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
 ============================================================================
 ```
 
@@ -4261,6 +4441,36 @@ Usage:
 ============================================================================
 ```
 
+## server/reactor_dispatch.goose
+
+Source: [server/reactor_dispatch.goose:4](../../server/reactor_dispatch.goose#L4)
+
+```text
+============================================================================
+Reactor WebSocket, H1, and H2 slot dispatch helpers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## server/reactor_events.goose
+
+Source: [server/reactor_events.goose:4](../../server/reactor_events.goose#L4)
+
+```text
+============================================================================
+Reactor SNI wait, completed RX handling, event dispatch, and TLS accept helpers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
 ## server/reactor_io_internal.goose
 
 Source: [server/reactor_io_internal.goose:5](../../server/reactor_io_internal.goose#L5)
@@ -4276,6 +4486,36 @@ Internal Reactor Socket/kTLS/TLS I/O Loops (server/reactor_io_internal.goose)
 Usage:
   server_internal::reactor_dispatch_events(wk, srv, stage, n_events);
   server_internal::reactor_request_slot_close(wk, slot);
+============================================================================
+```
+
+## server/reactor_plaintext.goose
+
+Source: [server/reactor_plaintext.goose:4](../../server/reactor_plaintext.goose#L4)
+
+```text
+============================================================================
+Reactor plaintext ingress handling and TLS handshake stepping.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
+============================================================================
+```
+
+## server/reactor_tls.goose
+
+Source: [server/reactor_tls.goose:4](../../server/reactor_tls.goose#L4)
+
+```text
+============================================================================
+Reactor TLS ingress, sealing/unsealing, ALPN, and async handshake helpers.
+----------------------------------------------------------------------------
+  Split by protocol concern; shares the parent module namespace and imports.
+
+Usage:
+  Internal helpers are resolved through the parent package namespace.
 ============================================================================
 ```
 

@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// ============================================================================
 // Reactor WebSocket, H1, and H2 slot dispatch helpers.
+// ----------------------------------------------------------------------------
+//   Split by protocol concern; shares the parent module namespace and imports.
+//
+// Usage:
+//   Internal helpers are resolved through the parent package namespace.
+// ============================================================================
+
 namespace wing_server_internal;
 
 import std;

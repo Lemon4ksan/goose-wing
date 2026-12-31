@@ -99,73 +99,69 @@ private theorem bv_getLsbD_rotl {w : Nat} (x : BitVec w) (k i : Nat) (hk : k < w
         rw [show i + w - k = (i - k) + w by omega, Nat.add_mod_right,
           Nat.mod_eq_of_lt (by omega)]]
 
-private theorem xxh64_rotl_getLsbD (x r : UInt64) (i : Nat) (hi : i < 64) :
-    (xxh64_rotl x r).toBitVec.getLsbD i = x.toBitVec.getLsbD ((i + 64 - r.toNat % 64) % 64) := by
-  simp only [xxh64_rotl, rotl64, cast_u64_u32_eq, cast_u32_u64_eq, shl_u64_u64_eq', shr_u64_u64_eq',
+private theorem rotl64_getLsbD (x : UInt64) (r : UInt32) (i : Nat) (hi : i < 64) :
+    (rotl64 x r).toBitVec.getLsbD i = x.toBitVec.getLsbD ((i + 64 - r.toNat % 64) % 64) := by
+  simp only [rotl64, cast_u32_u64_eq, shl_u64_u64_eq', shr_u64_u64_eq',
     Id.run, pure, Pure.pure, UInt64.toBitVec_or, UInt64.toBitVec_shiftLeft,
     UInt64.toBitVec_shiftRight, BitVec.shiftLeft_eq', BitVec.ushiftRight_eq']
-  have hr32 : (UInt32.ofBitVec (r.toBitVec.setWidth 32)).toNat = r.toNat % 2 ^ 32 := by
-    change (r.toBitVec.setWidth 32).toNat = _; rw [BitVec.toNat_setWidth]; rfl
-  have h1 : (((UInt64.ofBitVec ((UInt32.ofBitVec (r.toBitVec.setWidth 32) &&& 63).toBitVec.setWidth 64) &&& 63).toBitVec % 64).toNat) =
+  have h1 : (((UInt64.ofBitVec ((r &&& 63).toBitVec.setWidth 64) &&& 63).toBitVec % 64).toNat) =
       r.toNat % 64 := by
     rw [BitVec.toNat_umod, UInt64.toBitVec_and, BitVec.toNat_and,
       show (64 : BitVec 64).toNat = 64 from rfl,
       show (63 : UInt64).toBitVec.toNat = 63 from rfl,
       UInt64.toBitVec_ofBitVec, BitVec.toNat_setWidth,
-      show (UInt32.ofBitVec (r.toBitVec.setWidth 32) &&& 63).toBitVec.toNat =
-        (UInt32.ofBitVec (r.toBitVec.setWidth 32) &&& 63).toNat from rfl,
-      UInt32.toNat_and, show (63 : UInt32).toNat = 63 from rfl, hr32,
+      show (r &&& 63).toBitVec.toNat = (r &&& 63).toNat from rfl,
+      UInt32.toNat_and, show (63 : UInt32).toNat = 63 from rfl,
       show (63 : Nat) = 2 ^ 6 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod,
       Nat.and_two_pow_sub_one_eq_mod]
     omega
-  have h2 : (((UInt64.ofBitVec (((0 - UInt32.ofBitVec (r.toBitVec.setWidth 32)) &&& 63).toBitVec.setWidth 64) &&& 63).toBitVec % 64).toNat) =
+  have h2 : (((UInt64.ofBitVec (((0 - r) &&& 63).toBitVec.setWidth 64) &&& 63).toBitVec % 64).toNat) =
       (64 - r.toNat % 64) % 64 := by
     rw [BitVec.toNat_umod, UInt64.toBitVec_and, BitVec.toNat_and,
       show (64 : BitVec 64).toNat = 64 from rfl,
       show (63 : UInt64).toBitVec.toNat = 63 from rfl,
       UInt64.toBitVec_ofBitVec, BitVec.toNat_setWidth,
-      show ((0 - UInt32.ofBitVec (r.toBitVec.setWidth 32)) &&& 63).toBitVec.toNat =
-        ((0 - UInt32.ofBitVec (r.toBitVec.setWidth 32)) &&& 63).toNat from rfl,
+      show ((0 - r) &&& 63).toBitVec.toNat = ((0 - r) &&& 63).toNat from rfl,
       UInt32.toNat_and, show (63 : UInt32).toNat = 63 from rfl, UInt32.toNat_sub,
-      show (0 : UInt32).toNat = 0 from rfl, hr32,
+      show (0 : UInt32).toNat = 0 from rfl,
       show (63 : Nat) = 2 ^ 6 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod,
       Nat.and_two_pow_sub_one_eq_mod]
-    have : r.toNat % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    have : r.toNat < 2 ^ 32 := r.toBitVec.isLt
     omega
   rw [h1, h2]
   exact bv_getLsbD_rotl x.toBitVec (r.toNat % 64) i (Nat.mod_lt _ (by decide)) hi
 
-/-- `xxh64_rotl` by 0 is the identity. -/
-theorem xxh64_rotl_zero (x : UInt64) : xxh64_rotl x 0 = x := by
+/-- `rotl64` by 0 is the identity. -/
+theorem rotl64_zero (x : UInt64) : rotl64 x 0 = x := by
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
-  rw [xxh64_rotl_getLsbD x 0 i hi]; congr 1
+  rw [rotl64_getLsbD x 0 i hi]; congr 1
   change (i + 64 - 0 % 64) % 64 = i; omega
 
-/-- `xxh64_rotl` by 64 is the identity. -/
-theorem xxh64_rotl_64 (x : UInt64) : xxh64_rotl x 64 = x := by
+/-- `rotl64` by 64 is the identity. -/
+theorem rotl64_64 (x : UInt64) : rotl64 x 64 = x := by
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
-  rw [xxh64_rotl_getLsbD x 64 i hi]; congr 1
+  rw [rotl64_getLsbD x 64 i hi]; congr 1
   change (i + 64 - 64 % 64) % 64 = i; omega
 
-/-- `xxh64_rotl` is periodic modulo 64. -/
-theorem xxh64_rotl_periodic (x r : UInt64) :
-    xxh64_rotl x (r + 64) = xxh64_rotl x r := by
+/-- `rotl64` is periodic modulo 64. -/
+theorem rotl64_periodic (x : UInt64) (r : UInt32) :
+    rotl64 x (r + 64) = rotl64 x r := by
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
-  rw [xxh64_rotl_getLsbD x (r + 64) i hi, xxh64_rotl_getLsbD x r i hi]
+  rw [rotl64_getLsbD x (r + 64) i hi, rotl64_getLsbD x r i hi]
   congr 1
-  rw [UInt64.toNat_add, show (64 : UInt64).toNat = 64 from rfl]
-  have hr : r.toNat < 2 ^ 64 := r.toBitVec.isLt
+  rw [UInt32.toNat_add, show (64 : UInt32).toNat = 64 from rfl]
+  have hr : r.toNat < 2 ^ 32 := r.toBitVec.isLt
   omega
 
-/-- Rotating left by `r` then by `64 - r` recovers the original 64-bit word. -/
-theorem xxh64_rotl_inverse (x r : UInt64) :
-    xxh64_rotl (xxh64_rotl x r) (0 - r) = x := by
+/-- Rotating left by `r` then by `-r` recovers the original 64-bit word. -/
+theorem rotl64_inverse (x : UInt64) (r : UInt32) :
+    rotl64 (rotl64 x r) (0 - r) = x := by
   apply UInt64.eq_of_toBitVec_eq; apply BitVec.eq_of_getLsbD_eq; intro i hi
-  rw [xxh64_rotl_getLsbD _ (0 - r) i hi, xxh64_rotl_getLsbD x r _ (Nat.mod_lt _ (by decide))]
+  rw [rotl64_getLsbD _ (0 - r) i hi, rotl64_getLsbD x r _ (Nat.mod_lt _ (by decide))]
   congr 1
-  have hr : r.toNat < 2 ^ 64 := r.toBitVec.isLt
+  have hr : r.toNat < 2 ^ 32 := r.toBitVec.isLt
   have hneg : (0 - r).toNat % 64 = (64 - r.toNat % 64) % 64 := by
-    change (2 ^ 64 - r.toNat + 0) % 2 ^ 64 % 64 = (64 - r.toNat % 64) % 64; omega
+    change (2 ^ 32 - r.toNat + 0) % 2 ^ 32 % 64 = (64 - r.toNat % 64) % 64; omega
   rw [hneg]; omega
 
 private def P1_INV : UInt64 := 0x0887493432BADB37
@@ -188,11 +184,11 @@ theorem xxh64_round_injective_acc (input a₁ a₂ : UInt64)
     (h : xxh64_round a₁ input = xxh64_round a₂ input) : a₁ = a₂ := by
   unfold xxh64_round at h
   simp only [Id.run, pure, Pure.pure] at h
-  have h1 : xxh64_rotl (a₁ + input * XXH64_PRIME2) 31 =
-      xxh64_rotl (a₂ + input * XXH64_PRIME2) 31 :=
+  have h1 : rotl64 (a₁ + input * XXH64_PRIME2) 31 =
+      rotl64 (a₂ + input * XXH64_PRIME2) 31 :=
     mul_right_cancel_of_inv p1_mul_inv h
-  have h2 := congrArg (fun x => xxh64_rotl x (0 - 31)) h1
-  rw [xxh64_rotl_inverse, xxh64_rotl_inverse] at h2
+  have h2 := congrArg (fun x => rotl64 x (0 - 31)) h1
+  rw [rotl64_inverse, rotl64_inverse] at h2
   have h3 := congrArg (fun x => x - input * XXH64_PRIME2) h2
   simpa only [UInt64.add_sub_cancel] using h3
 

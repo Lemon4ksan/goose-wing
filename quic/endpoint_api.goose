@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
+// ============================================================================
 // Public Sans-IO bidirectional QuicEndpoint API.
+// ----------------------------------------------------------------------------
+//   Split by protocol concern; shares the parent module namespace and imports.
+//
+// Usage:
+//   Internal helpers are resolved through the parent package namespace.
+// ============================================================================
+
 namespace wing_quic;
 
 import std;

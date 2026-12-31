@@ -683,35 +683,35 @@ manually.
 
 ## quic-client-dcid-vn
 
-- [quic/endpoint_rx.goose:837](../../quic/endpoint_rx.goose#L837) (`handle_ep_post_packet_transition`):
+- [quic/endpoint_rx.goose:845](../../quic/endpoint_rx.goose#L845) (`handle_ep_post_packet_transition`):
   On clients, Retry latches vn_processed = true and resets Initial TX state,
   while client_dcid_locked locks the server SCID from the first valid Initial
   packet only (RFC 9000 Section 7.2).
 
 ## quic-close-latch
 
-- [quic/endpoint_conn.goose:170](../../quic/endpoint_conn.goose#L170) (`close_ep_conn_with_error`):
+- [quic/endpoint_conn.goose:178](../../quic/endpoint_conn.goose#L178) (`close_ep_conn_with_error`):
   close_initiated and close_event_emitted are one-way latches so repeated errors
   do not overwrite close_reason or emit duplicate ConnectionClosed events.
   Entering from Draining or Closed suppresses pending_close_tx.
 
 ## quic-hs-done-latch
 
-- [quic/endpoint_conn.goose:454](../../quic/endpoint_conn.goose#L454) (`on_ep_tls_handshake_established`):
+- [quic/endpoint_conn.goose:462](../../quic/endpoint_conn.goose#L462) (`on_ep_tls_handshake_established`):
   Servers set handshake_confirmed immediately and latch
   handshake_done_sent_or_queued so HANDSHAKE_DONE queues once. Clients keep
   handshake_confirmed false until HANDSHAKE_DONE arrives.
 
 ## quic-hs-key-discard
 
-- [quic/endpoint_conn.goose:559](../../quic/endpoint_conn.goose#L559) (`discard_ep_handshake_keys_if_confirmed`):
+- [quic/endpoint_conn.goose:567](../../quic/endpoint_conn.goose#L567) (`discard_ep_handshake_keys_if_confirmed`):
   One-way latch (hs_keys_discarded) requires handshake_confirmed &&
   !needs_ack_hs && tx_hs_crypto_sent >= tx_hs_crypto.len so Handshake keys drop
   only after pending ACKs and CRYPTO bytes flush (RFC 9001 §4.9.2).
 
 ## quic-key-discard-latch
 
-- [quic/endpoint_conn.goose:542](../../quic/endpoint_conn.goose#L542) (`discard_ep_initial_keys`):
+- [quic/endpoint_conn.goose:550](../../quic/endpoint_conn.goose#L550) (`discard_ep_initial_keys`):
   One-way latch (init_keys_discarded) wipes Initial keys and tx_init_crypto,
   latches vn_processed = true, clears needs_ack_initial, and retires Initial
   chunks. Clients trigger on first Handshake TX; servers on first Handshake RX
@@ -732,14 +732,14 @@ manually.
 
 ## quic-tx-rollback
 
-- [quic/endpoint_tx.goose:1247](../../quic/endpoint_tx.goose#L1247) (`try_emit_ep_app_packet`):
+- [quic/endpoint_tx.goose:1255](../../quic/endpoint_tx.goose#L1255) (`try_emit_ep_app_packet`):
   Snapshots 24 connection, probe, DPLPMTUD, and multipath flags plus
   chunk/flow/stream tables before assembling a 1-RTT packet, restoring all of
   them via defer if !committed when encoding or sealing fails.
 
 ## quic-vn-oneshot
 
-- [quic/endpoint_rx.goose:1429](../../quic/endpoint_rx.goose#L1429) (`handle_ep_client_vn`):
+- [quic/endpoint_rx.goose:1437](../../quic/endpoint_rx.goose#L1437) (`handle_ep_client_vn`):
   Accepts Version Negotiation only when role == Client, !vn_processed,
   packets_rx == 0, and hdr.scid matches conn.dcid; then latches vn_processed =
   true and resets Initial TX state (RFC 9000 Section 6.2).

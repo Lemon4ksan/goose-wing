@@ -241,3 +241,37 @@ the visibility boundary for cross-file calls inside `http3/`.
 | `validate_h3_pseudo_headers` | `stream_internal.goose` | Validates HTTP/3 request/response/CONNECT pseudo-headers |
 | `validate_h3_push_promise_fields` | `stream_internal.goose` | Validates required pseudo-headers on `PUSH_PROMISE` |
 | `validate_single_h3_header` | `stream_internal.goose` | Validates one regular or pseudo field line against RFC 9114 |
+| `maybe_activate_edge_qpack_enc` | `edge_session_response.goose` | Internal helper maybe_activate_edge_qpack_enc |
+| `add_ignored_uni_stream` | `edge_session_state.goose` | Internal helper add_ignored_uni_stream |
+| `alloc_h3_chunk` | `edge_session_state.goose` | Internal helper alloc_h3_chunk |
+| `alloc_h3_hdr_accum` | `edge_session_state.goose` | Internal helper alloc_h3_hdr_accum |
+| `alloc_h3_hdr_buf` | `edge_session_state.goose` | Internal helper alloc_h3_hdr_buf |
+| `check_h3_tiny_data_budget` | `edge_session_state.goose` | Internal helper check_h3_tiny_data_budget |
+| `cleanup_h3_stream_resources` | `edge_session_state.goose` | Internal helper cleanup_h3_stream_resources |
+| `decode_uni_stream_type_step` | `edge_session_state.goose` | Decodes a uni stream type varint, buffering partial bytes across QUIC reads. |
+| `emit_h3_protocol_error` | `edge_session_state.goose` | Internal helper emit_h3_protocol_error |
+| `emit_h3_stream_reset` | `edge_session_state.goose` | Internal helper emit_h3_stream_reset |
+| `enqueue_h3_event` | `edge_session_state.goose` | Internal helper enqueue_h3_event |
+| `ensure_h3_uni_bufs` | `edge_session_state.goose` | Internal helper ensure_h3_uni_bufs |
+| `feed_h3_control_bytes` | `edge_session_state.goose` | Internal helper feed_h3_control_bytes |
+| `find_h3_stream` | `edge_session_state.goose` | Internal helper find_h3_stream |
+| `find_or_create_h3_stream` | `edge_session_state.goose` | Internal helper find_or_create_h3_stream |
+| `find_pending_uni_idx` | `edge_session_state.goose` | Internal helper find_pending_uni_idx |
+| `free_h3_chunk` | `edge_session_state.goose` | Internal helper free_h3_chunk |
+| `free_h3_chunk_chain` | `edge_session_state.goose` | Internal helper free_h3_chunk_chain |
+| `free_h3_event_node` | `edge_session_state.goose` | Internal helper free_h3_event_node |
+| `free_h3_hdr_accum` | `edge_session_state.goose` | Internal helper free_h3_hdr_accum |
+| `free_h3_hdr_buf` | `edge_session_state.goose` | Internal helper free_h3_hdr_buf |
+| `is_ignored_uni_stream` | `edge_session_state.goose` | Internal helper is_ignored_uni_stream |
+| `is_reset_bidi_stream` | `edge_session_state.goose` | Internal helper is_reset_bidi_stream |
+| `read_varint_frame_hdr_step` | `edge_session_state.goose` | Reads or buffers a variable-length HTTP/3 frame header across QUIC chunks. |
+| `record_reset_bidi_stream` | `edge_session_state.goose` | Internal helper record_reset_bidi_stream |
+| `release_h3_slot_ev_data` | `edge_session_state.goose` | Internal helper release_h3_slot_ev_data |
+| `release_h3_slot_ev_hdr` | `edge_session_state.goose` | Internal helper release_h3_slot_ev_hdr |
+| `remove_ignored_uni_stream` | `edge_session_state.goose` | Internal helper remove_ignored_uni_stream |
+| `resolve_h3_edge_slot` | `edge_session_state.goose` | Internal helper resolve_h3_edge_slot |
+| `unlink_h3_stream_node` | `edge_session_state.goose` | Internal helper unlink_h3_stream_node |
+| `update_h3_empty_streak` | `edge_session_state.goose` | Internal helper update_h3_empty_streak |
+| `zero_clear` | `edge_session_state.goose` | Internal helper zero_clear |
+| `feed_bidi_stream_bytes` | `edge_session_streams.goose` | Internal helper feed_bidi_stream_bytes |
+| `replay_unblocked_stream` | `edge_session_streams.goose` | Internal helper replay_unblocked_stream |
