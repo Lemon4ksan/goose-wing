@@ -619,8 +619,6 @@ the visibility boundary for cross-file calls inside `http/`.
 | `append_to_entry_chain` | `http/headers/wire_internal.goose` | Appends a duplicate entry index onto an existing intrusive `next_idx` chain |
 | `consume_chunk_data` | `http/headers/wire_internal.goose` | Copies `chunk_size` bytes plus trailing CRLF into `out_body` with cap checks |
 | `find_significant_hex_start` | `http/headers/wire_internal.goose` | Skips leading `'0'` digits in a chunk-size hex prefix |
-| `h1_read_le_u32` | `http/headers/wire_internal.goose` | Reads a little-endian `u32` at offset 0 of a slice |
-| `h1_read_le_u64` | `http/headers/wire_internal.goose` | Reads a little-endian `u64` at offset 0 of a slice |
 | `handle_obs_fold` | `http/headers/wire_internal.goose` | Validates and applies an `obs-fold` continuation line (stack or arena) |
 | `has_embedded_nulls` | `http/headers/wire_internal.goose` | Checks whether a slice contains a `0x00` byte |
 | `has_no_comma_fold` | `http/headers/wire_internal.goose` | Checks `HEADER_FLAG_NO_COMMA_FOLD` on a `HeaderEntry` |

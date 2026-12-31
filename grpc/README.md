@@ -81,7 +81,6 @@ fn encode_web_trailers<B>(status: StatusCode, message: const u8[:], out: B&)
 fn decode_web_frame<B>(wire: const u8[:], offset: u32, out: B&, out_is_trailers: bool&, out_compressed: bool&) -> u32, bool
 fn parse_web_trailers_full<B>(trailer_bytes: const u8[:], out_status: StatusCode&, out_message: B&, out_trailers: wing::HeaderMap&, out_details: ErrorDetail[..4]&) -> bool
 fn parse_web_trailers<B>(trailer_bytes: const u8[:], out_status: StatusCode&, out_message: B&) -> bool
-fn encode_web_text<B>(binary_lpm: const u8[:], out: B&)
 fn decode_web_text<B>(b64_stream: const u8[:], out: B&) -> bool
 fn pb_read_varint(wire: const u8[:], idx: i64&) -> u64, bool
 fn pb_write_varint<B>(val: u64, out: B&) -> bool

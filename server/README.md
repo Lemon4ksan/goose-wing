@@ -536,7 +536,6 @@ and `wing_server_internal` or `wing_server_prof` routines):
 | `find_active_h2_stream_by_id` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Finds active H2 stream index by stream ID |
 | `find_or_alloc_stream` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Looks up or allocates stream slot for ID |
 | `flush_server_control_frames` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Drains queued H2 session control frames |
-| `h2_stream_ext_idx` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Returns extra-state slot index for H2 stream |
 | `h2_stream_pool_idx` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Returns pool slot index for local stream index |
 | `initiate_graceful_shutdown` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Sends graceful `GOAWAY` for H2 session shutdown |
 | `lease_spill_slab_with_data` | `server/h2_mux_types_internal.goose` | `wing_server_internal` | Leases spill slab and copies initial bytes |

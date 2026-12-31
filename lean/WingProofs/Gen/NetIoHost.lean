@@ -7,6 +7,10 @@ def HOST_URING_OP_SHIFT : UInt32 := 48
 
 def HOST_URING_GEN_SHIFT : UInt32 := 32
 
+def HOST_RIO_SLOT_SHIFT : UInt32 := 13
+
+def HOST_RIO_TX_OFFSET : UInt64 := 4096
+
 def EPOLL_WRITE : UInt32 := 4
 
 def EPOLL_READ : UInt32 := 1
@@ -117,10 +121,10 @@ def host_uring_tag (op : UInt64) (gen : UInt16) (slot : Int64) : UInt64 := Id.ru
   return (hi ||| mid) ||| ((Hiss.cast slot : UInt64) &&& 0xFFFFFFFF)
 
 def host_rio_rx_offset (slot : Int64) : UInt32 := Id.run do
-  return (Hiss.cast (shl_sat_u64 (Hiss.cast slot : UInt64) 13) : UInt32)
+  return (Hiss.cast (shl_sat_u64 (Hiss.cast slot : UInt64) HOST_RIO_SLOT_SHIFT) : UInt32)
 
 def host_rio_tx_offset (slot : Int64) : UInt32 := Id.run do
-  return (Hiss.cast ((shl_sat_u64 (Hiss.cast slot : UInt64) 13) ||| 4096) : UInt32)
+  return (Hiss.cast ((shl_sat_u64 (Hiss.cast slot : UInt64) HOST_RIO_SLOT_SHIFT) ||| HOST_RIO_TX_OFFSET) : UInt32)
 
 def desired_poll_mask (slot : IoLinkSlot) : UInt32 := Id.run do
   if slot.state == LinkSlotState.Connecting then
