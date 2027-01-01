@@ -612,7 +612,7 @@ fn decode_single_dict_encoding(
         let entry .= dict_cache.entries[idx];
         let dict_bytes = entry.content[..];
         var decompressed: u8[>..] = [];
-        let ok_z, z_err = core::zstd_decompress_with_dict(
+        let ok_z, z_err = core::zstd_decompress_with_dict_limit(
             p_slice, dict_bytes, decompressed, eff_limit,
         );
         guard ok_z else { return false, z_err == core::CompressError.OutputBufferOverflow; }
@@ -631,7 +631,7 @@ fn decode_single_dict_encoding(
         let entry .= dict_cache.entries[idx];
         let dict_bytes = entry.content[..];
         var decompressed: u8[>..] = [];
-        let ok_b, b_err = core::brotli_decompress_with_dict(
+        let ok_b, b_err = core::brotli_decompress_with_dict_limit(
             p_slice, dict_bytes, decompressed, eff_limit,
         );
         guard ok_b else { return false, b_err == core::CompressError.OutputBufferOverflow; }

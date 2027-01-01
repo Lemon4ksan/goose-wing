@@ -580,12 +580,12 @@ fn decompress_dict_into<B>(
     max_output_bytes:   i64,
 ) -> bool {
     if codec == DictPayloadCodec.Zstd {
-        let ok, _ = core::zstd_decompress_with_dict(
+        let ok, _ = core::zstd_decompress_with_dict_limit(
             compressed_payload, dictionary_content, out_buf, max_output_bytes,
         );
         return ok;
     }
-    let ok, _ = core::brotli_decompress_with_dict(
+    let ok, _ = core::brotli_decompress_with_dict_limit(
         compressed_payload, dictionary_content, out_buf, max_output_bytes,
     );
     return ok;

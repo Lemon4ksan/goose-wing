@@ -625,8 +625,53 @@ struct GrpcClientMuxDecodedHdr {
     hdrs:      http::HeaderMap      = http::HeaderMap { .. },
 }
 
+const MAX_GRPC_CLI_MUX_SEEN_HDRS: i64 = 256;
+
+struct GrpcClientMuxSeenHdr {
+    hpack_idx: i16 = -1,
+    stream_id: u32 = 0,
+}
+
 var g_grpc_cli_mux_hdr_asm: GrpcClientMuxHeaderAsm[>..]  = [];
 var g_grpc_cli_mux_decoded: GrpcClientMuxDecodedHdr[>..] = [];
+var g_grpc_cli_mux_seen:    GrpcClientMuxSeenHdr[>..]    = [];
+
+inline fn cli_mux_mark_headers_seen(hpack_idx: i32, stream_id: u32) {
+    guard hpack_idx >= 0 && stream_id > 0 else { return; }
+    let slot16 = hpack_idx as i16;
+    for &s in g_grpc_cli_mux_seen {
+        if s.hpack_idx == slot16 && s.stream_id == stream_id { return; }
+        if s.hpack_idx < 0 {
+            s.hpack_idx = slot16;
+            s.stream_id = stream_id;
+            return;
+        }
+    }
+    guard g_grpc_cli_mux_seen.len < MAX_GRPC_CLI_MUX_SEEN_HDRS else { return; }
+    g_grpc_cli_mux_seen.push(GrpcClientMuxSeenHdr {
+        hpack_idx: slot16,
+        stream_id: stream_id,
+    });
+}
+
+inline fn cli_mux_headers_seen(hpack_idx: i32, stream_id: u32) -> bool {
+    guard hpack_idx >= 0 && stream_id > 0 else { return false; }
+    let slot16 = hpack_idx as i16;
+    for &s in g_grpc_cli_mux_seen {
+        if s.hpack_idx < 0 { break; }
+        if s.hpack_idx == slot16 && s.stream_id == stream_id { return true; }
+    }
+    for &e in g_grpc_cli_mux_decoded {
+        if e.hpack_idx == slot16 && e.stream_id == stream_id && e.pseudo.has_status {
+            let st = e.pseudo.status;
+            if !(st >= rfc::STATUS_CONTINUE && st < rfc::STATUS_OK &&
+                st != rfc::STATUS_SWITCHING_PROTOCOLS) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 inline fn cli_mux_hdr_slot_idle(asm: const GrpcClientMuxHeaderAsm&) -> bool {
     return !asm.await_cont && !asm.ping_in_flight;
@@ -688,6 +733,21 @@ inline fn reset_cli_mux_hpack_headers(hpack_idx: i32, stream_id: u32 = 0) {
         if entry.hpack_idx == (hpack_idx as i16) && (stream_id == 0 || entry.stream_id == stream_id) {
             entry = GrpcClientMuxDecodedHdr { .. };
         }
+    }
+    var seen_w: i64 = 0;
+    for i in g_grpc_cli_mux_seen.len {
+        guard i < g_grpc_cli_mux_seen.len && seen_w <= i else { break; }
+        let s = g_grpc_cli_mux_seen[i];
+        if s.hpack_idx >= 0 && !(s.hpack_idx == (hpack_idx as i16) &&
+            (stream_id == 0 || s.stream_id == stream_id)) {
+            if seen_w != i { g_grpc_cli_mux_seen[seen_w] = s; }
+            seen_w += 1;
+        }
+    }
+    if seen_w == 0 {
+        g_grpc_cli_mux_seen.clear();
+    } else if seen_w < g_grpc_cli_mux_seen.len {
+        g_grpc_cli_mux_seen.resize(seen_w);
     }
     trim_cli_mux_headers();
 }
@@ -992,6 +1052,7 @@ inline fn apply_client_stream_initial_headers(
         return !is_end;
     }
     stream.got_headers = true;
+    cli_mux_mark_headers_seen(stream.hpack_idx, stream.stream_id);
     http::copy_headers(hdrs, stream.response_headers);
     stream.response_headers.status_code = pseudo.status;
     let enc_hdr = hdrs.get_header(rfc::HEADER_GRPC_ENCODING).trim_lws();
@@ -1071,7 +1132,11 @@ inline fn dispatch_assembled_client_h2_headers(
     dec_dt:     http2::DynamicTable&,
     stream:     ClientStream&,
 ) -> bool {
-    let is_trailer_block = target_sid == stream.stream_id && stream.got_headers;
+    let is_trailer_block = if target_sid == stream.stream_id {
+        stream.got_headers
+    } else {
+        cli_mux_headers_seen(stream.hpack_idx, target_sid)
+    };
     var pseudo = http2::PseudoHeaders { is_trailer: is_trailer_block, .. };
     var hdrs = http::HeaderMap { .. };
     let derr = wire::decode_hpack_to_map(dec_dt, frag, pseudo, hdrs, 65535, true);

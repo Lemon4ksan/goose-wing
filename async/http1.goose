@@ -204,6 +204,13 @@ fn parse_h1_client_response_body(
         guard !framing.has_te && !framing.has_cl else { return H1ClientRespStatus.Malformed, 0; }
         return H1ClientRespStatus.Complete, header_end_idx;
     }
+    guard !(framing.has_te && framing.has_cl) else { return H1ClientRespStatus.Malformed, 0; }
+    if out_res.status_code == rfc::STATUS_NO_CONTENT {
+        guard !framing.has_te && !framing.has_cl else { return H1ClientRespStatus.Malformed, 0; }
+    }
+    if out_res.status_code == rfc::STATUS_NOT_MODIFIED {
+        guard !framing.has_te else { return H1ClientRespStatus.Malformed, 0; }
+    }
     if framing.has_te {
         guard out_res.protocol[..] == "HTTP/1.1" &&
               server_internal::validate_decodeable_chunked_te(framing.te_buf[..]) else {
@@ -309,7 +316,10 @@ fn parse_h1_client_response_once(
 
 // Consumes any leading interim `1xx` heads and one final HTTP/1.1 response from `c.rx`.
 // Distinguishes `Incomplete`, `Complete`, and `Malformed` without stalling on malformed bytes.
-fn try_consume_h1_client_response(c: AsyncConn&<u32 in g_async_conns.items>) -> H1ClientRespOutcome {
+fn try_consume_h1_client_response(
+    c:             AsyncConn&<u32 in g_async_conns.items>,
+    interim_count: i64&,
+) -> H1ClientRespOutcome {
     let rx_b = take(c.rx);
     guard rx_b else { return H1ClientRespOutcome { status: H1ClientRespStatus.Malformed, .. }; }
     var out = H1ClientRespOutcome { status: H1ClientRespStatus.Malformed, .. };
@@ -334,6 +344,11 @@ fn try_consume_h1_client_response(c: AsyncConn&<u32 in g_async_conns.items>) -> 
             res.status_code < rfc::STATUS_OK &&
             res.status_code != rfc::STATUS_SWITCHING_PROTOCOLS;
         if is_interim {
+            interim_count = goose_core::add_sat_i64(interim_count, 1);
+            guard interim_count <= MAX_H1_CLIENT_INTERIM_COUNT else {
+                out.status = H1ClientRespStatus.Malformed;
+                break;
+            }
             continue;
         }
         let has_close = http::is_token_in_connection_header_map(res.headers, "close");
@@ -397,8 +412,9 @@ coro fn client_http1_requests(
         guard flush_tx(c) else { return verified; }
         var close_conn = false;
         var got_eof_rx = false;
+        var interim_count: i64 = 0;
         loop {
-            let outcome = try_consume_h1_client_response(c);
+            let outcome = try_consume_h1_client_response(c, interim_count);
             if outcome.status == H1ClientRespStatus.Complete {
                 if outcome.ok_200 {
                     verified = goose_core::add_sat_i64(verified, 1);
@@ -413,7 +429,7 @@ coro fn client_http1_requests(
             }
         }
         if got_eof_rx && c.eof && !c.closed {
-            let eof_outcome = try_consume_h1_client_response(c);
+            let eof_outcome = try_consume_h1_client_response(c, interim_count);
             if eof_outcome.status == H1ClientRespStatus.Complete && eof_outcome.ok_200 {
                 return verified + 1;
             }

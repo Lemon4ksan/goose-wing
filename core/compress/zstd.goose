@@ -3040,12 +3040,25 @@ fn zstd_decompress_frames_incremental<B>(
 
 // Decompresses RFC 8878 Zstandard frame with a raw or formatted prefix dictionary (RFC 8878 §5, RFC 9842 §6).
 fn zstd_decompress_with_dict<B>(
+    src:     const u8[:],
+    dict:    const u8[:],
+    out_buf: B&,
+) -> bool, CompressError {
+    let err = zstd_decompress_with_limit_impl(
+        src, out_buf, -1, dict, ZSTD_MAX_WINDOW_SIZE,
+    );
+    return err == CompressError.None, err;
+}
+
+// Decompresses RFC 8878 Zstandard frame with a prefix dictionary and output limit guard.
+fn zstd_decompress_with_dict_limit<B>(
     src:              const u8[:],
     dict:             const u8[:],
     out_buf:          B&,
-    max_output_bytes: i64 = -1,
+    max_output_bytes: i64,
     max_window_size:  i64 = ZSTD_MAX_WINDOW_SIZE,
 ) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let err = zstd_decompress_with_limit_impl(src, out_buf, max_output_bytes, dict, max_window_size);
     return err == CompressError.None, err;
 }
@@ -3054,16 +3067,20 @@ fn zstd_decompress_with_dict<B>(
 fn zstd_decompress_with_limit<B>(
     src:              const u8[:],
     out_buf:          B&,
-    max_output_bytes: i64 = -1,
+    max_output_bytes: i64,
     max_window_size:  i64 = ZSTD_MAX_WINDOW_SIZE,
 ) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let err = zstd_decompress_with_limit_impl(src, out_buf, max_output_bytes, "", max_window_size);
     return err == CompressError.None, err;
 }
 
 // Decompresses RFC 8878 Zstandard frame from src into out_buf.
 fn zstd_decompress<B>(src: const u8[:], out_buf: B&) -> bool, CompressError {
-    return zstd_decompress_with_limit(src, out_buf, -1);
+    let err = zstd_decompress_with_limit_impl(
+        src, out_buf, -1, "", ZSTD_MAX_WINDOW_SIZE,
+    );
+    return err == CompressError.None, err;
 }
 
 // ---- native rfc 8878 zstandard compressor (levels 1-3) ---------------------

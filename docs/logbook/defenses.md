@@ -510,7 +510,7 @@ manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:1053](../../grpc/client.goose#L1053):
+- [grpc/client.goose:1114](../../grpc/client.goose#L1114):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -1059,7 +1059,7 @@ manually.
 
 ## grpc-ka-nonblocking-poll
 
-- [grpc/client.goose:1329](../../grpc/client.goose#L1329):
+- [grpc/client.goose:1394](../../grpc/client.goose#L1394):
   Never return 0 to recv_slice because blocking TCP sockets treat timeout_ms ==
   0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
 
@@ -1101,7 +1101,7 @@ manually.
 
 ## grpc-mux-sibling-iso
 
-- [grpc/client.goose:1948](../../grpc/client.goose#L1948):
+- [grpc/client.goose:2013](../../grpc/client.goose#L2013):
   Mark retiring connections no_new_exchanges and release this stream slot so
   active sibling streams keep their socket and queued mux headers.
 
@@ -1119,7 +1119,7 @@ manually.
 
 ## grpc-no-path-fallback
 
-- [grpc/server.goose:1686](../../grpc/server.goose#L1686) (`decode_hpack_request_into_pending`):
+- [grpc/server.goose:1693](../../grpc/server.goose#L1693) (`decode_hpack_request_into_pending`):
   Clears pending.url when :path is missing so requests without :path fail path
   validation instead of routing to a fabricated service.
 
@@ -1413,7 +1413,7 @@ manually.
 
 ## h2-headers-bounds
 
-- [grpc/server.goose:1735](../../grpc/server.goose#L1735):
+- [grpc/server.goose:1742](../../grpc/server.goose#L1742):
   Passes no_rfc7540_priorities=false so RFC 9113 Section 6.2 padding bounds (1 +
   prio + pad_len <= payload.len) and self-dependency rejection (stream_dep !=
   hdr.stream_id) are both enforced by the shared http2 helper.
@@ -2293,7 +2293,7 @@ manually.
 
 ## pool-fifo-cycle
 
-- [core/io/pool.goose:74](../../core/io/pool.goose#L74) (`fifo_push`):
+- [core/io/pool.goose:92](../../core/io/pool.goose#L92) (`fifo_push`):
   Marks queued tails with -2 instead of overloading -1 so duplicate enqueues
   (idx == tail, already-queued nodes, or cross-queue pushes) cannot form cycles.
 

@@ -120,7 +120,7 @@ fn ep_slab_alloc(slabs: QuicEpSlab[>..]&, free_slab: i64&) -> i64 {
 }
 
 fn ep_slab_free(slabs: QuicEpSlab[>..]&, free_slab: i64&, idx: i64) {
-    guard idx >= 0 && idx < slabs.len else { return; }
+    guard idx >= 0 && idx < slabs.len && slabs[idx].active else { return; }
     let slab .= slabs[idx];
     core::secure_zeroize_slice(slab.data[..]);
     slab.active = false;

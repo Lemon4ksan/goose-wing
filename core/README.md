@@ -341,6 +341,7 @@ fn zstd_compress_with_dict<B>(src: const u8[:], dict: const u8[:], out: B&) -> b
 fn zstd_decompress<B>(src: const u8[:], out: B&) -> bool
 fn zstd_decompress_with_limit<B>(src: const u8[:], out: B&, max_output_len: i64) -> CompressError
 fn zstd_decompress_with_dict<B>(src: const u8[:], dict: const u8[:], out: B&) -> bool
+fn zstd_decompress_with_dict_limit<B>(src: const u8[:], dict: const u8[:], out: B&, max_output_bytes: i64) -> bool, CompressError
 fn zstd_decompress_frames_incremental<B>(src: const u8[:], out: B&) -> i64, bool
 
 // core/compress/brotli_dict.goose, core/compress/brotli.goose & core/compress/stream.goose
@@ -353,6 +354,7 @@ fn brotli_compress<B>(src: const u8[:], out: B&) -> bool
 fn brotli_decompress<B>(src: const u8[:], out: B&) -> bool
 fn brotli_decompress_with_limit<B>(src: const u8[:], out: B&, max_output_len: i64) -> CompressError
 fn brotli_decompress_with_dict<B>(src: const u8[:], dict: const u8[:], out: B&) -> bool
+fn brotli_decompress_with_dict_limit<B>(src: const u8[:], dict: const u8[:], out: B&, max_output_bytes: i64) -> bool, CompressError
 fn detect_container_format(src: const u8[:]) -> ContainerFormat
 fn new_zstream_compressor(fmt: ContainerFormat = ContainerFormat.Deflate) -> ZStreamCompressor
 fn zstream_write<B>(zs: ZStreamCompressor&, chunk: const u8[:], out: B&, mode: FlushMode = FlushMode.NoFlush) -> bool

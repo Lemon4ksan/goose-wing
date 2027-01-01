@@ -3703,24 +3703,37 @@ fn brotli_decompress_with_limit_impl<B>(
 fn brotli_decompress_with_limit<B>(
     src:              const u8[:],
     out:              B&,
-    max_output_bytes: i64 = -1,
+    max_output_bytes: i64,
 ) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let err = brotli_decompress_with_limit_impl(src, out, max_output_bytes, "");
     return err == CompressError.None, err;
 }
 
-// Decompresses an RFC 7932 Brotli stream using a shared dictionary (RFC 9842 `dcb`) with max output limit protection.
+// Decompresses an RFC 7932 Brotli stream using a shared dictionary (RFC 9842 `dcb`).
 fn brotli_decompress_with_dict<B>(
+    src:  const u8[:],
+    dict: const u8[:],
+    out:  B&,
+) -> bool, CompressError {
+    let err = brotli_decompress_with_limit_impl(src, out, -1, dict);
+    return err == CompressError.None, err;
+}
+
+// Decompresses an RFC 7932 Brotli stream using a shared dictionary with max output limit protection.
+fn brotli_decompress_with_dict_limit<B>(
     src:              const u8[:],
     dict:             const u8[:],
     out:              B&,
-    max_output_bytes: i64 = -1,
+    max_output_bytes: i64,
 ) -> bool, CompressError {
+    guard max_output_bytes >= 0 else { return false, CompressError.OutputBufferOverflow; }
     let err = brotli_decompress_with_limit_impl(src, out, max_output_bytes, dict);
     return err == CompressError.None, err;
 }
 
 // Decompresses an RFC 7932 Brotli stream from src into out.
 fn brotli_decompress<B>(src: const u8[:], out: B&) -> bool, CompressError {
-    return brotli_decompress_with_limit(src, out, -1);
+    let err = brotli_decompress_with_limit_impl(src, out, -1, "");
+    return err == CompressError.None, err;
 }

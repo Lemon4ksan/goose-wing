@@ -1178,7 +1178,9 @@ fn fuzz_target_compression_dict_roundtrip(data: const u8[:]) -> u64 {
     var comp_z:   u8[..4096] = [];
     var decomp_z: u8[..4096] = [];
     if core::zstd_compress_with_dict(plain_slice, dict_slice, comp_z, 3) {
-        let ok_dec, _ = core::zstd_decompress_with_dict(comp_z[..], dict_slice, decomp_z, 4096);
+        let ok_dec, _ = core::zstd_decompress_with_dict_limit(
+            comp_z[..], dict_slice, decomp_z, 4096,
+        );
         assert(ok_dec && decomp_z[..] == plain_slice);
         sig = fuzz_mix_state(sig, 0xE001 ^ (comp_z.len as u64));
     }

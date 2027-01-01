@@ -121,12 +121,13 @@ fn dot_read_exact_until<Io>(
     let total = dst.len;
     var off: i64 = 0;
     while off >= 0 && off < total {
-        let rem_dur = core::remaining(deadline);
-        let rem_ms: u32 = if timeout_ms == 0 {
-            0
-        } else {
-            min(max(1, (rem_dur.nanos + 999999) / 1000000), 4294967295) as u32
-        };
+        var rem_ms: u32 = 0;
+        if timeout_ms > 0 {
+            guard !core::is_expired(deadline) else { return false; }
+            let rem_dur = core::remaining(deadline);
+            guard rem_dur.nanos > 0 else { return false; }
+            rem_ms = min(max(1, (rem_dur.nanos + 999999) / 1000000), 4294967295) as u32;
+        }
         let n = core::stream_recv(io, dst[off..total], rem_ms);
         if n > 0 {
             guard n <= total - off else { return false; }

@@ -25,12 +25,14 @@ import core;
 import rfc.tls;
 import rfc.h2;
 import http.headers;
+import http.headers.lexical;
 import .types;
 import .ja4;
 import .p0f;
 import .akamai;
 
 namespace core = wing_core;
+namespace http = wing_http;
 namespace rfc = wing_rfc;
 
 // ---- Profile Metadata ------------------------------------------------------
@@ -604,6 +606,7 @@ fn ja4h(
 
 // Validates and adds or overrides a header in the profile, returning false on invalid input or capacity overflow.
 fn try_set_header(profile: ClientProfile&, name: const u8[:], value: const u8[:]) -> bool {
+    guard http::is_valid_header_value(value) else { return false; }
     if name.eq_ascii_fold("user-agent") {
         return try_set_user_agent(profile, value);
     }
@@ -627,8 +630,9 @@ fn set_header(profile: ClientProfile&, name: const u8[:], value: const u8[:]) {
     let _ = try_set_header(profile, name, value);
 }
 
-// Sets a custom User-Agent in the profile, returning false on capacity overflow.
+// Sets a custom User-Agent in the profile, returning false on invalid value or capacity overflow.
 fn try_set_user_agent(profile: ClientProfile&, ua: const u8[:]) -> bool {
+    guard http::is_valid_header_value(ua) else { return false; }
     return profile.user_agent.try_set(ua);
 }
 
@@ -637,8 +641,9 @@ fn set_user_agent(profile: ClientProfile&, ua: const u8[:]) {
     let _ = try_set_user_agent(profile, ua);
 }
 
-// Sets Accept header in the profile, returning false on capacity overflow.
+// Sets Accept header in the profile, returning false on invalid value or capacity overflow.
 fn try_set_accept(profile: ClientProfile&, accept_str: const u8[:]) -> bool {
+    guard http::is_valid_header_value(accept_str) else { return false; }
     return profile.accept.try_set(accept_str);
 }
 
@@ -647,8 +652,9 @@ fn set_accept(profile: ClientProfile&, accept_str: const u8[:]) {
     let _ = try_set_accept(profile, accept_str);
 }
 
-// Sets Accept-Encoding header in the profile, returning false on capacity overflow.
+// Sets Accept-Encoding header in the profile, returning false on invalid value or capacity overflow.
 fn try_set_accept_encoding(profile: ClientProfile&, enc: const u8[:]) -> bool {
+    guard http::is_valid_header_value(enc) else { return false; }
     return profile.accept_encoding.try_set(enc);
 }
 
@@ -657,8 +663,9 @@ fn set_accept_encoding(profile: ClientProfile&, enc: const u8[:]) {
     let _ = try_set_accept_encoding(profile, enc);
 }
 
-// Sets Accept-Language header in the profile, returning false on capacity overflow.
+// Sets Accept-Language header in the profile, returning false on invalid value or capacity overflow.
 fn try_set_accept_language(profile: ClientProfile&, lang: const u8[:]) -> bool {
+    guard http::is_valid_header_value(lang) else { return false; }
     return profile.accept_language.try_set(lang);
 }
 

@@ -902,6 +902,13 @@ fn dispatch_unary<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> S
         return true;
     }
 
+    if ctx.is_web && !d.enable_web {
+        grpc_internal::build_trailers_only_response(
+            StatusCode.PermissionDenied, "gRPC-Web transport disabled", ctx, res,
+        );
+        return true;
+    }
+
     var path_buf: u8[..260] = [];
     path_buf.push('/');
     path_buf.append(ctx.service[..]);
@@ -920,12 +927,6 @@ fn dispatch_unary<HandlerFn: fn(u16, ServerContext&, const u8[:], u8[>..]&) -> S
 
     guard method_idx >= 0 && method_idx < d.methods.len else { return false; }
     let entry .= d.methods[method_idx];
-    if ctx.is_web && !d.enable_web {
-        grpc_internal::build_trailers_only_response(
-            StatusCode.PermissionDenied, "gRPC-Web transport disabled", ctx, res,
-        );
-        return true;
-    }
     if entry.method_type != MethodType.Unary {
         grpc_internal::build_trailers_only_response(StatusCode.Unimplemented, "Method type mismatch", ctx, res);
         return true;
@@ -1091,6 +1092,12 @@ inline fn try_dispatch_builtin_health_watch(
     let ctx_st = grpc_internal::extract_server_context_status(req, ctx, now_mono_ns, req_start_mono_ns);
     guard ctx_st == StatusCode.Ok && ctx.service[..] == "grpc.health.v1.Health" && ctx.method[..] == "Watch" else {
         return false;
+    }
+    if ctx.is_web && !d.enable_web {
+        grpc_internal::build_trailers_only_response(
+            StatusCode.PermissionDenied, "gRPC-Web transport disabled", ctx, res,
+        );
+        return true;
     }
     if ctx.is_deadline_exceeded(now_mono_ns) {
         grpc_internal::build_trailers_only_response(
