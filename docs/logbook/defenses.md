@@ -3270,7 +3270,7 @@ manually.
 
 ## uri-nc-ip-literal
 
-- [tls/pki_nc_san_internal.goose:598](../../tls/pki_nc_san_internal.goose#L598) (`x509_match_uri_nc_3state`):
+- [tls/pki_nc_san_internal.goose:607](../../tls/pki_nc_san_internal.goose#L607) (`x509_match_uri_nc_3state`):
   Rejects IPv4/IPv6 literal URI authorities whenever URI name constraints apply
   (RFC 5280 §4.2.1.10); removing enables constraint bypass.
 
@@ -3490,7 +3490,7 @@ manually.
 
 ## x509-no-cn-fallback
 
-- [tls/pki_nc_san_internal.goose:745](../../tls/pki_nc_san_internal.goose#L745) (`check_cert_sans_against_nc`):
+- [tls/pki_nc_san_internal.goose:754](../../tls/pki_nc_san_internal.goose#L754) (`check_cert_sans_against_nc`):
   Never matches Subject CN as a TLS DNS host and checks Subject DN/email plus
   all SANs against NameConstraints (RFC 5280 Section 4.2.1.10).
 

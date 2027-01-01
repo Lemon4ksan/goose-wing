@@ -288,7 +288,9 @@ fn x509_parse_general_subtree(
     guard val_len >= 0 && val_off >= 0 && val_off <= nc_der.len && val_len <= nc_der.len - val_off else {
         return false;
     }
-    let val_slice = nc_der[val_off..val_off + val_len];
+    let val_end = val_off + val_len;
+    guard val_end >= val_off && val_end <= nc_der.len else { return false; }
+    let val_slice = nc_der[val_off..val_end];
     return out_constraints.try_push(tls::NameConstraintEntry {
         san_type:    st,
         is_excluded: is_excluded,
