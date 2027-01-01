@@ -147,7 +147,7 @@ fn wire_addr_eq(a: const QuicWireAddr&, b: const QuicWireAddr&) -> bool {
 // Compares two textual peer addresses, treating IPv4 and IPv4-mapped IPv6 as equal.
 fn wire_addr_text_eq(a_ip: const u8[:], a_port: u16, b_ip: const u8[:], b_port: u16) -> bool {
     if a_port != b_port { return false; }
-    if core::ct_eq_bytes(a_ip, b_ip) { return true; }
+    if a_ip == b_ip { return true; }
     let parse_port = if a_port > 0 { a_port } else { 1 };
     let a, ok_a = wire_addr_from_text(a_ip, parse_port);
     let b, ok_b = wire_addr_from_text(b_ip, parse_port);
@@ -166,7 +166,7 @@ fn new_endpoint_addr(ip: const u8[:], port: u16) -> QuicEndpointAddr {
 
 // RFC 9000 Section 9: Connection Migration - Compares two endpoint addresses for equality
 fn addr_eq(a: const QuicEndpointAddr&, b: const QuicEndpointAddr&) -> bool {
-    return wire_addr_text_eq(a.ip[..], a.port, b.ip[..], b.port);
+    return a.port == b.port && a.ip[..] == b.ip[..];
 }
 
 // ---- Path State Model ----------------------------------------------------
