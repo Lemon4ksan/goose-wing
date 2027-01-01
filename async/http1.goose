@@ -208,9 +208,6 @@ fn parse_h1_client_response_body(
     if out_res.status_code == rfc::STATUS_NO_CONTENT {
         guard !framing.has_te && !framing.has_cl else { return H1ClientRespStatus.Malformed, 0; }
     }
-    if out_res.status_code == rfc::STATUS_NOT_MODIFIED {
-        guard !framing.has_te else { return H1ClientRespStatus.Malformed, 0; }
-    }
     if framing.has_te {
         guard out_res.protocol[..] == "HTTP/1.1" &&
               server_internal::validate_decodeable_chunked_te(framing.te_buf[..]) else {

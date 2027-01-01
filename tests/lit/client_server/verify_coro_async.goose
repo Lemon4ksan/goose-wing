@@ -738,7 +738,7 @@ fn test_h1_client_response_framing_and_interim_cap() {
     res = http::Response { .. };
     let c304_te: const u8[:] = "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n";
     let st_304, c_304 = async_io::parse_h1_client_response_once(c304_te, false, res);
-    assert(st_304 == async_io::H1ClientRespStatus.Malformed && c_304 == 0);
+    assert(st_304 == async_io::H1ClientRespStatus.Complete && c_304 == c304_te.len);
 
     res = http::Response { .. };
     let ok304: const u8[:] = "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n";

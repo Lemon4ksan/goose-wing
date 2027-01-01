@@ -2703,7 +2703,11 @@ fn ep_slab_pool_trim(slabs: QuicEpSlab[>..]&, free_slab: i64&) -> i64 {
     free_slab = -1;
     for i in high {
         if !slabs[i].active {
-            slabs[i].next_idx = free_slab;
+            slabs[i].next_idx = if free_slab < 0 {
+                core::POOL_FREE_TAIL_IDX
+            } else {
+                free_slab
+            };
             free_slab = i;
         }
     }

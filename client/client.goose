@@ -558,6 +558,7 @@ fn set_profile(session: Session&, profile: const fingerprint::ClientProfile&) {
 }
 
 fn set_user_agent(session: Session&, ua: const u8[:]) {
+    guard http::is_valid_header_value(ua) else { return; }
     http::set_header(session.default_headers, "User-Agent", ua);
     session.profile_spec.set_user_agent(ua);
 }

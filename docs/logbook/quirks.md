@@ -39,7 +39,7 @@ manually.
 
 ## grpc-tx-frame-cap
 
-- [grpc/server_dispatch_internal.goose:1276](../../grpc/server_dispatch_internal.goose#L1276) (`mux_tx_slice_and_consume`):
+- [grpc/server_dispatch_internal.goose:1279](../../grpc/server_dispatch_internal.goose#L1279) (`mux_tx_slice_and_consume`):
   Caps outbound DATA payloads at min(peer_max_frame_size, 16384) so encoded
   frames fit wire_chunk: u8[..16400] even when the peer negotiates larger
   frames.
@@ -88,7 +88,7 @@ manually.
 
 ## legacy-shutdown-route
 
-- [grpc/server_dispatch_internal.goose:2613](../../grpc/server_dispatch_internal.goose#L2613) (`try_dispatch_connection_turn`):
+- [grpc/server_dispatch_internal.goose:2617](../../grpc/server_dispatch_internal.goose#L2617) (`try_dispatch_connection_turn`):
   Matches literal "GET /shutdown " on H1 input when server.allow_shutdown_route
   is enabled and sets server.is_running = false on HTTP 200 before falling
   through to serve_web_http1.

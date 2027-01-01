@@ -579,6 +579,7 @@ fn release_mux_tx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
         guard cur < mux.tx_slabs.len else { break; }
         let nxt = mux.tx_slabs[cur].next_idx;
         mux.tx_slabs[cur].len = 0;
+        mux.tx_slabs[cur].next_idx = -1;
         core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, cur);
         cur = nxt;
     }
@@ -602,6 +603,7 @@ fn release_mux_rx_slabs(mux: GrpcH2MuxState&, slot_idx: i32) {
         guard cur < mux.rx_slabs.len else { break; }
         let nxt = mux.rx_slabs[cur].next_idx;
         mux.rx_slabs[cur].len = 0;
+        mux.rx_slabs[cur].next_idx = -1;
         core::intrusive_release(mux.rx_slabs, mux.rx_free_slab, cur);
         cur = nxt;
     }
@@ -903,6 +905,7 @@ fn compact_mux_slot_rx_consumed(mux: GrpcH2MuxState&, slot_idx: i32) {
         if rem >= avail {
             let nxt = s.next_idx;
             s.len = 0;
+            s.next_idx = -1;
             core::intrusive_release(mux.rx_slabs, mux.rx_free_slab, h_idx);
             slot.rx_head_slab = nxt;
             slot.rx_slab_off = 0;
@@ -1332,6 +1335,7 @@ fn advance_mux_tx_slab_cursor(mux: GrpcH2MuxState&, slot_idx: i32, chunk: i64) {
     let nxt = mux.tx_slabs[h_idx].next_idx;
     mux.tx_active_bytes = goose_core::sub_sat_i64(mux.tx_active_bytes, h_len);
     mux.tx_slabs[h_idx].len = 0;
+    mux.tx_slabs[h_idx].next_idx = -1;
     core::intrusive_release(mux.tx_slabs, mux.tx_free_slab, h_idx);
     slot.tx_head_slab = nxt;
     if nxt < 0 {

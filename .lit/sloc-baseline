@@ -1,22 +1,22 @@
 # goose-sloc baseline v1 bce_measured=0
-TOTAL 491 256069 180257 2067316 26746 -1 19
+TOTAL 491 256075 180261 2067358 26746 -1 19
 DIR . 31 1099 1104 5515 153 0
-DIR async 4 1079 780 7698 74 5
+DIR async 4 1076 777 7673 74 5
 DIR auth 24 8339 6575 68737 1244 0
 DIR cli 9 6626 5012 53832 342 0
-DIR client 30 21131 13742 164969 1322 0
+DIR client 30 21132 13744 164981 1322 0
 DIR cookie 8 4543 3194 36259 755 0
 DIR core 58 21881 14962 203509 2123 1
 DIR dns 6 2598 1997 19981 408 0
 DIR fingerprint 8 2449 1577 18162 404 0
-DIR grpc 11 9172 6621 71845 814 0
+DIR grpc 11 9176 6625 71888 814 0
 DIR h1 7 4817 3717 41485 570 0
 DIR http 57 24501 19030 198073 3736 0
 DIR http2 13 7902 5442 60411 756 0
 DIR http3 14 9478 6530 72783 868 0
 DIR net 42 21743 15757 176093 2714 0
 DIR proxy 7 10146 6538 76476 607 0
-DIR quic 25 20841 13553 160430 1819 3
+DIR quic 25 20845 13554 160442 1819 3
 DIR realtime 10 6309 4542 49258 828 0
 DIR rfc 10 3426 1788 37094 436 0
 DIR security 13 5083 3730 41126 727 0
@@ -54,7 +54,7 @@ FILE wing_h1_crypto.goose 18 18 98 4 100 -1 0
 FILE wing_http2.goose 34 34 186 4 100 -1 0
 FILE wing_tls.goose 28 28 134 4 100 -1 0
 FILE wire.goose 33 33 183 6 100 -1 0
-FILE async/http1.goose 401 280 2665 30 70 -1 4
+FILE async/http1.goose 398 277 2640 30 70 -1 4
 FILE async/protocol.goose 98 56 685 15 57 -1 0
 FILE async/runtime.goose 573 437 4322 26 76 -1 1
 FILE async/wing_async.goose 7 7 26 3 100 -1 0
@@ -92,7 +92,7 @@ FILE cli/rules.goose 747 594 6020 41 80 -1 0
 FILE cli/server.goose 160 118 1151 4 74 -1 0
 FILE cli/term.goose 425 356 3325 14 84 -1 0
 FILE client/acme.goose 571 409 4481 75 72 -1 0
-FILE client/client.goose 1213 677 9737 136 56 -1 0
+FILE client/client.goose 1214 679 9749 136 56 -1 0
 FILE client/contract.goose 237 134 1971 34 57 -1 0
 FILE client/interceptor.goose 331 177 2165 69 53 -1 0
 FILE client/internal.goose 464 275 3393 44 59 -1 0
@@ -144,7 +144,7 @@ FILE grpc/framing.goose 458 395 3853 95 86 -1 0
 FILE grpc/health.goose 221 178 1575 55 81 -1 0
 FILE grpc/internal.goose 750 590 5765 95 79 -1 0
 FILE grpc/server.goose 1782 1106 13322 124 62 -1 0
-FILE grpc/server_dispatch_internal.goose 2419 1746 20218 112 72 -1 0
+FILE grpc/server_dispatch_internal.goose 2423 1750 20261 112 72 -1 0
 FILE grpc/server_internal.goose 671 493 5308 35 73 -1 0
 FILE grpc/status.goose 258 226 2078 66 88 -1 0
 FILE h1/client.goose 405 310 3349 70 77 -1 0
@@ -273,7 +273,7 @@ FILE quic/dplpmtud.goose 120 94 840 49 78 -1 0
 FILE quic/endpoint.goose 928 457 6473 118 49 -1 0
 FILE quic/endpoint_api.goose 1277 903 10418 76 71 -1 0
 FILE quic/endpoint_conn.goose 523 371 4221 37 71 -1 0
-FILE quic/endpoint_core_internal.goose 2541 1608 19660 43 63 -1 0
+FILE quic/endpoint_core_internal.goose 2545 1609 19672 43 63 -1 0
 FILE quic/endpoint_rx.goose 1505 928 11546 38 62 -1 1
 FILE quic/endpoint_tx.goose 1913 1177 15205 27 62 -1 0
 FILE quic/flow_control.goose 213 126 1294 51 59 -1 0
