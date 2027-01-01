@@ -73,11 +73,11 @@ fn advance_ep_space_tx_pn(cslot: QuicEpConnSlot&, space_id: PnSpaceId) {
     }
 }
 
-fn try_emit_ep_close_packet(
+fn try_emit_ep_close_packet<B>(
     cslot:   QuicEpConnSlot&,
     now_ns:  u64,
     now_us:  u64,
-    out_pkt: u8[..1500]&,
+    out_pkt: B&,
 ) -> bool {
     let space_id, htype, pn, has_keys = select_ep_close_space_and_pn(cslot);
     guard has_keys else {
@@ -181,7 +181,7 @@ fn populate_ep_crypto_frames(
     ep_set_mask_bit(cslot.ack_pending_mask, ack_bit, needs_ack);
 }
 
-fn seal_ep_crypto_packet(
+fn seal_ep_crypto_packet<B>(
     cslot:          QuicEpConnSlot&,
     is_initial:     bool,
     pn:             u64,
@@ -191,7 +191,7 @@ fn seal_ep_crypto_packet(
     now_us:         u64,
     plain:          u8[..1500]&,
     out_ack_el:     bool,
-    out_pkt:        u8[..1500]&,
+    out_pkt:        B&,
 ) -> bool {
     let total_est = goose_core::add_sat_u64(hdr_overhead, plain.len as u64);
     let pad_required = out_ack_el || !is_initial || cslot.conn.role == QuicRole.Client;
@@ -214,12 +214,12 @@ fn seal_ep_crypto_packet(
     return true;
 }
 
-fn emit_ep_crypto_space_packet(
+fn emit_ep_crypto_space_packet<B>(
     cslot:          QuicEpConnSlot&,
     is_initial:     bool,
     budget:         u64,
     now_us:         u64,
-    out_pkt:        u8[..1500]&,
+    out_pkt:        B&,
     pad_target_len: u64,
     out_ack_el:     bool&,
 ) -> bool {
@@ -1082,11 +1082,11 @@ inline fn try_pad_ep_probe_packet(
 
 // Quirk(quic-probe-flag-handoff): Transitions path_probe_state ChallengeProbing -> OverrideProbing
 // after sealing a probing PATH_CHALLENGE; dplpmtud_state transitions share the same 1-RTT builder.
-fn try_emit_ep_probe_packet(
+fn try_emit_ep_probe_packet<B>(
     cslot:      QuicEpConnSlot&,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     guard out_pkt.len == 0 else { return false; }
@@ -1135,9 +1135,11 @@ fn try_emit_ep_probe_packet(
     );
     let paddr .= cslot.conn.migration.probing_path.remote_addr;
     if cslot.has_path_resp && cslot.path_resp_port == paddr.port
-        && core::ct_eq_bytes(cslot.path_resp_ip[..], paddr.ip[..]) {
-        cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
-    }
+        && wire_addr_text_eq(
+            cslot.path_resp_ip[..], cslot.path_resp_port, paddr.ip[..], paddr.port,
+        ) {
+            cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+        }
     cslot.path_probe_state = QuicEpPathProbeState.OverrideProbing;
     out_ack_el = true;
     let _, _ = cslot.conn.pacer.can_send(now_us, tx_bytes);
@@ -1148,11 +1150,11 @@ fn try_emit_ep_probe_packet(
 // Defense(quic-anti-amplification): Clamps PATH_RESPONSE datagrams to
 // calc_amplification_limit(path_resp_bytes_rx) - path_resp_bytes_tx and skips padding to 1200 B
 // when the remaining 3x budget is smaller.
-fn try_emit_ep_unvalidated_path_resp_packet(
+fn try_emit_ep_unvalidated_path_resp_packet<B>(
     cslot:      QuicEpConnSlot&,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     guard out_pkt.len == 0 else { return false; }
@@ -1255,12 +1257,12 @@ inline fn restore_ep_mp_tx_flags(mp: QuicMultipathState&, snap: const QuicEpMpTx
 // Invariant(quic-tx-rollback): Snapshots 24 connection, probe, DPLPMTUD, and multipath flags
 // plus chunk/flow/stream tables before assembling a 1-RTT packet, restoring all of them via
 // defer if !committed when encoding or sealing fails.
-fn try_emit_ep_app_packet(
+fn try_emit_ep_app_packet<B>(
     cslot:        QuicEpConnSlot&,
     c_idx:        i64,
     budget:       u64,
     now_us:       u64,
-    out_pkt:      u8[..1500]&,
+    out_pkt:      B&,
     out_ack_el:   bool&,
     probe_budget: u64 = 0,
 ) -> bool {
@@ -1482,13 +1484,13 @@ inline fn calc_ep_mp_path_tx_budget(slot: const QuicMpPathSlot&, budget: u64, hd
     return min(budget, path_rem);
 }
 
-fn try_emit_ep_single_mp_path_pkt(
+fn try_emit_ep_single_mp_path_pkt<B>(
     cslot:      QuicEpConnSlot&,
     c_idx:      i64,
     p_idx:      i64,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     guard out_pkt.len == 0 else { return false; }
@@ -1564,12 +1566,12 @@ fn try_emit_ep_single_mp_path_pkt(
     return true;
 }
 
-fn try_emit_ep_mp_path_packet(
+fn try_emit_ep_mp_path_packet<B>(
     cslot:      QuicEpConnSlot&,
     c_idx:      i64,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     out_ack_el = false;
@@ -1609,7 +1611,7 @@ fn calc_ep_initial_pad_target(cslot: const QuicEpConnSlot&, rem_budget: u64) -> 
     return 0;
 }
 
-fn emit_ep_closing_datagram(cslot: QuicEpConnSlot&, now_ns: u64, now_us: u64, out_pkt: u8[..1500]&) -> bool {
+fn emit_ep_closing_datagram<B>(cslot: QuicEpConnSlot&, now_ns: u64, now_us: u64, out_pkt: B&) -> bool {
     guard ep_close_pending_tx(cslot.close_state) else { return false; }
     guard cslot.conn.validated_address || can_send(cslot.conn, 128) else {
         ep_close_set_pending_tx(cslot.close_state, false);
@@ -1623,12 +1625,12 @@ fn emit_ep_closing_datagram(cslot: QuicEpConnSlot&, now_ns: u64, now_us: u64, ou
     return try_emit_ep_close_packet(cslot, now_ns, now_us, out_pkt);
 }
 
-fn emit_ep_app_or_mp_packet(
+fn emit_ep_app_or_mp_packet<B>(
     cslot:        QuicEpConnSlot&,
     c_idx:        i64,
     rem_budget:   u64,
     now_us:       u64,
-    out_pkt:      u8[..1500]&,
+    out_pkt:      B&,
     app_ack_el:   bool&,
     probe_budget: u64 = 0,
 ) -> bool {
@@ -1649,13 +1651,13 @@ fn emit_ep_app_or_mp_packet(
     return try_emit_ep_mp_path_packet(cslot, c_idx, rem_budget, now_us, out_pkt, app_ack_el);
 }
 
-fn seal_ep_zero_rtt_bytes(
+fn seal_ep_zero_rtt_bytes<B>(
     cslot:       QuicEpConnSlot&,
     pn:          u64,
     pn_len:      u8,
     plain_slice: const u8[:],
     now_us:      u64,
-    out_pkt:     u8[..1500]&,
+    out_pkt:     B&,
 ) -> bool {
     var hdr = QuicHeader {
         header_type:   QuicHeaderType.ZeroRtt,
@@ -1688,12 +1690,12 @@ fn seal_ep_zero_rtt_bytes(
     return true;
 }
 
-fn emit_ep_zero_rtt_packet(
+fn emit_ep_zero_rtt_packet<B>(
     cslot:      QuicEpConnSlot&,
     c_idx:      i64,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     guard cslot.conn.role == QuicRole.Client
@@ -1739,7 +1741,7 @@ fn emit_ep_zero_rtt_packet(
     return true;
 }
 
-fn try_build_ep_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> bool {
+fn try_build_ep_conn_datagram<B>(c_idx: i64, now_ns: u64, out_pkt: B&) -> bool {
     guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
     let cslot .= g_quic_ep_conns[c_idx].value;
     let now_us, _ = goose_core::div_rem_u64(now_ns, 1000);
@@ -1751,20 +1753,35 @@ fn try_build_ep_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> 
     }
     guard !ep_creds_pending(cslot.creds_state) else { return false; }
 
+    let out_cap = out_pkt.cap as u64;
+    let _, _, has_init_tx = has_ep_crypto_space_tx_work(cslot, true);
     let dgram_cap = min(
-        max(quic_internal::QUIC_EP_MAX_DGRAM_OUT, cslot.conn.dplpmtud.current_pmtu),
-        cslot.peer_max_udp_payload,
+        min(
+            max(quic_internal::QUIC_EP_MAX_DGRAM_OUT, cslot.conn.dplpmtud.current_pmtu),
+            cslot.peer_max_udp_payload,
+        ),
+        out_cap,
     );
     let probe_cap = min(
         max(dgram_cap, cslot.conn.dplpmtud.probed_size),
-        min(cslot.peer_max_udp_payload, out_pkt.cap as u64),
+        min(cslot.peer_max_udp_payload, out_cap),
     );
     var rem_budget = quic_internal::ep_calc_remaining_aa_budget(cslot.conn, dgram_cap);
     guard rem_budget > 32 else { return false; }
+    guard !has_init_tx || (out_cap >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN
+        && dgram_cap >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN
+        && rem_budget >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN) else {
+        return false;
+    }
 
     var init_ack_el = false;
     let init_pad = calc_ep_initial_pad_target(cslot, rem_budget);
-    let sent_init = emit_ep_crypto_space_packet(cslot, true, rem_budget, now_us, out_pkt, init_pad, init_ack_el);
+    let init_budget = if has_init_tx && init_pad == 0 && rem_budget > 128 {
+        rem_budget - 128
+    } else {
+        rem_budget
+    };
+    let sent_init = emit_ep_crypto_space_packet(cslot, true, init_budget, now_us, out_pkt, init_pad, init_ack_el);
     rem_budget = quic_internal::ep_calc_remaining_aa_budget(
         cslot.conn, goose_core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
     );

@@ -331,7 +331,7 @@ fn store_ep_path_challenge(
     for k in 8 { cslot.pending_path_resp[k] = payload[k]; }
     cslot.has_path_resp = true;
     if peer_ip.len > 0 && peer_port > 0 {
-        if cslot.path_resp_port != peer_port || !core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip) {
+        if !wire_addr_text_eq(cslot.path_resp_ip[..], cslot.path_resp_port, peer_ip, peer_port) {
             cslot.path_resp_bytes_rx = 0;
             cslot.path_resp_bytes_tx = 0;
         }
@@ -610,7 +610,7 @@ fn handle_ep_nat_or_path_frame(
     if frame.frame_type == QuicFrameType.PathChallenge {
         handle_ep_mp_path_challenge(cslot, rx_path_id, frame.payload);
         if rx_path_id == 0 && peer_ip.len > 0 && peer_port > 0 {
-            if cslot.path_resp_port != peer_port || !core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip) {
+            if !wire_addr_text_eq(cslot.path_resp_ip[..], cslot.path_resp_port, peer_ip, peer_port) {
                 cslot.path_resp_bytes_rx = 0;
                 cslot.path_resp_bytes_tx = 0;
             }
@@ -1004,7 +1004,7 @@ fn step_ep_coalesced_packet(
     return handle_ep_post_packet_transition(eslot, cslot, htype, rx_hdr, ok_rx_hdr, now_ns);
 }
 inline fn ep_peer_addr_matches(cslot: const QuicEpConnSlot&, peer_ip: const u8[:], peer_port: u16) -> bool {
-    return peer_port == cslot.peer_port && core::ct_eq_bytes(peer_ip, cslot.peer_ip[..]);
+    return wire_addr_text_eq(peer_ip, peer_port, cslot.peer_ip[..], cslot.peer_port);
 }
 
 inline fn update_ep_mp_rx_path_addr(
@@ -1026,8 +1026,9 @@ inline fn update_ep_mp_rx_path_addr(
         return;
     }
     if !slot.validated {
-        let same_addr = slot.peer_port == peer_port
-            && core::ct_eq_bytes(slot.peer_ip[..], peer_ip);
+        let same_addr = wire_addr_text_eq(
+            slot.peer_ip[..], slot.peer_port, peer_ip, peer_port,
+        );
         if !same_addr {
             let _ = slot.peer_ip.try_set(peer_ip);
             slot.peer_port = peer_port;
@@ -1044,8 +1045,12 @@ inline fn matches_ep_unvalidated_probing(
 ) -> bool {
     return cslot.conn.migration.has_probing_path
         && cslot.conn.migration.probing_path.state != PathValidationState.Validated
-        && cslot.conn.migration.probing_path.remote_addr.port == port
-        && core::ct_eq_bytes(cslot.conn.migration.probing_path.remote_addr.ip[..], ip);
+        && wire_addr_text_eq(
+            cslot.conn.migration.probing_path.remote_addr.ip[..],
+            cslot.conn.migration.probing_path.remote_addr.port,
+            ip,
+            port,
+        );
 }
 
 fn update_ep_authenticated_peer_addr(
@@ -1073,8 +1078,8 @@ fn update_ep_authenticated_peer_addr(
     start_probing(cslot.conn.migration, new_addr, tok);
     // Defense(quic-anti-amplification): Share one 3x byte budget across PATH_RESPONSE and
     // PATH_CHALLENGE probes targeting the same unvalidated address.
-    let match_resp = cslot.has_path_resp && cslot.path_resp_port == peer_port
-        && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip);
+    let match_resp = cslot.has_path_resp
+        && wire_addr_text_eq(cslot.path_resp_ip[..], cslot.path_resp_port, peer_ip, peer_port);
     if match_resp {
         cslot.conn.migration.probing_path.bytes_received = cslot.path_resp_bytes_rx;
         cslot.conn.migration.probing_path.bytes_sent = cslot.path_resp_bytes_tx;
@@ -1145,8 +1150,8 @@ fn process_ep_conn_datagram(
     }
     if rx_st.any_handled {
         let same_peer = ep_peer_addr_matches(cslot, peer_ip, peer_port);
-        let match_path_resp = cslot.has_path_resp && cslot.path_resp_port == peer_port
-            && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip);
+        let match_path_resp = cslot.has_path_resp
+            && wire_addr_text_eq(cslot.path_resp_ip[..], cslot.path_resp_port, peer_ip, peer_port);
         if match_path_resp {
             cslot.path_resp_bytes_rx = goose_core::add_sat_u64(cslot.path_resp_bytes_rx, pkt.len as u64);
         }

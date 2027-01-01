@@ -37,6 +37,15 @@ receivers (`try_push`, `try_append`, `try_set`, `eq_ascii_fold`, `trim_lws`,
 `get_query_param_fast`, `has_query_param_fast`, `is_valid_base64*`,
 `append_u*_be`).
 
+`SliceSink` wraps a caller-owned `u8[:]` with the same writer methods as a
+growable buffer, so generic encoders can write directly into fixed caller memory
+and report bytes written.
+
+```goose
+struct SliceSink { .. }
+fn new_slice_sink(buf: u8[:]) -> core::SliceSink
+```
+
 ### `core/io/`: Zero-Copy Buffers & Cursors
 
 ```goose

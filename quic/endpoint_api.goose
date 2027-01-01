@@ -28,6 +28,7 @@ import .flow_control;
 import .AckFrame;
 import .bbr;
 import .internal;
+import .migration;
 import .conn_internal;
 import .conn_crypto_internal;
 import .connection;
@@ -213,6 +214,33 @@ fn quic_endpoint_dial(
     return cid, true;
 }
 
+// Initiates an outbound client-role QUIC connection using a binary peer address.
+fn quic_endpoint_dial_addr(
+    ep:        QuicEndpoint&,
+    peer:      const QuicWireAddr&,
+    alpn_wire: const u8[:],
+    tls_cfg:   const tls::ClientHandshakeConfig&,
+    now_ns:    u64,
+) -> u64, bool {
+    var ip_text: u8[..64] = [];
+    guard wire_addr_to_text(peer, ip_text) else { return 0, false; }
+    return quic_endpoint_dial(ep, ip_text[..], peer.port, alpn_wire, tls_cfg, now_ns);
+}
+
+// Initiates an outbound client-role QUIC connection using 4/16 raw IP octets and a port.
+fn quic_endpoint_dial_bin(
+    ep:        QuicEndpoint&,
+    ip_bytes:  const u8[:],
+    peer_port: u16,
+    alpn_wire: const u8[:],
+    tls_cfg:   const tls::ClientHandshakeConfig&,
+    now_ns:    u64,
+) -> u64, bool {
+    let peer, ok = new_wire_addr(ip_bytes, peer_port);
+    guard ok else { return 0, false; }
+    return quic_endpoint_dial_addr(ep, peer, alpn_wire, tls_cfg, now_ns);
+}
+
 fn try_handle_ep_stateless_reset(
     eslot:  QuicEpEndpointSlot&,
     ep_idx: i64,
@@ -264,6 +292,31 @@ fn quic_endpoint_feed_datagram(
         return process_ep_conn_datagram(eslot, c_idx, pkt, peer_ip, peer_port, now_ns, false);
     }
     return feed_ep_long_datagram(eslot, ep_idx, pkt, peer_ip, peer_port, now_ns);
+}
+
+// Feeds an inbound UDP datagram using a binary `QuicWireAddr` instead of an ASCII IP string.
+fn quic_endpoint_feed_datagram_addr(
+    ep:     QuicEndpoint&,
+    pkt:    const u8[:],
+    peer:   const QuicWireAddr&,
+    now_ns: u64,
+) -> bool {
+    var ip_text: u8[..64] = [];
+    guard wire_addr_to_text(peer, ip_text) else { return false; }
+    return quic_endpoint_feed_datagram(ep, pkt, ip_text[..], peer.port, now_ns);
+}
+
+// Feeds an inbound UDP datagram using 4/16 raw IP octets and a port.
+fn quic_endpoint_feed_datagram_bin(
+    ep:        QuicEndpoint&,
+    pkt:       const u8[:],
+    ip_bytes:  const u8[:],
+    peer_port: u16,
+    now_ns:    u64,
+) -> bool {
+    let peer, ok = new_wire_addr(ip_bytes, peer_port);
+    guard ok else { return false; }
+    return quic_endpoint_feed_datagram_addr(ep, pkt, peer, now_ns);
 }
 
 fn release_ep_addr_event_slot(
@@ -387,19 +440,19 @@ fn quic_endpoint_set_credentials_rpk(
     return apply_ep_tls_status(eslot, cslot, tls::QuicTlsStatus.Ok, 0);
 }
 
-fn poll_ep_stateless_tx(
+fn poll_ep_stateless_tx<B>(
     eslot:         QuicEpEndpointSlot&,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     out_peer_ip:   u8[..64]&,
     out_peer_port: u16&,
 ) -> bool {
     guard eslot.stateless_tx.len > 0 else { return false; }
     let item = eslot.stateless_tx[0];
-    quic_internal::quic_shift_remove_at(eslot.stateless_tx, 0);
     guard out_pkt.try_set(item.pkt[..]) && out_peer_ip.try_set(item.peer_ip[..]) else {
         return false;
     }
     out_peer_port = item.peer_port;
+    quic_internal::quic_shift_remove_at(eslot.stateless_tx, 0);
     return true;
 }
 
@@ -450,12 +503,12 @@ fn select_ep_conn_tx_target(
     return true;
 }
 
-fn try_poll_ep_conn_tx(
+fn try_poll_ep_conn_tx<B>(
     eslot:         const QuicEpEndpointSlot&,
     ep_idx:        i64,
     c_idx:         i64,
     now_ns:        u64,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     out_peer_ip:   u8[..64]&,
     out_peer_port: u16&,
 ) -> bool {
@@ -491,10 +544,10 @@ fn try_poll_ep_conn_tx(
 }
 
 // Emits the next ready encrypted UDP datagram (client or server) into `out_pkt`.
-fn quic_endpoint_poll_transmit(
+fn quic_endpoint_poll_transmit<B>(
     ep:            QuicEndpoint&,
     now_ns:        u64,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     out_peer_ip:   u8[..64]&,
     out_peer_port: u16&,
 ) -> bool {
@@ -530,6 +583,85 @@ fn quic_endpoint_poll_transmit(
         c_idx = wrapped_next;
     }
     return false;
+}
+
+// Emits the next ready encrypted UDP datagram into the caller-owned slot `out_pkt`.
+// Returns datagram bytes written (0 when no datagram is ready).
+fn quic_endpoint_poll_transmit_into(
+    ep:            QuicEndpoint&,
+    now_ns:        u64,
+    out_pkt:       u8[:],
+    out_peer_ip:   u8[..64]&,
+    out_peer_port: u16&,
+) -> i64 {
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_endpoint_poll_transmit(ep, now_ns, sink, out_peer_ip, out_peer_port) else { return 0; }
+    return sink.len;
+}
+
+// Slice-output variant reporting datagram bytes through `out_len`.
+fn quic_endpoint_poll_transmit_into(
+    ep:            QuicEndpoint&,
+    now_ns:        u64,
+    out_pkt:       u8[:],
+    out_len:       i64&,
+    out_peer_ip:   u8[..64]&,
+    out_peer_port: u16&,
+) -> bool {
+    out_len = 0;
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_endpoint_poll_transmit(ep, now_ns, sink, out_peer_ip, out_peer_port) else {
+        return false;
+    }
+    out_len = sink.len;
+    return true;
+}
+
+// Emits the next encrypted datagram and reports the peer as a binary address.
+fn quic_endpoint_poll_transmit_addr<B>(
+    ep:       QuicEndpoint&,
+    now_ns:   u64,
+    out_pkt:  B&,
+    out_peer: QuicWireAddr&,
+) -> bool {
+    var ip_text:   u8[..64] = [];
+    var peer_port: u16      = 0;
+    guard quic_endpoint_poll_transmit(ep, now_ns, out_pkt, ip_text, peer_port) else { return false; }
+    let addr, ok = wire_addr_from_text(ip_text[..], peer_port);
+    guard ok else { return false; }
+    out_peer = addr;
+    return true;
+}
+
+// Writes the next encrypted datagram into `out_pkt` and reports the peer as a binary address.
+fn quic_endpoint_poll_transmit_addr_into(
+    ep:       QuicEndpoint&,
+    now_ns:   u64,
+    out_pkt:  u8[:],
+    out_peer: QuicWireAddr&,
+) -> i64 {
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_endpoint_poll_transmit_addr(ep, now_ns, sink, out_peer) else { return 0; }
+    return sink.len;
+}
+
+// Slice-output binary-address variant reporting datagram bytes through `out_len`.
+fn quic_endpoint_poll_transmit_addr_into(
+    ep:       QuicEndpoint&,
+    now_ns:   u64,
+    out_pkt:  u8[:],
+    out_len:  i64&,
+    out_peer: QuicWireAddr&,
+) -> bool {
+    out_len = 0;
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_endpoint_poll_transmit_addr(ep, now_ns, sink, out_peer) else { return false; }
+    out_len = sink.len;
+    return true;
 }
 
 inline fn calc_ep_single_deadline_ns(cslot: const QuicEpConnSlot&) -> u64 {
@@ -632,12 +764,13 @@ fn quic_endpoint_open_uni_stream(ep: QuicEndpoint&, conn_id: u64) -> u64, bool {
 }
 
 // Reads contiguous received stream bytes from `stream_id` into `out`, setting `out_fin` on EOF.
-fn quic_endpoint_stream_read(
+fn quic_endpoint_stream_read<B>(
     ep:        QuicEndpoint&,
     conn_id:   u64,
     stream_id: u64,
-    out:       u8[>..]&,
+    out:       B&,
     out_fin:   bool&,
+    max_bytes: u64 = 0xFFFFFFFFFFFFFFFF,
 ) -> i64 {
     out_fin = false;
     let c_idx = find_live_ep_conn(ep, conn_id);
@@ -647,7 +780,7 @@ fn quic_endpoint_stream_read(
 
     let n_read, need_md, new_md = quic_internal::ep_read_stream_bytes(
         cslot.conn, g_quic_ep_streams, g_quic_ep_slabs, g_quic_ep_free_slab,
-        c_idx, conn_id, stream_id, out, out_fin,
+        c_idx, conn_id, stream_id, out, out_fin, max_bytes,
     );
     guard n_read >= 0 else { return -1; }
     if need_md {
@@ -656,6 +789,21 @@ fn quic_endpoint_stream_read(
     }
     try_reclaim_ep_single_stream(cslot, c_idx, stream_id);
     return n_read;
+}
+
+// Reads contiguous received stream bytes directly into the caller-owned slice `out`.
+fn quic_endpoint_stream_read_into(
+    ep:        QuicEndpoint&,
+    conn_id:   u64,
+    stream_id: u64,
+    out:       u8[:],
+    out_fin:   bool&,
+) -> i64 {
+    var sink = core::new_slice_sink(out);
+    let n_read = quic_endpoint_stream_read(
+        ep, conn_id, stream_id, sink, out_fin, out.len as u64,
+    );
+    return if n_read >= 0 { sink.len } else { -1 };
 }
 
 // Enqueues flow-controlled TX stream bytes (and optional FIN) on `stream_id`.

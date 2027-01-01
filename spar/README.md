@@ -67,6 +67,7 @@ public; any omitted `fn` is private to its file).
 | `h1_step` | `h1.goose` | Advances the HTTP/1.1 Sans-IO state machine by one `Effect` |
 | `parse_h2_frame_header` | `h2.goose` | Parses a 9-byte RFC 9113 HTTP/2 frame header |
 | `h2_find_stream` | `h2.goose` | Finds the active slot index for an HTTP/2 stream ID |
+| `h2_prepare_data_frame` | `h2.goose` | Debits HTTP/2 flow-control windows and writes only the 9-byte DATA frame header |
 | `h2_step` | `h2.goose` | Advances the HTTP/2 Sans-IO state machine by one `Effect` |
 | `proxy_reset` | `proxy.goose` | Resets both proxy codecs and the stream queue |
 | `proxy_step_client` | `proxy.goose` | Steps client-side H2 ingress through `ProxyBridge` |

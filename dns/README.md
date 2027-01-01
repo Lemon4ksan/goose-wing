@@ -78,14 +78,19 @@ struct Response {
 fn encode_name<B>(domain: const u8[:], out: B&) -> bool
 fn decode_name<B>(raw: const u8[:], idx: i64&, out: B&) -> bool
 fn build_query<B>(domain: const u8[:], qtype: u16, tx_id: u16, out: B&) -> bool
+fn build_query_into(domain: const u8[:], qtype: u16, tx_id: u16, out: u8[:]) -> i64, bool
+fn build_query_edns<B>(domain: const u8[:], qtype: u16, tx_id: u16, opt: Edns0Options, out: B&) -> bool
+fn build_query_edns_into(domain: const u8[:], qtype: u16, tx_id: u16, opt: Edns0Options, out: u8[:]) -> i64, bool
 fn parse_response(raw: const u8[:]) -> Response, bool
 ```
 
 `build_query` constructs standard 12-byte header + question queries.
-`decode_name` resolves RFC 1035 §4.1.4 compression pointers (`0xC0`) with loop
-detection (max 127 jumps) and backward-only verification. `parse_response`
-rejects truncated packets and returns `(Response, bool)` for IN-class A, AAAA,
-and HTTPS answers, enforcing RFC 9460 §2.5.1 uncompressed `TargetName` rules.
+`build_query_into` and `build_query_edns_into` write into a caller-owned `u8[:]`
+and return `(bytes_written, ok)`. `decode_name` resolves RFC 1035 §4.1.4
+compression pointers (`0xC0`) with loop detection (max 127 jumps) and
+backward-only verification. `parse_response` rejects truncated packets and
+returns `(Response, bool)` for IN-class A, AAAA, and HTTPS answers, enforcing
+RFC 9460 §2.5.1 uncompressed `TargetName` rules.
 
 ### 3. DNS Cache with TTL & Stale-While-Revalidate (`dns/cache.goose`)
 

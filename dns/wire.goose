@@ -22,6 +22,7 @@ import rfc.dns;
 import .svcb;
 import .internal;
 
+namespace core = wing_core;
 namespace dns_internal = wing_dns_internal;
 namespace rfc = wing_rfc;
 
@@ -246,6 +247,26 @@ fn build_query_edns<B>(
     guard append_opt_record(opt, out) else { return false; }
     committed = true;
     return true;
+}
+
+// Writes a DNS query into the caller-owned slice `out`; returns bytes written and success.
+fn build_query_into(domain: const u8[:], qtype: u16, tx_id: u16, out: u8[:]) -> i64, bool {
+    var sink = core::new_slice_sink(out);
+    guard build_query(domain, qtype, tx_id, sink) else { return 0, false; }
+    return sink.len, true;
+}
+
+// Writes an EDNS0 DNS query into the caller-owned slice `out`; returns bytes written and success.
+fn build_query_edns_into(
+    domain: const u8[:],
+    qtype:  u16,
+    tx_id:  u16,
+    opt:    Edns0Options,
+    out:    u8[:],
+) -> i64, bool {
+    var sink = core::new_slice_sink(out);
+    guard build_query_edns(domain, qtype, tx_id, opt, sink) else { return 0, false; }
+    return sink.len, true;
 }
 
 checkfree inline fn reset_dns_response(resp: Response&) {

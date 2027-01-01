@@ -49,6 +49,111 @@ struct QuicEndpointAddr {
     port: u16      = 0,
 }
 
+// Binary IPv4/IPv6 transport address for zero-string endpoint APIs.
+struct QuicWireAddr {
+    bytes: u8[16] = [0; 16],
+    len:   u8     = 0,
+    port:  u16    = 0,
+}
+
+// Extracts IPv4 octets from a 4-byte IPv4 address or an IPv4-mapped IPv6 address.
+inline fn wire_addr_v4_bytes(addr: const QuicWireAddr&) -> u8[4], bool {
+    var out: u8[4] = [0; 4];
+    if addr.len == 4 {
+        for i in 4 { out[i] = addr.bytes[i]; }
+        return out, true;
+    }
+    guard addr.len == 16 else { return out, false; }
+    for i in 10 {
+        if addr.bytes[i] != 0 { return out, false; }
+    }
+    guard addr.bytes[10] == 0xFF && addr.bytes[11] == 0xFF else { return out, false; }
+    for i in 4 { out[i] = addr.bytes[12 + i]; }
+    return out, true;
+}
+
+// Constructs a binary address from 4 (IPv4) or 16 (IPv6) network-order octets.
+// IPv4-mapped IPv6 (`::ffff:a.b.c.d`) normalizes to the 4-byte IPv4 form.
+fn new_wire_addr(ip_bytes: const u8[:], port: u16) -> QuicWireAddr, bool {
+    guard (ip_bytes.len == 4 || ip_bytes.len == 16) && port > 0 else {
+        return QuicWireAddr { .. }, false;
+    }
+    var addr = QuicWireAddr { len: ip_bytes.len as u8, port: port, .. };
+    for i in ip_bytes.len {
+        addr.bytes[i] = ip_bytes[i];
+    }
+    if ip_bytes.len == 16 {
+        var parsed = QuicWireAddr { bytes: addr.bytes, len: 16, port: port };
+        let v4, mapped = wire_addr_v4_bytes(parsed);
+        if mapped {
+            var norm = QuicWireAddr { len: 4, port: port, .. };
+            for i in 4 { norm.bytes[i] = v4[i]; }
+            return norm, true;
+        }
+    }
+    return addr, true;
+}
+
+// Parses an ASCII IP literal and port into a binary address.
+fn wire_addr_from_text(ip_text: const u8[:], port: u16) -> QuicWireAddr, bool {
+    let parsed, ok = url::parse_ip_addr(ip_text);
+    guard ok && port > 0 else { return QuicWireAddr { .. }, false; }
+    if parsed.family == url::IpFamily.V4 {
+        return new_wire_addr(parsed.bytes[..4], port);
+    }
+    if parsed.family == url::IpFamily.V6 {
+        return new_wire_addr(parsed.bytes[..16], port);
+    }
+    return QuicWireAddr { .. }, false;
+}
+
+// Formats a binary address back to its canonical ASCII IP literal.
+fn wire_addr_to_text(addr: const QuicWireAddr&, out: u8[..64]&) -> bool {
+    out.clear();
+    let v4, is_v4 = wire_addr_v4_bytes(addr);
+    if is_v4 {
+        var parsed = url::IpAddr { .. };
+        parsed.family = url::IpFamily.V4;
+        for i in 4 { parsed.bytes[i] = v4[i]; }
+        return url::format_ip_addr(parsed, out);
+    }
+    if addr.len == 16 {
+        var parsed = url::IpAddr { .. };
+        parsed.family = url::IpFamily.V6;
+        for i in 16 { parsed.bytes[i] = addr.bytes[i]; }
+        return url::format_ip_addr(parsed, out);
+    }
+    return false;
+}
+
+fn wire_addr_eq(a: const QuicWireAddr&, b: const QuicWireAddr&) -> bool {
+    if a.port != b.port { return false; }
+    let a4, a_is4 = wire_addr_v4_bytes(a);
+    let b4, b_is4 = wire_addr_v4_bytes(b);
+    if a_is4 || b_is4 {
+        guard a_is4 && b_is4 else { return false; }
+        for i in 4 {
+            if a4[i] != b4[i] { return false; }
+        }
+        return true;
+    }
+    guard a.len == 16 && b.len == 16 else { return false; }
+    for i in 16 {
+        if a.bytes[i] != b.bytes[i] { return false; }
+    }
+    return true;
+}
+
+// Compares two textual peer addresses, treating IPv4 and IPv4-mapped IPv6 as equal.
+fn wire_addr_text_eq(a_ip: const u8[:], a_port: u16, b_ip: const u8[:], b_port: u16) -> bool {
+    if a_port != b_port { return false; }
+    if a_ip == b_ip { return true; }
+    let parse_port = if a_port > 0 { a_port } else { 1 };
+    let a, ok_a = wire_addr_from_text(a_ip, parse_port);
+    let b, ok_b = wire_addr_from_text(b_ip, parse_port);
+    return ok_a && ok_b && wire_addr_eq(a, b);
+}
+
 // RFC 9000 Section 9: Connection Migration - Constructs an endpoint address from IP slice and port
 fn new_endpoint_addr(ip: const u8[:], port: u16) -> QuicEndpointAddr {
     var addr = QuicEndpointAddr { port: port, .. };

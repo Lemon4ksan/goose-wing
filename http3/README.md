@@ -17,7 +17,9 @@ struct FrameHeader {
 
 fn parse_frame_header(src: const u8[:], offset: u64) -> FrameHeader, bool
 fn encode_frame_header<B>(out: B&, frame_type: u64, payload_len: u64) -> bool
+fn encode_frame_header_into(out: u8[:], frame_type: u64, payload_len: u64) -> i64
 fn encode_data_frame<B>(out: B&, data: const u8[:]) -> bool
+fn encode_data_frame_into(out: u8[:], data: const u8[:]) -> i64
 fn encode_headers_frame<B>(out: B&, qpack_field_section: const u8[:]) -> bool
 fn encode_push_promise<B>(out: B&, push_id: u64, qpack_field_section: const u8[:]) -> bool
 fn encode_settings_frame<B>(out: B&, settings: const fingerprint::H3Settings&) -> bool
@@ -137,7 +139,13 @@ fn h3_edge_poll_event(sess: H3EdgeSession&, out_ev: H3EdgeEvent&) -> bool
 fn h3_edge_poll_event_spill(sess: H3EdgeSession&, out_ev: H3EdgeEvent&, out_arena: http::OverflowArena&) -> bool
 fn h3_edge_poll_event_view(sess: H3EdgeSession&, out_ev: H3EdgeEventView&) -> bool
 fn h3_edge_encode_response_headers(sess: H3EdgeSession&, status_code: i32, headers: const http::HeaderMap&, out_wire: u8[>..]&) -> bool
+fn h3_edge_encode_response_headers_into(sess: H3EdgeSession&, status_code: i32, headers: const http::HeaderMap&, out_wire: u8[:]) -> i64
 fn h3_edge_encode_response_headers_spill(sess: H3EdgeSession&, status_code: i32, headers: const http::HeaderMap&, arena: const http::OverflowArena&, out_wire: u8[>..]&) -> bool
+fn h3_edge_encode_response_headers_spill_into(sess: H3EdgeSession&, status_code: i32, headers: const http::HeaderMap&, arena: const http::OverflowArena&, out_wire: u8[:]) -> i64
+fn h3_edge_encode_data_frame_header(payload_len: u64, out: u8[:]) -> i64, bool
+fn h3_edge_encode_data_frame_into(data: const u8[:], out_wire: u8[:]) -> i64
+fn h3_edge_encode_uni_preambles_into(sess: const H3EdgeSession&, out_ctrl: u8[:], out_qenc: u8[:], out_qdec: u8[:]) -> i64, i64, i64, bool
+fn h3_edge_drain_qpack_decoder_into(sess: H3EdgeSession&, out: u8[:]) -> i64
 ```
 
 `H3EdgeSession` decodes up to 64 KiB / 512-entry field sections into pooled
@@ -145,6 +153,11 @@ storage reclaimed on poll, reset, or close. `h3_edge_poll_event_spill` populates
 `http::OverflowArena`, `h3_edge_poll_event_view` yields zero-copy
 `http::HeaderView` slices backed by slot staging buffers, and
 `h3_edge_encode_response_headers_spill` encodes up to 64 KiB response headers.
+The `*_into` encoders write into caller-owned `u8[:]` buffers and return bytes
+written. `h3_edge_encode_data_frame_header` emits only the DATA frame prefix for
+scatter-gather body sends, and `h3_edge_drain_qpack_decoder_into` drains queued
+QPACK decoder instructions into a fixed slice without dropping bytes when the
+slice is too small.
 
 ### Internal cross-file contracts
 

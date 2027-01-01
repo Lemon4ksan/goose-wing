@@ -4837,7 +4837,7 @@ Source: [spar/h2.goose:4](../../spar/h2.goose#L4)
 Module map:
   Input.Bytes -> parse_h2_frame_header -> h2_handle_* -> H2Conn.streams
               -> Effect.{NeedBytes, Send, Deliver, Timer, Close}
-  Input.{SendHead, SendData, ResetStream, GoAway, Flush}
+  Input.{SendHead, SendData, SendDataHeader, ResetStream, GoAway, Flush}
               -> hpack_encode_block / frame writer -> Effect.Send
 
 State diagram:

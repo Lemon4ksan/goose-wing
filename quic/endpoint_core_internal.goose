@@ -1064,7 +1064,7 @@ fn ep_advance_rx_after_consume(
     return need_md, new_md;
 }
 
-fn ep_read_stream_bytes(
+fn ep_read_stream_bytes<B>(
     conn:       quic::QuicConnection&,
     arena:      QuicEpStreamArena&,
     pool_slabs: QuicEpSlab[>..]&,
@@ -1072,8 +1072,9 @@ fn ep_read_stream_bytes(
     c_idx:      i64,
     conn_id:    u64,
     stream_id:  u64,
-    out:        u8[>..]&,
+    out:        B&,
     out_fin:    bool&,
+    max_bytes:  u64 = 0xFFFFFFFFFFFFFFFF,
 ) -> i64, bool, u64 {
     out_fin = false;
     let s_slot = ep_stream_find_or_alloc(arena, c_idx, conn_id, stream_id, false);
@@ -1086,12 +1087,14 @@ fn ep_read_stream_bytes(
     var need_md = false;
     var new_md = 0 as u64;
     let avail = goose_core::sub_sat_u64(rx.rx_contiguous_end, rx.rx_base_offset);
-    if avail > 0 && avail <= rx.rx_buf_len {
-        guard ep_slab_read_into(pool_slabs, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, 0, avail, out) else {
+    let read_n = min(avail, max_bytes);
+    if read_n > 0 {
+        guard avail <= rx.rx_buf_len else { return -1, false, 0; }
+        guard ep_slab_read_into(pool_slabs, rx.rx_slabs, rx.rx_head_off, rx.rx_buf_len, 0, read_n, out) else {
             return -1, false, 0;
         }
         let md_upd, md_val = ep_advance_rx_after_consume(
-            conn, rx, pool_slabs, free_slab, stream_id, avail,
+            conn, rx, pool_slabs, free_slab, stream_id, read_n,
         );
         need_md = md_upd;
         new_md = md_val;
@@ -1105,7 +1108,7 @@ fn ep_read_stream_bytes(
             let _ = quic::on_app_read(conn.stream_table.streams[st_idx], 0);
         }
     }
-    return avail as i64, need_md, new_md;
+    return read_n as i64, need_md, new_md;
 }
 
 fn ep_write_stream_bytes(
@@ -1298,14 +1301,14 @@ inline fn ep_calc_pn_len(
     return 4;
 }
 
-fn ep_seal_and_track_packet(
+fn ep_seal_and_track_packet<B>(
     conn:          quic::QuicConnection&,
     space_id:      quic::PnSpaceId,
     hdr:           const quic::QuicHeader&,
     plain:         u8[..1500]&,
     ack_eliciting: bool,
     now_us:        u64,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     path_id:       u64 = 0,
 ) -> bool {
     let pn_len = ep_calc_pn_len(conn, space_id, hdr.packet_number, path_id);
