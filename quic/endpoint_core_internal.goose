@@ -120,7 +120,7 @@ fn ep_slab_alloc(slabs: QuicEpSlab[>..]&, free_slab: i64&) -> i64 {
 }
 
 fn ep_slab_free(slabs: QuicEpSlab[>..]&, free_slab: i64&, idx: i64) {
-    guard idx >= 0 && idx < slabs.len else { return; }
+    guard idx >= 0 && idx < slabs.len && slabs[idx].active else { return; }
     let slab .= slabs[idx];
     core::secure_zeroize_slice(slab.data[..]);
     slab.active = false;
@@ -2703,7 +2703,11 @@ fn ep_slab_pool_trim(slabs: QuicEpSlab[>..]&, free_slab: i64&) -> i64 {
     free_slab = -1;
     for i in high {
         if !slabs[i].active {
-            slabs[i].next_idx = free_slab;
+            slabs[i].next_idx = if free_slab < 0 {
+                core::POOL_FREE_TAIL_IDX
+            } else {
+                free_slab
+            };
             free_slab = i;
         }
     }

@@ -327,7 +327,7 @@ manually.
 
 ## bidi-turn-budget
 
-- [grpc/server_dispatch_internal.goose:2011](../../grpc/server_dispatch_internal.goose#L2011) (`step_mux_stream_bidi_fn`):
+- [grpc/server_dispatch_internal.goose:2015](../../grpc/server_dispatch_internal.goose#L2015) (`step_mux_stream_bidi_fn`):
   Caps per-turn bidi dispatch at 64 LPM messages before compacting consumed RX
   slabs (mirrored in step_mux_stream_bidi_stage).
 
@@ -510,7 +510,7 @@ manually.
 
 ## conn-retire-on-recv-err
 
-- [grpc/client.goose:1053](../../grpc/client.goose#L1053):
+- [grpc/client.goose:1114](../../grpc/client.goose#L1114):
   Any receive failure (EOF, socket error, CONTINUATION or framing error,
   control/window-update failure, or HPACK desync) can leave the connection
   closed, desynchronized, or with await_cont set on the shared hpack_idx slot.
@@ -559,7 +559,7 @@ manually.
 - [client/session/h1_h2_internal.goose:1428](../../client/session/h1_h2_internal.goose#L1428) (`process_h2_continuation_frame`):
   While state.await_cont is set, accepts only CONTINUATION frames for the
   matching stream_id and bounds accumulated bytes to state.cont_buf (64 KiB).
-- [grpc/server_dispatch_internal.goose:1822](../../grpc/server_dispatch_internal.goose#L1822) (`process_one_mux_frame`):
+- [grpc/server_dispatch_internal.goose:1826](../../grpc/server_dispatch_internal.goose#L1826) (`process_one_mux_frame`):
   While mux.await_cont is true, accepts only CONTINUATION frames for
   mux.cont_stream_id and caps mux.cont_buf at 64 KiB, sending
   GOAWAY(COMPRESSION_ERROR) if exceeded.
@@ -631,7 +631,7 @@ manually.
 
 ## creds-wipe-on-rotate
 
-- [client/client.goose:787](../../client/client.goose#L787):
+- [client/client.goose:788](../../client/client.goose#L788):
   Zeroize prior credentials and Digest challenge state before writing new values
   so stale secrets or nonces never persist across rotation.
 
@@ -882,7 +882,7 @@ manually.
 
 ## ech-fresh-only
 
-- [client/client.goose:1278](../../client/client.goose#L1278) (`resolve_ech_config`):
+- [client/client.goose:1279](../../client/client.goose#L1279) (`resolve_ech_config`):
   Queries dns_cache with now_sec and accepts only Fresh entries into a clean
   try_set buffer; passing 0 or accepting Stale serves expired ECH configs
   indefinitely.
@@ -1040,7 +1040,7 @@ manually.
 
 ## grpc-cget-unary-only
 
-- [grpc/server_dispatch_internal.goose:1567](../../grpc/server_dispatch_internal.goose#L1567):
+- [grpc/server_dispatch_internal.goose:1571](../../grpc/server_dispatch_internal.goose#L1571):
   Connect GET omits POST/Content-Type checks and is restricted to NoSideEffects
   unary RPCs; non-NoSideEffects unary GET returns HTTP 405 with Allow: POST.
 
@@ -1052,14 +1052,14 @@ manually.
 
 ## grpc-h2-stream-admission
 
-- [grpc/server_dispatch_internal.goose:1636](../../grpc/server_dispatch_internal.goose#L1636) (`handle_mux_headers_frame`):
+- [grpc/server_dispatch_internal.goose:1640](../../grpc/server_dispatch_internal.goose#L1640) (`handle_mux_headers_frame`):
   Rejects trailing HEADERS without END_STREAM and rejects new streams that are
   even or follow mux.goaway_sent. Exceeding GRPC_H2_MAX_STREAMS (16) answers
   with RST_STREAM(REFUSED_STREAM) without closing the connection.
 
 ## grpc-ka-nonblocking-poll
 
-- [grpc/client.goose:1329](../../grpc/client.goose#L1329):
+- [grpc/client.goose:1394](../../grpc/client.goose#L1394):
   Never return 0 to recv_slice because blocking TCP sockets treat timeout_ms ==
   0 as an unbounded recv(); 1 ms polls buffered PING ACKs first.
 
@@ -1089,37 +1089,37 @@ manually.
 
 ## grpc-mux-lpm-peek
 
-- [grpc/server_dispatch_internal.goose:665](../../grpc/server_dispatch_internal.goose#L665) (`peek_mux_rx_bytes`):
+- [grpc/server_dispatch_internal.goose:667](../../grpc/server_dispatch_internal.goose#L667) (`peek_mux_rx_bytes`):
   Reads a bounded byte range directly from rx_body or the slab chain so header
   checks and LPM extraction avoid copying the full remaining chain (O(N^2) DoS).
 
 ## grpc-mux-method-ct
 
-- [grpc/server_dispatch_internal.goose:1514](../../grpc/server_dispatch_internal.goose#L1514):
+- [grpc/server_dispatch_internal.goose:1518](../../grpc/server_dispatch_internal.goose#L1518):
   Rejects non-POST (except Connect unary GET) and missing/unsupported
   content-type before routing built-in Health/Reflection or streaming handlers.
 
 ## grpc-mux-sibling-iso
 
-- [grpc/client.goose:1948](../../grpc/client.goose#L1948):
+- [grpc/client.goose:2013](../../grpc/client.goose#L2013):
   Mark retiring connections no_new_exchanges and release this stream slot so
   active sibling streams keep their socket and queued mux headers.
 
 ## grpc-mux-slot-drain
 
-- [grpc/server_dispatch_internal.goose:1744](../../grpc/server_dispatch_internal.goose#L1744):
+- [grpc/server_dispatch_internal.goose:1748](../../grpc/server_dispatch_internal.goose#L1748):
   Response already ended before client END_STREAM; drop post-response DATA,
   refund conn and stream WU, and release the slot on END_STREAM.
 
 ## grpc-mux-tx-cap
 
-- [grpc/server_dispatch_internal.goose:765](../../grpc/server_dispatch_internal.goose#L765):
+- [grpc/server_dispatch_internal.goose:767](../../grpc/server_dispatch_internal.goose#L767):
   Caps queued outbound slab bytes at GRPC_H2_MAX_CONN_TX_BYTES so
   INITIAL_WINDOW_SIZE=0 peers cannot grow tx_slabs without bound.
 
 ## grpc-no-path-fallback
 
-- [grpc/server.goose:1686](../../grpc/server.goose#L1686) (`decode_hpack_request_into_pending`):
+- [grpc/server.goose:1693](../../grpc/server.goose#L1693) (`decode_hpack_request_into_pending`):
   Clears pending.url when :path is missing so requests without :path fail path
   validation instead of routing to a fabricated service.
 
@@ -1148,7 +1148,7 @@ manually.
 
 ## grpc-stage-pipeline-admission
 
-- [grpc/server_dispatch_internal.goose:2483](../../grpc/server_dispatch_internal.goose#L2483) (`serve_web_http1_transport_stage`):
+- [grpc/server_dispatch_internal.goose:2487](../../grpc/server_dispatch_internal.goose#L2487) (`serve_web_http1_transport_stage`):
   Match serve_web_http1_transport via execute_server_unary so Stage HTTP/1.1
   gRPC/Connect requests cannot bypass pipeline middleware.
 
@@ -1413,7 +1413,7 @@ manually.
 
 ## h2-headers-bounds
 
-- [grpc/server.goose:1735](../../grpc/server.goose#L1735):
+- [grpc/server.goose:1742](../../grpc/server.goose#L1742):
   Passes no_rfc7540_priorities=false so RFC 9113 Section 6.2 padding bounds (1 +
   prio + pad_len <= payload.len) and self-dependency rejection (stream_dep !=
   hdr.stream_id) are both enforced by the shared http2 helper.
@@ -2036,7 +2036,7 @@ manually.
 
 ## lpm-pre-decomp-check
 
-- [grpc/server_dispatch_internal.goose:1926](../../grpc/server_dispatch_internal.goose#L1926) (`next_mux_lpm_message`):
+- [grpc/server_dispatch_internal.goose:1930](../../grpc/server_dispatch_internal.goose#L1930) (`next_mux_lpm_message`):
   Checks the 5-byte LPM length against max_message_size and validates
   compression headers before waiting for the remaining bytes or decompressing.
 
@@ -2101,13 +2101,13 @@ manually.
 
 ## mock-route-bounds
 
-- [client/client.goose:1165](../../client/client.goose#L1165):
+- [client/client.goose:1166](../../client/client.goose#L1166):
   Reject overflowed routes or full tables via checked try_set instead of
   panicking append or returning mock_routes[0] (Rule 13).
 
 ## mock-sse-cookie-bounds
 
-- [client/client.goose:1234](../../client/client.goose#L1234) (`add_mock_sse`):
+- [client/client.goose:1235](../../client/client.goose#L1235) (`add_mock_sse`):
   Uses checked try_set/try_append into MockExchange.body (1024B) and set_cookie
   raw_hdr (4128B); unchecked appends panic on >1024B SSE mocks or >2048B
   cookies.
@@ -2293,7 +2293,7 @@ manually.
 
 ## pool-fifo-cycle
 
-- [core/io/pool.goose:74](../../core/io/pool.goose#L74) (`fifo_push`):
+- [core/io/pool.goose:92](../../core/io/pool.goose#L92) (`fifo_push`):
   Marks queued tails with -2 instead of overloading -1 so duplicate enqueues
   (idx == tail, already-queued nodes, or cross-queue pushes) cannot form cycles.
 
@@ -3317,7 +3317,7 @@ manually.
 
 ## wipe-interceptor-compact
 
-- [client/client.goose:1326](../../client/client.goose#L1326):
+- [client/client.goose:1327](../../client/client.goose#L1327):
   Remove sensitive entries completely and zeroize both name and value so
   subsequent requests never emit empty sensitive headers.
 

@@ -21,6 +21,8 @@ fn next_generation(counter: u64&) -> u64 {
     return gen;
 }
 
+const POOL_FREE_TAIL_IDX: i64 = -3;
+
 // Acquires a slot index from an intrusive single-linked freelist (`free_head` + `.next_idx`).
 // Returns `-1` if `free_head` is out of bounds or appending would overflow `I`.
 fn intrusive_acquire<T, I>(items: T[>..]&, free_head: I&) -> I {
@@ -31,7 +33,12 @@ fn intrusive_acquire<T, I>(items: T[>..]&, free_head: I&) -> I {
             return -1;
         }
         let node .= items[head];
-        free_head = node.next_idx;
+        let nxt_i = node.next_idx as i64;
+        if nxt_i == POOL_FREE_TAIL_IDX || nxt_i < 0 || nxt_i >= items.len {
+            free_head = -1;
+        } else {
+            free_head = node.next_idx;
+        }
         node.next_idx = -1;
         return head as I;
     }
@@ -60,11 +67,22 @@ fn intrusive_acquire_bounded<T>(
     return idx;
 }
 
-// Returns `idx` to the head of an intrusive single-linked freelist (`free_head` + `.next_idx`).
+// Returns detached `idx` to the head of an intrusive single-linked freelist (`free_head` + `.next_idx`).
 fn intrusive_release<T, I>(items: T[>..]&, free_head: I&, idx: I) {
     let slot = idx as i64;
-    guard slot >= 0 && slot < items.len else { return; }
-    items[slot].next_idx = free_head;
+    let head = free_head as i64;
+    guard slot >= 0 && slot < items.len && (items[slot].next_idx as i64) == -1 else { return; }
+    guard head >= 0 || head == -1 else { return; }
+    if head >= 0 {
+        guard head < items.len else { return; }
+        let head_nxt = items[head].next_idx as i64;
+        guard head_nxt == POOL_FREE_TAIL_IDX || (head_nxt >= 0 && head_nxt < items.len) else {
+            return;
+        }
+        items[slot].next_idx = free_head;
+    } else {
+        items[slot].next_idx = -3;
+    }
     free_head = idx;
 }
 
@@ -102,7 +120,12 @@ fn fifo_pop<T, I>(items: T[>..]&, head: I&, tail: I&) -> I {
     let nxt = items[slot].next_idx;
     items[slot].next_idx = -1;
     let nxt_i = nxt as i64;
-    if nxt_i >= 0 && nxt_i < items.len {
+    guard nxt_i == POOL_FIFO_TAIL_IDX || (nxt_i >= 0 && nxt_i < items.len) else {
+        head = -1;
+        tail = -1;
+        return idx;
+    };
+    if nxt_i >= 0 {
         head = nxt;
     } else {
         head = -1;

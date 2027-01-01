@@ -723,6 +723,59 @@ fn test_client_response_close_delimited_and_malformed() {
     assert_zero_async_leaks();
 }
 
+fn test_h1_client_response_framing_and_interim_cap() {
+    var res = http::Response { .. };
+    let te_cl: const u8[:] =
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+    let st_te_cl, c_te_cl = async_io::parse_h1_client_response_once(te_cl, false, res);
+    assert(st_te_cl == async_io::H1ClientRespStatus.Malformed && c_te_cl == 0);
+
+    res = http::Response { .. };
+    let c204_cl: const u8[:] = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+    let st_204, c_204 = async_io::parse_h1_client_response_once(c204_cl, false, res);
+    assert(st_204 == async_io::H1ClientRespStatus.Malformed && c_204 == 0);
+
+    res = http::Response { .. };
+    let c304_te: const u8[:] = "HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let st_304, c_304 = async_io::parse_h1_client_response_once(c304_te, false, res);
+    assert(st_304 == async_io::H1ClientRespStatus.Complete && c_304 == c304_te.len);
+
+    res = http::Response { .. };
+    let ok304: const u8[:] = "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n";
+    let st_ok, c_ok = async_io::parse_h1_client_response_once(ok304, false, res);
+    assert(st_ok == async_io::H1ClientRespStatus.Complete && c_ok == ok304.len);
+
+    var host = make_standard_host();
+    defer net::close_host(host);
+    let rt = async_io::g_coro_runtime;
+    defer async_io::shutdown_coro_runtime(rt, host);
+    let cli_link, srv_link, ok_pair = net::open_virtual_pair(
+        host, async_io::OWNER_CORO_ASYNC, core::IO_OWNER_USER_START, 31, 32,
+    );
+    assert(ok_pair);
+    let cli_idx = async_io::spawn_h1_client_task(rt, host, cli_link, true, 1);
+    var srv_drv = FragmentProbeDriver { cli_link: srv_link, .. };
+    let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 1000000);
+
+    let h100: const u8[:] = "HTTP/1.1 100 Continue\r\n\r\n";
+    for i in 9 {
+        let sent, serr = core::host_send(host, srv_link, h100);
+        assert(serr == core::IoError.None && sent == h100.len);
+        let _ = async_io::step_coro_runtime_with_app(
+            rt, host, srv_drv, 0, ((2 + i) * 1000000) as u64,
+        );
+        let done, result = async_io::task_status(rt, cli_idx);
+        if i < 8 {
+            assert(!done);
+        } else {
+            assert(done && result == 0);
+        }
+    }
+    let _ = core::host_close(host, srv_link);
+    async_io::shutdown_coro_runtime(rt, host);
+    assert_zero_async_leaks();
+}
+
 fn main() {
     test_task_slot_reuse_and_gen_guard();
     test_virtual_keepalive_exchange();
@@ -738,6 +791,7 @@ fn main() {
     test_request_wants_close_variants();
     test_client_response_1xx_and_chunked();
     test_client_response_close_delimited_and_malformed();
+    test_h1_client_response_framing_and_interim_cap();
     // CHECK: coro_async_test: PASS
     print("coro_async_test: PASS\n");
 }

@@ -212,20 +212,20 @@ manually.
 
 ## grpc-deadline-pre-dispatch
 
-- [grpc/server_dispatch_internal.goose:2208](../../grpc/server_dispatch_internal.goose#L2208) (`step_ready_mux_streams_fn`):
+- [grpc/server_dispatch_internal.goose:2212](../../grpc/server_dispatch_internal.goose#L2212) (`step_ready_mux_streams_fn`):
   Checks slot.ctx.is_deadline_exceeded(now_ns) before invoking any bidi,
   built-in, or unary handler (mirrored in step_ready_mux_streams_stage).
 
 ## grpc-h2-pseudo-rules
 
-- [grpc/server_dispatch_internal.goose:1582](../../grpc/server_dispatch_internal.goose#L1582) (`finish_mux_header_block`):
+- [grpc/server_dispatch_internal.goose:1586](../../grpc/server_dispatch_internal.goose#L1586) (`finish_mux_header_block`):
   Trailing blocks forbid :method and :path. Initial blocks require :method,
   :scheme (http or https), and :path, and forbid :status and :protocol; any
   violation sends GOAWAY(PROTOCOL_ERROR).
 
 ## grpc-idle-keepalive
 
-- [grpc/client.goose:1436](../../grpc/client.goose#L1436):
+- [grpc/client.goose:1501](../../grpc/client.goose#L1501):
   Return IdleTimeout even when deadline_mono_ns == 0 so long-lived streams
   without a deadline stay open across idle read slices.
 
@@ -237,27 +237,27 @@ manually.
 
 ## grpc-lpm-truncation
 
-- [grpc/server_dispatch_internal.goose:1982](../../grpc/server_dispatch_internal.goose#L1982) (`finalize_mux_bidi_turn`):
+- [grpc/server_dispatch_internal.goose:1986](../../grpc/server_dispatch_internal.goose#L1986) (`finalize_mux_bidi_turn`):
   When END_STREAM arrives with no complete LPM message and unread bytes remain
   (mux_slot_rx_len > 0), ends the stream with InvalidArgument instead of
   dropping the trailing fragment.
 
 ## grpc-mux-drain-order
 
-- [grpc/client.goose:1256](../../grpc/client.goose#L1256):
+- [grpc/client.goose:1321](../../grpc/client.goose#L1321):
   Pop and process older complete queued frames before taking any handed-off raw
   tail into rx_buf so a partial frame cannot eat another frame's bytes.
 
 ## grpc-mux-drain-siblings
 
-- [grpc/client.goose:1229](../../grpc/client.goose#L1229):
+- [grpc/client.goose:1294](../../grpc/client.goose#L1294):
   After END_STREAM closes this stream, keep draining trailing sibling-stream and
   control frames out of rx_buf so they are not stranded; credit any skipped
   same-stream DATA bytes toward the connection-level receive window.
 
 ## grpc-mux-tx-release
 
-- [grpc/server_dispatch_internal.goose:585](../../grpc/server_dispatch_internal.goose#L585):
+- [grpc/server_dispatch_internal.goose:586](../../grpc/server_dispatch_internal.goose#L586):
   Remaining slab chain length equals tx_total_len - (out_cursor - tx_slab_off),
   and is 0 when tx_head_slab < 0.
 
@@ -308,11 +308,11 @@ manually.
 
 ## h2-conn-wu-refund
 
-- [grpc/server_dispatch_internal.goose:1690](../../grpc/server_dispatch_internal.goose#L1690) (`fail_mux_data_overflow`):
+- [grpc/server_dispatch_internal.goose:1694](../../grpc/server_dispatch_internal.goose#L1694) (`fail_mux_data_overflow`):
   Adds hdr.length to mux.pending_conn_wu and flushes before failing an
   overflowed stream. Emits RST_STREAM(CANCEL) if END_STREAM has not arrived and
   the slot closed immediately, keeping the connection receive window accurate.
-- [grpc/server_dispatch_internal.goose:1713](../../grpc/server_dispatch_internal.goose#L1713) (`handle_mux_data_frame`):
+- [grpc/server_dispatch_internal.goose:1717](../../grpc/server_dispatch_internal.goose#L1717) (`handle_mux_data_frame`):
   Refunds hdr.length to mux.pending_conn_wu and flushes on every non-fatal
   dropped DATA path (H2_ERR_STREAM_CLOSED, missing slot, stream overflow) and on
   normal ingest. Stream-level pending_wu is skipped once END_STREAM is set (RFC
@@ -376,7 +376,7 @@ manually.
 
 ## h2-preface-strip
 
-- [grpc/server_dispatch_internal.goose:2374](../../grpc/server_dispatch_internal.goose#L2374) (`serve_h2_mux_transport_fn`):
+- [grpc/server_dispatch_internal.goose:2378](../../grpc/server_dispatch_internal.goose#L2378) (`serve_h2_mux_transport_fn`):
   Strips the 24-byte client connection preface from initial_buf before queuing
   frames and skips the 50 ms recv_slice wait whenever
   mux_has_pending_bidi_messages is true (mirrored in
