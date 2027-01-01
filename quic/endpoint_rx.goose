@@ -1256,7 +1256,9 @@ fn seal_ep_retry_token(
         && plain.try_append(odcid) else {
         return false;
     }
-    let tag, ok_seal = core::aes128_gcm_seal_inplace(eslot.retry_secret, nonce, plain[..], aad[..]);
+    let tag, ok_seal = quic_internal::quic_token_aead_seal(
+        eslot.retry_secret, nonce, plain[..], aad[..], eslot.use_system_crypto,
+    );
     guard ok_seal else { return false; }
     out_token.clear();
     return out_token.try_append(nonce[..])
@@ -1291,11 +1293,14 @@ fn open_ep_retry_token(
 
     var aad: u8[..96] = [];
     guard build_ep_retry_aad(peer_ip, peer_port, hdr.dcid[..], aad) else { return false; }
-    var _, ok_open = core::aes128_gcm_open_inplace(eslot.retry_secret, nonce, plain[..], aad[..], tag);
+    var ok_open = quic_internal::quic_token_aead_open_inplace(
+        eslot.retry_secret, nonce, plain[..], aad[..], tag, eslot.use_system_crypto,
+    );
     if !ok_open {
         guard plain.try_set(enc_plain) else { return false; }
-        let _, ok_open2 = core::aes128_gcm_open_inplace(eslot.retry_secret, nonce, plain[..], peer_ip, tag);
-        ok_open = ok_open2;
+        ok_open = quic_internal::quic_token_aead_open_inplace(
+            eslot.retry_secret, nonce, plain[..], peer_ip, tag, eslot.use_system_crypto,
+        );
     }
     guard ok_open && plain.len >= 10 else { return false; }
     let ver = plain[0];
@@ -1365,12 +1370,8 @@ fn maybe_queue_ep_retry(
     return eslot.stateless_tx.try_push(tx);
 }
 
-inline fn derive_ep_reset_token(eslot: const QuicEpEndpointSlot&, scid: const u8[:]) -> u8[16] {
-    var tok_hmac = core::hmac_sha256(eslot.reset_secret[..], scid);
-    defer core::secure_zeroize_32(tok_hmac);
-    var reset_tok: u8[16] = [0; 16];
-    for i in 16 { reset_tok[i] = tok_hmac[i]; }
-    return reset_tok;
+inline fn derive_ep_reset_token(eslot: const QuicEpEndpointSlot&, scid: const u8[:]) -> u8[16], bool {
+    return quic_internal::quic_token_hmac16(eslot.reset_secret[..], scid, eslot.use_system_crypto);
 }
 
 fn accept_ep_new_initial(
@@ -1405,7 +1406,9 @@ fn accept_ep_new_initial(
     }
     var scid: u8[..20] = [];
     guard generate_ep_unique_cid(ep_idx, eslot.generation, scid) else { return false; }
-    var reset_tok = derive_ep_reset_token(eslot, scid[..]);
+    let reset_tok_v, ok_reset_tok = derive_ep_reset_token(eslot, scid[..]);
+    guard ok_reset_tok else { return false; }
+    var reset_tok = reset_tok_v;
     defer core::secure_zeroize_16(reset_tok);
     var tls_srv, ok_tls = configure_ep_srv_tls(eslot, scid[..], orig_dcid[..], retry_scid[..], reset_tok);
     guard ok_tls else { return false; }
@@ -1580,11 +1583,12 @@ fn maybe_queue_ep_stateless_reset(
     rand_bytes.resize(rand_len, 0);
     guard quic_internal::quic_random_bytes(rand_bytes[..], eslot.use_system_crypto) else { return false; }
 
-    var tok_hmac = core::hmac_sha256(eslot.reset_secret[..], dcid);
-    defer core::secure_zeroize_32(tok_hmac);
-    var tok: u8[16] = [0; 16];
+    let tok_v, ok_tok = quic_internal::quic_token_hmac16(
+        eslot.reset_secret[..], dcid, eslot.use_system_crypto,
+    );
+    guard ok_tok else { return false; }
+    var tok = tok_v;
     defer core::secure_zeroize_16(tok);
-    for i in 16 { tok[i] = tok_hmac[i]; }
     var item = QuicEpStatelessTx { peer_port: peer_port, .. };
     guard item.peer_ip.try_set(peer_ip) && encode_stateless_reset_packet(rand_bytes[..], tok, item.pkt) else {
         return false;

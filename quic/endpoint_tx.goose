@@ -1667,8 +1667,9 @@ fn seal_ep_zero_rtt_bytes(
         return false;
     }
     var z_space = PnSpaceState {
-        cipher_suite:   cslot.tx_zero_rtt_keys.cipher_suite,
-        keys_installed: true,
+        cipher_suite:      cslot.tx_zero_rtt_keys.cipher_suite,
+        keys_installed:    true,
+        use_system_crypto: cslot.conn.use_system_crypto,
         ..
     };
     defer clear_space_keys(z_space);

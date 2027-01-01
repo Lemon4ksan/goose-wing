@@ -368,12 +368,13 @@ fn drain_ep_tls_secrets_and_crypto(cslot: QuicEpConnSlot&) -> bool {
 fn queue_ep_alt_cid(eslot: const QuicEpEndpointSlot&, cslot: QuicEpConnSlot&) {
     guard cslot.peer_active_cid_limit >= 2 && cslot.alt_cid.len == 0 else { return; }
     var new_cid: u8[..20] = [];
-    var new_tok: u8[16]   = [0; 16];
-    defer core::secure_zeroize_16(new_tok);
     guard generate_ep_unique_cid(cslot.ep_idx, cslot.ep_gen, new_cid) else { return; }
-    var hmac = core::hmac_sha256(eslot.reset_secret[..], new_cid[..]);
-    defer core::secure_zeroize_32(hmac);
-    for k in 16 { new_tok[k] = hmac[k]; }
+    let tok_v, ok_tok = quic_internal::quic_token_hmac16(
+        eslot.reset_secret[..], new_cid[..], eslot.use_system_crypto,
+    );
+    guard ok_tok else { return; }
+    var new_tok = tok_v;
+    defer core::secure_zeroize_16(new_tok);
     guard cslot.conn.alt_scids.try_push(new_cid) && cslot.alt_cid.try_set(new_cid[..]) else { return; }
     cslot.alt_reset_token = new_tok;
     cslot.issued_cid_max_seq = 1;
@@ -410,12 +411,13 @@ fn provision_ep_single_mp_cid(
     let p_idx = mp_ensure_path_slot(cslot.conn.mp, pid);
     guard p_idx >= 0 && p_idx < cslot.conn.mp.paths.len else { return false; }
     var cid_buf: u8[..20] = [];
-    var tok_buf: u8[16]   = [0; 16];
-    defer core::secure_zeroize_16(tok_buf);
     guard generate_ep_unique_cid(cslot.ep_idx, cslot.ep_gen, cid_buf) else { return false; }
-    var hmac = core::hmac_sha256(eslot.reset_secret[..], cid_buf[..]);
-    defer core::secure_zeroize_32(hmac);
-    for k in 16 { tok_buf[k] = hmac[k]; }
+    let tok_v, ok_tok = quic_internal::quic_token_hmac16(
+        eslot.reset_secret[..], cid_buf[..], eslot.use_system_crypto,
+    );
+    guard ok_tok else { return false; }
+    var tok_buf = tok_v;
+    defer core::secure_zeroize_16(tok_buf);
     guard p_idx >= 0 && p_idx < cslot.conn.mp.paths.len else { return false; }
     let slot .= cslot.conn.mp.paths[p_idx];
     var prev_cid = slot.local_cid;
@@ -501,8 +503,9 @@ fn apply_ep_tls_status(
         close_ep_conn_with_error(eslot, cslot, qerr, "tls alert", false, now_ns);
         return false;
     }
+    let native_tls = tls::quic_tls_server_active_backend(cslot.tls_srv) != tls::TlsBackendKind.PureGoose;
     let allow_deferred = st == tls::QuicTlsStatus.WantMore
-        || st == tls::QuicTlsStatus.NeedSniCredentials
+        || (native_tls && st == tls::QuicTlsStatus.NeedSniCredentials)
         || (cslot.conn.role == QuicRole.Client && st != tls::QuicTlsStatus.Established);
     guard apply_ep_peer_tp_once(eslot, cslot, allow_deferred, now_ns) else { return false; }
     guard drain_ep_tls_secrets_and_crypto(cslot) else {

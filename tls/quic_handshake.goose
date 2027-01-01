@@ -2910,7 +2910,8 @@ fn quic_tls_client_open(
     }
     let is_rpk = verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyMatch ||
         verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyAny;
-    let resolved_backend, ok_b = resolve_quic_tls_backend(backend, is_rpk);
+    let needs_pure = is_rpk || key_share_mode == QuicClientKeyShareMode.OmitInitialShareForHrr;
+    let resolved_backend, ok_b = resolve_quic_tls_backend(backend, needs_pure);
     guard ok_b else { return QuicTlsClient { .. }; }
 
     var nh: i64 = 0;
