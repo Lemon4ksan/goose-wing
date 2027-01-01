@@ -645,7 +645,7 @@ inline fn compact_and_zeroize_wire_in(io: PureTlsIoBufs&, consumed: i64) {
 }
 
 inline fn zeroize_wire_in_full(io: PureTlsIoBufs&) {
-    io.wire_in.resize(32768, 0);
+    io.wire_in.resize(io.wire_in.cap, 0);
     core::secure_zeroize_slice(io.wire_in[..]);
     io.wire_in.clear();
 }

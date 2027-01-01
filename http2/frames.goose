@@ -98,7 +98,7 @@ fn encode_origin_frame<B>(out: B&, origins: const u8[:][..16]&) -> bool {
 // Example:
 //   payload = [0x00, 0x06, 'e', 'x', '.', 'c', 'o', 'm', 'h', '3'], stream_id = 0
 //   returns: AltSvcFrame { origin: "ex.com", alt_svc_value: "h3" }, ERR_NO_ERROR
-abortfree fn parse_altsvc_frame(payload: const u8[:], stream_id: u32) -> AltSvcFrame, u32 {
+checkfree fn parse_altsvc_frame(payload: const u8[:], stream_id: u32) -> AltSvcFrame, u32 {
     guard payload.len >= 2 else {
         return AltSvcFrame { .. }, rfc::H2_ERR_FRAME_SIZE_ERROR;
     }

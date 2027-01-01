@@ -13,7 +13,7 @@ concurrency:
 
 env:
   PYTHONUNBUFFERED: "1"
-  GOOSE_DEV_SPEC: "git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0"
+  GOOSE_DEV_SPEC: "git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.1"
 
 permissions:
   contents: read

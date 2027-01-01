@@ -170,7 +170,7 @@ const H1_BYTE_CLS: const u8[256] = [
 ];
 
 // Branchless 8-byte HTTP tchar run check via H1_BYTE_CLS bit 1 (0x02).
-abortfree inline fn h1_tchar8(s: const u8[:], p: i64) -> bool {
+checkfree inline fn h1_tchar8(s: const u8[:], p: i64) -> bool {
     guard p >= 0 && p <= s.len - 8 else { return false; }
     let w = s[p..p + 8];
     let lo = H1_BYTE_CLS[w[0]] & H1_BYTE_CLS[w[1]] & H1_BYTE_CLS[w[2]] & H1_BYTE_CLS[w[3]];
@@ -183,7 +183,7 @@ abortfree inline fn h1_tchar8(s: const u8[:], p: i64) -> bool {
 // Example:
 //   wire = "Content-Length: 42\r\n", p = 0, limit = 20
 //   returns: p = 14
-abortfree inline fn h1_scan_tchars(wire: const u8[:], p: i64&, limit: i64) {
+checkfree inline fn h1_scan_tchars(wire: const u8[:], p: i64&, limit: i64) {
     let lim = min(limit, wire.len);
     guard lim >= 0 && lim <= wire.len else { return; }
     let s = wire[..lim];
@@ -204,7 +204,7 @@ abortfree inline fn h1_scan_tchars(wire: const u8[:], p: i64&, limit: i64) {
 //
 // Example:
 //   s = "  value", p = 0 -> p = 2
-abortfree inline fn h1_skip_lws(s: const u8[:], p: i64&) {
+checkfree inline fn h1_skip_lws(s: const u8[:], p: i64&) {
     let slen = s.len;
     var i = p;
     while i >= 0 && i < slen && (s[i] == ' ' || s[i] == '\t') { i += 1; }
@@ -212,7 +212,7 @@ abortfree inline fn h1_skip_lws(s: const u8[:], p: i64&) {
 }
 
 // Rewinds `end` backward past trailing OWS (' ' or '\t') down to `start`.
-abortfree inline fn h1_trim_lws_end(s: const u8[:], start: i64, end: i64) -> i64 {
+checkfree inline fn h1_trim_lws_end(s: const u8[:], start: i64, end: i64) -> i64 {
     let slen = s.len;
     var v = min(end, slen);
     while v > start && v > 0 {
@@ -229,7 +229,7 @@ abortfree inline fn h1_trim_lws_end(s: const u8[:], start: i64, end: i64) -> i64
 // Example:
 //   wire = "application/json\r\n", p = 0, limit = 18
 //   returns: p = 16
-abortfree inline fn h1_scan_field_val(wire: const u8[:], p: i64&, limit: i64) {
+checkfree inline fn h1_scan_field_val(wire: const u8[:], p: i64&, limit: i64) {
     let lim = min(limit, wire.len);
     guard lim >= 0 && lim <= wire.len else { return; }
     let s = wire[..lim];
@@ -242,23 +242,23 @@ abortfree inline fn h1_scan_field_val(wire: const u8[:], p: i64&, limit: i64) {
 }
 
 // Exact masked-integer ASCII case-folded framing-header matchers (0x00 mask on '-').
-abortfree inline fn is_hdr_host(name: const u8[:]) -> bool {
+checkfree inline fn is_hdr_host(name: const u8[:]) -> bool {
     return name.len == 4 && (goose_core::read_le_u32(name, 0) | 0x20202020) == 0x74736F68;
 }
 
-abortfree inline fn is_hdr_connection(name: const u8[:]) -> bool {
+checkfree inline fn is_hdr_connection(name: const u8[:]) -> bool {
     return name.len == 10 &&
         (goose_core::read_le_u64(name, 0) | 0x2020202020202020) == 0x697463656E6E6F63 &&
         (goose_core::read_le_u16(name, 8) | 0x2020) == 0x6E6F;
 }
 
-abortfree inline fn is_hdr_content_length(name: const u8[:]) -> bool {
+checkfree inline fn is_hdr_content_length(name: const u8[:]) -> bool {
     return name.len == 14 &&
         (goose_core::read_le_u64(name, 0) | 0x0020202020202020) == 0x2D746E65746E6F63 &&
         (goose_core::read_le_u64(name, 6) | 0x2020202020200020) == 0x6874676E656C2D74;
 }
 
-abortfree inline fn is_hdr_transfer_encoding(name: const u8[:]) -> bool {
+checkfree inline fn is_hdr_transfer_encoding(name: const u8[:]) -> bool {
     return name.len == 17 &&
         (goose_core::read_le_u64(name, 0) | 0x2020202020202020) == 0x726566736E617274 &&
         name[8] == '-' &&
@@ -284,7 +284,7 @@ inline fn apply_connection_header(val: const u8[:], flags: u16&) {
 }
 
 // RFC 9110 Section 5.6.2: Tokens - verifies non-empty HTTP token characters.
-abortfree fn is_valid_token(s: const u8[:]) -> bool {
+checkfree fn is_valid_token(s: const u8[:]) -> bool {
     guard s.len > 0 else { return false; }
     var p: i64 = 0;
     h1_scan_tchars(s, p, s.len);
@@ -292,7 +292,7 @@ abortfree fn is_valid_token(s: const u8[:]) -> bool {
 }
 
 // RFC 9110 Section 5.5: Field Values - permits HTAB, SP, VCHAR, and obs-text (0x80..0xFF).
-abortfree fn is_valid_field_value(s: const u8[:]) -> bool {
+checkfree fn is_valid_field_value(s: const u8[:]) -> bool {
     var p: i64 = 0;
     h1_scan_field_val(s, p, s.len);
     return p == s.len;
@@ -1142,7 +1142,7 @@ inline fn view_incomplete_or_431(wire_len: i64) -> ParseStatus {
     return if wire_len > MAX_H1_HEAD_BYTES { ParseStatus.HeadersTooLarge } else { ParseStatus.Incomplete };
 }
 
-abortfree inline fn validate_h1_pct_escape(wire: const u8[:], i: i64, inc_st: ParseStatus) -> ParseStatus {
+checkfree inline fn validate_h1_pct_escape(wire: const u8[:], i: i64, inc_st: ParseStatus) -> ParseStatus {
     guard i >= 0 && i <= wire.len - 2 else { return inc_st; }
     guard (H1_BYTE_CLS[wire[i + 1]] & 0x08) != 0 else { return ParseStatus.BadRequest; }
     guard i <= wire.len - 3 else { return inc_st; }
@@ -1150,7 +1150,7 @@ abortfree inline fn validate_h1_pct_escape(wire: const u8[:], i: i64, inc_st: Pa
     return ParseStatus.Complete;
 }
 
-abortfree inline fn skip_origin_plain4(s: const u8[:], pos: i64&) {
+checkfree inline fn skip_origin_plain4(s: const u8[:], pos: i64&) {
     let slen = s.len;
     var i = pos;
     while i >= 0 && i <= slen - 4 {
@@ -1162,7 +1162,7 @@ abortfree inline fn skip_origin_plain4(s: const u8[:], pos: i64&) {
     pos = i;
 }
 
-abortfree inline fn step_origin_special(
+checkfree inline fn step_origin_special(
     wire:   const u8[:],
     b:      u8,
     i:      i64&,
@@ -1187,7 +1187,7 @@ abortfree inline fn step_origin_special(
 // Example:
 //   wire = "GET /api/v1/orders?page=2 HTTP/1.1\r\n", start = 5, max_head = 8192
 //   returns: 25, q_pos = 18, ParseStatus.Complete
-abortfree fn scan_origin_target(
+checkfree fn scan_origin_target(
     wire:     const u8[:],
     start:    i64,
     max_head: i64,

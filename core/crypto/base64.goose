@@ -16,7 +16,7 @@ namespace core = wing_core;
 // ---- base64url codec (rfc 4648 section 5, unpadded) ------------------------
 
 // Constant-time Base64/Base64URL sextet encoder (RFC 4648, zero LUT cache side-channel).
-abortfree inline fn base64_encode_common_sextet(v: u32, ch62: u32, ch63: u32) -> u8 {
+checkfree inline fn base64_encode_common_sextet(v: u32, ch62: u32, ch63: u32) -> u8 {
     let x = v & 63;
     let m_up = 0 - ((x - 26) >> 31);
     let m_lo = 0 - (((25 - x) & (x - 52)) >> 31);
@@ -32,7 +32,7 @@ abortfree inline fn base64_encode_common_sextet(v: u32, ch62: u32, ch63: u32) ->
 }
 
 // Constant-time Base64/Base64URL character decoder (RFC 4648, zero LUT cache side-channel).
-abortfree inline fn base64_decode_sextet(ch: u8, ch62: u32, ch63: u32) -> i32 {
+checkfree inline fn base64_decode_sextet(ch: u8, ch62: u32, ch63: u32) -> i32 {
     let c: u32 = ch;
     let m_up = 0 - (~((c - 65) | (90 - c)) >> 31);
     let m_lo = 0 - (~((c - 97) | (122 - c)) >> 31);
@@ -81,7 +81,7 @@ inline fn base64_encode_tail<B>(
 }
 
 // Constant-time unit-stride Base64/Base64URL sextet block encoder (96 B -> 128 B, zero LUT).
-abortfree simd fn base64_encode_96_simd(
+checkfree simd fn base64_encode_96_simd(
     src: const u8[:],
     sx:  u8[128]&,
     dst: u8[128]&,
@@ -253,7 +253,7 @@ inline fn base64_decode_tail<B>(tail: const u8[:], ch62: u32, ch63: u32, out: B&
 }
 
 // Constant-time unit-stride Base64/Base64URL block decoder (128 B -> 96 B, zero LUT).
-abortfree simd fn base64_decode_128_simd(
+checkfree simd fn base64_decode_128_simd(
     src:   const u8[:],
     sv:    u8[128]&,
     bad_v: u8[128]&,
@@ -429,7 +429,7 @@ fn is_valid_base64_padded_common(src: const u8[:], ch62: u32, ch63: u32) -> bool
 }
 
 // Constant-time Base64URL character decoder (RFC 4648 Section 5, zero LUT cache side-channel).
-abortfree inline fn base64url_val(ch: u8) -> i32 {
+checkfree inline fn base64url_val(ch: u8) -> i32 {
     return base64_decode_sextet(ch, 45, 95);
 }
 
@@ -472,7 +472,7 @@ fn is_valid_base64url(src: const u8[:]) -> bool {
 // ---- standard base64 codec (rfc 4648 section 4, padded) ---------------------
 
 // Constant-time Standard Base64 character decoder (RFC 4648 Section 4, zero LUT cache side-channel).
-abortfree inline fn base64_val(ch: u8) -> i32 {
+checkfree inline fn base64_val(ch: u8) -> i32 {
     return base64_decode_sextet(ch, 43, 47);
 }
 

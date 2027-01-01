@@ -1,29 +1,29 @@
-name: Setup clutch C-backend driver (v0.2.1)
-description: Downloads, SHA256-verifies, and caches Lemon4ksan/clutch v0.2.1 for sharded cached C builds.
+name: Setup clutch C-backend driver (v0.2.2)
+description: Downloads, SHA256-verifies, and caches Lemon4ksan/clutch v0.2.2 for sharded cached C builds.
 
 runs:
   using: composite
   steps:
-    - name: Cache clutch v0.2.1 binary
+    - name: Cache clutch v0.2.2 binary
       id: clutch_cache
       if: (runner.os == 'Linux' && runner.arch == 'X64') || (runner.os == 'macOS' && runner.arch == 'ARM64') || (runner.os == 'Windows' && runner.arch == 'X64')
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ${{ runner.temp }}/clutch-bin
-        key: clutch-v0.2.1-release-v2-${{ runner.os }}-${{ runner.arch }}
+        key: clutch-v0.2.2-release-v1-${{ runner.os }}-${{ runner.arch }}
 
-    - name: Download and verify clutch v0.2.1 (Unix)
+    - name: Download and verify clutch v0.2.2 (Unix)
       if: steps.clutch_cache.outputs.cache-hit != 'true' && ((runner.os == 'Linux' && runner.arch == 'X64') || (runner.os == 'macOS' && runner.arch == 'ARM64'))
       shell: bash
       run: |
         set -euo pipefail
-        VERSION="v0.2.1"
+        VERSION="v0.2.2"
         if [ "${{ runner.os }}" = "Linux" ]; then
           ASSET="clutch-${VERSION}-linux-x64.tar.gz"
-          EXPECTED_SHA="2a1014b2ce5dc33369969493d88981d4b5778f4d77a8e98f4a72c2a32cbe4370"
+          EXPECTED_SHA="1ad2084b8b241734d47172b13e1ef87c7c7d590612ab2802a2a009012b06d95c"
         else
           ASSET="clutch-${VERSION}-macos-arm64.tar.gz"
-          EXPECTED_SHA="bc97758cf3f5a0ce3284ba95b208cce04359b59f758cb37817338d736ab88520"
+          EXPECTED_SHA="e507bba5e17ffab4c3f6f8793330bfd0793fb61842d38b511b7c9a9051cb578d"
         fi
         rm -rf "${RUNNER_TEMP}/clutch-bin"
         mkdir -p "${RUNNER_TEMP}/clutch-bin"
@@ -39,14 +39,14 @@ runs:
         chmod +x "${RUNNER_TEMP}/clutch-bin/clutch"
         rm -f "${RUNNER_TEMP}/${ASSET}"
 
-    - name: Download and verify clutch v0.2.1 (Windows)
+    - name: Download and verify clutch v0.2.2 (Windows)
       if: steps.clutch_cache.outputs.cache-hit != 'true' && runner.os == 'Windows' && runner.arch == 'X64'
       shell: pwsh
       run: |
         $ErrorActionPreference = "Stop"
-        $version = "v0.2.1"
+        $version = "v0.2.2"
         $asset = "clutch-$version-windows-x64.zip"
-        $expectedSha = "ce8d53bf6ccc1e8ab026fc1410c29a8845128686d047ba2925f3269401a7fde4"
+        $expectedSha = "ab7cb0dca3eebf5ffe77b126b977293ca207c1a072e5f1c1ef1bef6dba6db898"
         $zipPath = Join-Path $env:RUNNER_TEMP $asset
         $binDir = Join-Path $env:RUNNER_TEMP "clutch-bin"
         Remove-Item -Recurse -Force $binDir -ErrorAction SilentlyContinue

@@ -62,7 +62,7 @@ struct HeaderSpan {
 }
 
 // Extracts zero-copy header name slice from backing buffer.
-abortfree inline fn name_slice(s: HeaderSpan, raw: const u8[:]) -> const u8[:] {
+checkfree inline fn name_slice(s: HeaderSpan, raw: const u8[:]) -> const u8[:] {
     let start: i64 = s.name_pos;
     let end:   i64 = start + s.name_len;
     if start < 0 || start > end || end > raw.len { return ""; }
@@ -70,14 +70,14 @@ abortfree inline fn name_slice(s: HeaderSpan, raw: const u8[:]) -> const u8[:] {
 }
 
 // Extracts zero-copy header value slice from backing buffer.
-abortfree inline fn val_slice(s: HeaderSpan, raw: const u8[:]) -> const u8[:] {
+checkfree inline fn val_slice(s: HeaderSpan, raw: const u8[:]) -> const u8[:] {
     let start: i64 = s.val_pos;
     let end:   i64 = start + s.val_len;
     if start < 0 || start > end || end > raw.len { return ""; }
     return raw[start..end];
 }
 
-abortfree fn scan_span_field_value_end(raw: const u8[:], start: i64) -> i64, HeaderParseError {
+checkfree fn scan_span_field_value_end(raw: const u8[:], start: i64) -> i64, HeaderParseError {
     let n = raw.len;
     var i = start;
     while i >= 0 && i <= n - 8 {
@@ -106,7 +106,7 @@ abortfree fn scan_span_field_value_end(raw: const u8[:], start: i64) -> i64, Hea
 // Example:
 //   raw = "Host: example.com:443\r\nProxy-Connection: Keep-Alive\r\n"
 //   returns: HeaderParseError.None, out_count = 2
-abortfree fn parse_header_spans(
+checkfree fn parse_header_spans(
     raw:       const u8[:],
     out:       HeaderSpan[:],
     out_count: i64&,
@@ -203,7 +203,7 @@ fn is_heuristic_sensitive_header(name: const u8[:]) -> bool {
 // Example:
 //   src = "header\r\nvalue\0", out = []
 //   out becomes "headervalue"
-abortfree fn sanitize_header_bytes<B>(src: const u8[:], out: B&) {
+checkfree fn sanitize_header_bytes<B>(src: const u8[:], out: B&) {
     for b in src {
         if b != '\r' && b != '\n' && b != 0 {
             guard out.len < out.cap else { return; }
@@ -253,11 +253,11 @@ struct HeaderBloomFilter {
     bits: u64[4] = [0; 4],
 }
 
-abortfree fn clear(bf: HeaderBloomFilter&) {
+checkfree fn clear(bf: HeaderBloomFilter&) {
     bf.bits = [0; 4];
 }
 
-abortfree inline fn is_empty(bf: const HeaderBloomFilter&) -> bool {
+checkfree inline fn is_empty(bf: const HeaderBloomFilter&) -> bool {
     return (bf.bits[0] | bf.bits[1] | bf.bits[2] | bf.bits[3]) == 0;
 }
 
@@ -397,7 +397,7 @@ enum HeaderParseError {
     InvalidContentLength,
 }
 
-abortfree fn is_ok(err: HeaderParseError) -> bool {
+checkfree fn is_ok(err: HeaderParseError) -> bool {
     return err == HeaderParseError.None;
 }
 
@@ -410,7 +410,7 @@ abortfree fn is_ok(err: HeaderParseError) -> bool {
 //   out becomes "bad?input??"
 // Defense(err-token-sanitize): Replaces CTL, CR, LF, DEL, and non-printable bytes with '?' in
 // untrusted error text.
-abortfree fn sanitize_untrusted_for_error<B>(input: const u8[:], out: B&) {
+checkfree fn sanitize_untrusted_for_error<B>(input: const u8[:], out: B&) {
     out.clear();
     for b in input {
         let ch: u8 = if b >= 0x20 && b <= 0x7E && b != '\\' && b != '"' { b } else { '?' };
@@ -557,7 +557,7 @@ enum WellKnownHeader {
     Unknown,                        // 63
 }
 
-abortfree fn well_known_to_slot(id: WellKnownHeader) -> i64 {
+checkfree fn well_known_to_slot(id: WellKnownHeader) -> i64 {
     var idx: i64 = 0;
     const for <N, V> in variants<WellKnownHeader> {
         if id == default<V>() { return idx; }
@@ -566,7 +566,7 @@ abortfree fn well_known_to_slot(id: WellKnownHeader) -> i64 {
     return 63;
 }
 
-abortfree fn slot_to_well_known(slot: i64) -> WellKnownHeader {
+checkfree fn slot_to_well_known(slot: i64) -> WellKnownHeader {
     var idx: i64 = 0;
     const for <N, V> in variants<WellKnownHeader> {
         if slot == idx { return default<V>(); }
@@ -609,7 +609,7 @@ const WK_HEADER_HASH_SLOTS: const u8[256] = [
     63, 63, 63, 49, 63, 63, 63, 63, 63, 45, 63, 63, 63, 63, 63, 63,
 ];
 
-abortfree fn classify_well_known_slot(name: const u8[:]) -> i64 {
+checkfree fn classify_well_known_slot(name: const u8[:]) -> i64 {
     let n = name.len;
     guard n >= 2 && n <= 32 else { return 63; }
     let b0 = (name[0] | 32) as u32;
@@ -628,7 +628,7 @@ abortfree fn classify_well_known_slot(name: const u8[:]) -> i64 {
     return 63;
 }
 
-abortfree fn classify_well_known_header(name: const u8[:]) -> WellKnownHeader {
+checkfree fn classify_well_known_header(name: const u8[:]) -> WellKnownHeader {
     let slot = classify_well_known_slot(name);
     if slot >= 63 { return WellKnownHeader.Unknown; }
     return slot_to_well_known(slot);
@@ -665,27 +665,27 @@ struct HeaderView {
     raw:     const u8[:]          = "",
 }
 
-abortfree fn is_continuation(entry: const HeaderEntry&) -> bool {
+checkfree fn is_continuation(entry: const HeaderEntry&) -> bool {
     return (entry.flags & HEADER_FLAG_CONTINUATION) != 0 || entry.name_begin == entry.name_end;
 }
 
-abortfree fn is_sensitive(entry: const HeaderEntry&) -> bool {
+checkfree fn is_sensitive(entry: const HeaderEntry&) -> bool {
     return (entry.flags & HEADER_FLAG_SENSITIVE) != 0;
 }
 
-abortfree fn is_cookie_state(entry: const HeaderEntry&) -> bool {
+checkfree fn is_cookie_state(entry: const HeaderEntry&) -> bool {
     return (entry.flags & HEADER_FLAG_COOKIE_STATE) != 0;
 }
 
-abortfree fn is_challenge(entry: const HeaderEntry&) -> bool {
+checkfree fn is_challenge(entry: const HeaderEntry&) -> bool {
     return (entry.flags & HEADER_FLAG_CHALLENGE) != 0;
 }
 
-abortfree fn is_security_state(entry: const HeaderEntry&) -> bool {
+checkfree fn is_security_state(entry: const HeaderEntry&) -> bool {
     return (entry.flags & HEADER_FLAG_SECURITY_STATE) != 0;
 }
 
-abortfree fn is_non_cacheable(entry: const HeaderEntry&) -> bool {
+checkfree fn is_non_cacheable(entry: const HeaderEntry&) -> bool {
     return (entry.flags & HEADER_FLAG_NON_CACHEABLE) != 0;
 }
 
@@ -717,7 +717,7 @@ const HEADER_WIPE_MASK: u8 = HEADER_FLAG_SENSITIVE | HEADER_FLAG_COOKIE_STATE | 
 // slot is already 0xFF by invariant. Invalidates entries, comma mirror, bloom, and
 // metadata together. Zeroizes raw_buf before clear whenever any sensitive/cookie/challenge
 // header was stored or the map was left invalid (partial/failed parse).
-abortfree fn reset_for_keep_alive(map: HeaderMap&) {
+checkfree fn reset_for_keep_alive(map: HeaderMap&) {
     var needs_wipe = !map.valid;
     if map.entries.len > 0 && map.entries.len < 32 {
         for &e in map.entries {
@@ -924,7 +924,7 @@ const SLOT_CSP:               u8 = 47; // WellKnownHeader.ContentSecurityPolicy
 const SLOT_ACAO:              u8 = 51; // WellKnownHeader.AccessControlAllowOrigin
 const SLOT_ACAC:              u8 = 52; // WellKnownHeader.AccessControlAllowCredentials
 
-abortfree inline fn has_inline_slot(map: const HeaderMap&, slot: u8) -> bool {
+checkfree inline fn has_inline_slot(map: const HeaderMap&, slot: u8) -> bool {
     let idx = map.inline_slots[slot & 63];
     return idx != 0xFF && idx < map.entries.len;
 }
@@ -1066,7 +1066,7 @@ fn parse_headers_with_overflow(
 // Example:
 //   raw = "GET / HTTP/1.1\r\nHost: a\r\n\r\n", start = 0
 //   returns: 14
-abortfree inline fn find_line_end_idx(raw: const u8[:], start: i64) -> i64 {
+checkfree inline fn find_line_end_idx(raw: const u8[:], start: i64) -> i64 {
     let n = raw.len;
     guard start < n else { return n; }
     var rest = if start > 0 { raw[start..] } else { raw };
@@ -1300,7 +1300,7 @@ fn get_header(map: const HeaderMap&, name: const u8[:]) -> const u8[:] {
 
 // Defense(header-arena-slice-guard): Dispatches HEADER_SRC_ARENA against spill_raw bounds instead
 // of map.raw_buf so compaction and has_header never OOB-slice spilled entries.
-abortfree inline fn resolve_entry_name_buf(
+checkfree inline fn resolve_entry_name_buf(
     stack_raw: const u8[:],
     spill_raw: const u8[:],
     entry:     const HeaderEntry&,
@@ -1315,7 +1315,7 @@ abortfree inline fn resolve_entry_name_buf(
     return stack_raw[b..e];
 }
 
-abortfree inline fn resolve_entry_value_buf(
+checkfree inline fn resolve_entry_value_buf(
     stack_raw: const u8[:],
     spill_raw: const u8[:],
     entry:     const HeaderEntry&,
@@ -1330,7 +1330,7 @@ abortfree inline fn resolve_entry_value_buf(
     return stack_raw[b..e];
 }
 
-abortfree fn entry_name_spill(
+checkfree fn entry_name_spill(
     map:   const HeaderMap&,
     arena: const OverflowArena&,
     entry: const HeaderEntry&,
@@ -1338,7 +1338,7 @@ abortfree fn entry_name_spill(
     return resolve_entry_name_buf(map.raw_buf[..], arena.spill_raw[..], entry);
 }
 
-abortfree fn entry_value_spill(
+checkfree fn entry_value_spill(
     map:   const HeaderMap&,
     arena: const OverflowArena&,
     entry: const HeaderEntry&,
@@ -1346,11 +1346,11 @@ abortfree fn entry_value_spill(
     return resolve_entry_value_buf(map.raw_buf[..], arena.spill_raw[..], entry);
 }
 
-abortfree fn header_count_spill(map: const HeaderMap&, arena: const OverflowArena&) -> i64 {
+checkfree fn header_count_spill(map: const HeaderMap&, arena: const OverflowArena&) -> i64 {
     return goose_core::add_sat_i64(map.entries.len, arena.spill_entries.len);
 }
 
-abortfree fn header_entry_at_spill(
+checkfree fn header_entry_at_spill(
     map:   const HeaderMap&,
     arena: const OverflowArena&,
     idx:   i64,
@@ -1365,14 +1365,14 @@ abortfree fn header_entry_at_spill(
     return arena.spill_entries[spill_idx], true;
 }
 
-abortfree fn header_view_name(v: const HeaderView&, entry: const HeaderEntry&) -> const u8[:] {
+checkfree fn header_view_name(v: const HeaderView&, entry: const HeaderEntry&) -> const u8[:] {
     let b: i64 = entry.name_begin;
     let e: i64 = entry.name_end;
     guard b >= 0 && b <= e && e <= v.raw.len else { return ""; }
     return v.raw[b..e];
 }
 
-abortfree fn header_view_value(v: const HeaderView&, entry: const HeaderEntry&) -> const u8[:] {
+checkfree fn header_view_value(v: const HeaderView&, entry: const HeaderEntry&) -> const u8[:] {
     let b: i64 = entry.values_begin;
     let e: i64 = entry.values_end;
     guard b >= 0 && b <= e && e <= v.raw.len else { return ""; }
@@ -1491,7 +1491,7 @@ fn has_header_spill(map: const HeaderMap&, arena: const OverflowArena&, name: co
     return has_header_slices(map, arena.spill_entries[..], arena.spill_raw[..], name);
 }
 
-abortfree fn get_inline(map: const HeaderMap&, id: WellKnownHeader) -> const u8[:] {
+checkfree fn get_inline(map: const HeaderMap&, id: WellKnownHeader) -> const u8[:] {
     guard id != WellKnownHeader.Unknown else { return ""; }
     let idx = map.inline_slots[well_known_to_slot(id) & 63];
     guard idx != 0xFF && idx < map.entries.len else { return ""; }
@@ -1765,21 +1765,21 @@ inline fn update_single_vary_value(map: HeaderMap&, new_val: const u8[:]) -> boo
     return true;
 }
 
-abortfree fn entry_name(map: const HeaderMap&, entry: const HeaderEntry&) -> const u8[:] {
+checkfree fn entry_name(map: const HeaderMap&, entry: const HeaderEntry&) -> const u8[:] {
     let b: i64 = entry.name_begin;
     let e: i64 = entry.name_end;
     guard entry.reserved == HEADER_SRC_STACK && b >= 0 && b <= e && e <= map.raw_buf.len else { return ""; }
     return map.raw_buf[b..e];
 }
 
-abortfree fn entry_value(map: const HeaderMap&, entry: const HeaderEntry&) -> const u8[:] {
+checkfree fn entry_value(map: const HeaderMap&, entry: const HeaderEntry&) -> const u8[:] {
     let b: i64 = entry.values_begin;
     let e: i64 = entry.values_end;
     guard entry.reserved == HEADER_SRC_STACK && b >= 0 && b <= e && e <= map.raw_buf.len else { return ""; }
     return map.raw_buf[b..e];
 }
 
-abortfree fn clear(map: HeaderMap&) {
+checkfree fn clear(map: HeaderMap&) {
     reset_for_keep_alive(map);
 }
 

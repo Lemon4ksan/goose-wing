@@ -48,7 +48,7 @@ const HPACK_PREFIX_MASKS: const u64[256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-abortfree inline fn hpack_prefix_mask(prefix_bits: u8) -> u64 {
+checkfree inline fn hpack_prefix_mask(prefix_bits: u8) -> u64 {
     return HPACK_PREFIX_MASKS[prefix_bits];
 }
 

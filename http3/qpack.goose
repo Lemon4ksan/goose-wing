@@ -138,7 +138,7 @@ fn qpack_duplicate(tbl: QpackTable&, rel_idx: u64) -> bool {
 // ---- Pinning, Unacked Section Tracking & Blocked Streams -------------------
 
 // Pins an entry in the dynamic table in O(1) to prevent eviction while in active use (RFC 9204 §2.1.1).
-abortfree fn qpack_pin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
+checkfree fn qpack_pin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
     let n = tbl.entries.len;
     guard n > 0 else { return false; }
     let first_abs = tbl.entries[0].abs_index;
@@ -152,7 +152,7 @@ abortfree fn qpack_pin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
 }
 
 // Unpins an entry in the dynamic table in O(1) after active reference is released.
-abortfree fn qpack_unpin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
+checkfree fn qpack_unpin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
     let n = tbl.entries.len;
     guard n > 0 else { return false; }
     let first_abs = tbl.entries[0].abs_index;
@@ -167,7 +167,7 @@ abortfree fn qpack_unpin_entry(tbl: QpackTable&, abs_idx: u64) -> bool {
     return true;
 }
 
-abortfree fn qpack_can_track_stream_ref(tbl: const QpackTable&, stream_id: u64) -> bool {
+checkfree fn qpack_can_track_stream_ref(tbl: const QpackTable&, stream_id: u64) -> bool {
     for &sec in tbl.unacked_sections {
         if sec.stream_id == stream_id && sec.ric == 0 {
             return sec.ref_entries.len < sec.ref_entries.cap;
@@ -880,7 +880,7 @@ enum QpackIndexingPolicy {
     NeverIndex,
 }
 
-abortfree inline fn is_qpack_sensitive_name(name: const u8[:]) -> bool {
+checkfree inline fn is_qpack_sensitive_name(name: const u8[:]) -> bool {
     return match name.len {
         6 => name.eq_ascii_fold("cookie"),
         10 => name.eq_ascii_fold("set-cookie"),
@@ -890,7 +890,7 @@ abortfree inline fn is_qpack_sensitive_name(name: const u8[:]) -> bool {
     };
 }
 
-abortfree fn find_qpack_static_name(name: const u8[:]) -> i64, bool {
+checkfree fn find_qpack_static_name(name: const u8[:]) -> i64, bool {
     let s_idx, _, found = find_qpack_static_field_info(name, "");
     guard found else { return 0, false; }
     return s_idx as i64, true;

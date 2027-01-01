@@ -161,7 +161,7 @@ inline fn h1_close_eof(s: H1Conn&) -> Effect {
     return Effect.Close { err: ProtoError.PeerClosed, wire_code: 0 };
 }
 
-abortfree inline fn h1_has_bad_field_val_byte(s: const u8[:]) -> bool {
+checkfree inline fn h1_has_bad_field_val_byte(s: const u8[:]) -> bool {
     let n = s.len;
     var i: i64 = 0;
     while i <= n - 8 {
@@ -188,7 +188,7 @@ inline fn h1_view_method_is(view: const QuillView&, method: const u8[:]) -> bool
 
 // Non-aliasing 32B/8B block copy via hoisted stack bounce so GCC SROA lowers slice copies
 // to SSE2 16B movdqu/movups instead of byte-at-a-time loops on aliasing u8[:] pointers.
-abortfree fn h1_copy_span(dst: u8[:], src: const u8[:]) {
+checkfree fn h1_copy_span(dst: u8[:], src: const u8[:]) {
     let n = src.len;
     guard n > 0 && dst.len >= n else { return; }
     var i: i64 = 0;
@@ -213,7 +213,12 @@ abortfree fn h1_copy_span(dst: u8[:], src: const u8[:]) {
         dst[i..i + 8].copy_from(blk8[..]);
         i += 8;
     }
-    if i < n { dst[i..n].copy_from(src[i..n]); }
+    if i < n {
+        let d = dst[i..n];
+        let s = src[i..n];
+        guard d.len == s.len else { return; }
+        d.copy_from(s);
+    }
 }
 
 // Appends `src` into `out` at `pos` without truncation; leaves `pos` unchanged on false.
@@ -221,7 +226,7 @@ abortfree fn h1_copy_span(dst: u8[:], src: const u8[:]) {
 // Example:
 //   out = [0; 8], pos = 2, src = "ab"
 //   returns: true, pos = 4 (out[2..4] == "ab")
-abortfree inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
+checkfree inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> bool {
     let p = pos;
     guard p >= 0 && p <= out.len && src.len >= 0 && src.len <= out.len - p else {
         return false;
@@ -231,7 +236,9 @@ abortfree inline fn h1_write_bytes(out: u8[:], pos: i64&, src: const u8[:]) -> b
     if src.len >= 8 {
         h1_copy_span(out[p..end], src);
     } else if src.len > 0 {
-        out[p..end].copy_from(src);
+        let d = out[p..end];
+        guard d.len == src.len else { return false; }
+        d.copy_from(src);
     }
     pos = end;
     return true;
@@ -327,7 +334,7 @@ fn h1_wait_head_bytes(
     return Effect.NeedBytes { min_bytes: rem.len + 1 };
 }
 
-abortfree inline fn h1_is_valid_target(target: const u8[:]) -> bool {
+checkfree inline fn h1_is_valid_target(target: const u8[:]) -> bool {
     let n = target.len;
     guard n > 0 else { return false; }
     var i: i64 = 0;
@@ -347,7 +354,7 @@ abortfree inline fn h1_is_valid_target(target: const u8[:]) -> bool {
     return true;
 }
 
-abortfree inline fn h1_parse_version(ver: const u8[:]) -> u8, bool {
+checkfree inline fn h1_parse_version(ver: const u8[:]) -> u8, bool {
     guard ver.len == 8 else { return 0, false; }
     let w = goose_core::read_le_u64(ver, 0);
     if w == H1_HTTP11_LE { return 1, true; }
@@ -359,7 +366,7 @@ abortfree inline fn h1_parse_version(ver: const u8[:]) -> u8, bool {
 //
 // Example:
 //   line = "GET / HTTP/1.1", limit = 5 -> 3
-abortfree inline fn h1_scan_req_method(line: const u8[:], limit: i64) -> i64 {
+checkfree inline fn h1_scan_req_method(line: const u8[:], limit: i64) -> i64 {
     guard limit >= 1 && limit <= line.len else { return -1; }
     let w0 = goose_core::read_le_u32(line, 0);
     if w0 == H1_GET_SP_LE { return 3; }
@@ -473,7 +480,7 @@ fn parse_h1_status_line(s: H1Conn&, line: const u8[:]) -> ProtoError {
 //
 // Example:
 //   wire = "GET / HTTP/1.1\r\nHost: a\r\n", start = 0 -> (14, ProtoError.None)
-abortfree inline fn h1_scan_crlf_line(wire: const u8[:], start: i64) -> i64, ProtoError {
+checkfree inline fn h1_scan_crlf_line(wire: const u8[:], start: i64) -> i64, ProtoError {
     let n = wire.len;
     var p = start;
     while p <= n - 8 {
@@ -511,7 +518,7 @@ abortfree inline fn h1_scan_crlf_line(wire: const u8[:], start: i64) -> i64, Pro
 //
 // Example:
 //   wire = "api.example.com\r\n", start = 0 -> (15, ProtoError.None)
-abortfree inline fn h1_scan_hdr_val_crlf(wire: const u8[:], start: i64) -> i64, ProtoError {
+checkfree inline fn h1_scan_hdr_val_crlf(wire: const u8[:], start: i64) -> i64, ProtoError {
     let n = wire.len;
     var p = start;
     let limit = n - 8;
@@ -553,7 +560,7 @@ abortfree inline fn h1_scan_hdr_val_crlf(wire: const u8[:], start: i64) -> i64, 
 //
 // Example:
 //   wire = "Host: a.local\r\n", off = 0 -> (4, ProtoError.None)
-abortfree inline fn h1_scan_hdr_colon(wire: const u8[:], off: i64) -> i64, ProtoError {
+checkfree inline fn h1_scan_hdr_colon(wire: const u8[:], off: i64) -> i64, ProtoError {
     let n = wire.len;
     var p = off;
     let limit = n - 8;
@@ -585,7 +592,7 @@ abortfree inline fn h1_scan_hdr_colon(wire: const u8[:], off: i64) -> i64, Proto
 //
 // Example:
 //   wire = "GET /api HTTP/1.1\r\nHost: a\r\n" -> (19, true)
-abortfree inline fn h1_fast_req_line(s: H1Conn&, wire: const u8[:]) -> i64, bool {
+checkfree inline fn h1_fast_req_line(s: H1Conn&, wire: const u8[:]) -> i64, bool {
     let n = wire.len;
     guard n >= 16 && n <= MAX_QUILL_WIRE_BYTES else { return 0, false; }
     let w0 = goose_core::read_le_u32(wire, 0);
@@ -978,7 +985,7 @@ fn h1_on_fixed_body(s: H1Conn&, rest: const u8[:], eof: bool, consumed: i64&) ->
     return Effect.Deliver { ev: ev };
 }
 
-abortfree inline fn h1_skip_bws(s: const u8[:], pos: i64&) {
+checkfree inline fn h1_skip_bws(s: const u8[:], pos: i64&) {
     guard pos >= 0 && pos <= s.len else { pos = s.len; return; }
     var p = pos;
     while p < s.len {
@@ -992,7 +999,7 @@ abortfree inline fn h1_skip_bws(s: const u8[:], pos: i64&) {
 // Example:
 //   s = "\"a\\\"b\"", pos = 0
 //   returns: true, pos = 6
-abortfree fn h1_scan_chunk_ext_quoted(s: const u8[:], pos: i64&) -> bool {
+checkfree fn h1_scan_chunk_ext_quoted(s: const u8[:], pos: i64&) -> bool {
     let start = pos;
     guard start >= 0 && start < s.len else { return false; }
     if s[start] != '"' { return false; }
@@ -1013,7 +1020,7 @@ abortfree fn h1_scan_chunk_ext_quoted(s: const u8[:], pos: i64&) -> bool {
 // RFC 9112 Section 7.1.1 chunk-ext ABNF after the first ';':
 //   BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] *( BWS ";" BWS chunk-ext-name ... )
 // where name = token and val = token / quoted-string.
-abortfree fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
+checkfree fn h1_is_valid_chunk_ext(ext: const u8[:]) -> bool {
     let n = ext.len;
     guard n > 0 else { return false; }
     var pos: i64 = 0;
@@ -1302,7 +1309,7 @@ inline fn h1_write_hdr_line(
     return true, ProtoError.None;
 }
 
-abortfree inline fn h1_is_valid_authority_form(target: const u8[:]) -> bool {
+checkfree inline fn h1_is_valid_authority_form(target: const u8[:]) -> bool {
     guard target.len >= 3 else { return false; }
     for b in target {
         guard b > 0x20 && b < 0x7F && b != '/' && b != '?' && b != '#' && b != '\\' &&
@@ -1514,7 +1521,7 @@ inline fn h1_finalize_coalesce_mask(
 //
 // Example:
 //   view has 9 H1 headers with only Connection (bit 10) stripped -> 1 bulk copy_from of wire[0..298]
-abortfree inline fn h1_coalesce_wire_spans(
+checkfree inline fn h1_coalesce_wire_spans(
     view:               const QuillView&,
     first_reg:          i64,
     n:                  i64,

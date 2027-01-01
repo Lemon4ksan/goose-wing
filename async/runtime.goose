@@ -593,14 +593,14 @@ fn handle_coro_connected_event(rt: CoroRuntime&, host: net::Host&, task_idx: Tas
 fn dispatch_runtime_link_event(rt: CoroRuntime&, host: net::Host&, ev: const core::LinkEvent&) {
     match ev.kind {
         Timer => {
-            if ev.tag < rt.tasks.len as u64 {
-                let ti = ev.tag as TaskId;
-                if rt.tasks[ti].in_use &&
-                   rt.tasks[ti].wait_kind == TaskWaitKind.Timer && rt.tasks[ti].timer_id == ev.timer_id {
-                    rt.tasks[ti].timer_id = 0;
-                    resume_coro_task(rt, host, ti, Event.Timeout);
-                }
-            }
+            guard ev.tag < rt.tasks.len as u64 else { return; };
+            let ti = ev.tag as TaskId;
+            guard rt.tasks[ti].in_use &&
+                rt.tasks[ti].wait_kind == TaskWaitKind.Timer && rt.tasks[ti].timer_id == ev.timer_id else {
+                return;
+            };
+            rt.tasks[ti].timer_id = 0;
+            resume_coro_task(rt, host, ti, Event.Timeout);
         },
         Accepted => {
             if rt.accept_server && ev.listener.raw == rt.listener_link.raw {
@@ -609,35 +609,29 @@ fn dispatch_runtime_link_event(rt: CoroRuntime&, host: net::Host&, ev: const cor
         },
         Connected => {
             let task_idx = find_task_by_link(rt, ev.link);
-            if task_idx {
-                handle_coro_connected_event(rt, host, task_idx);
-            }
+            guard task_idx else { return; };
+            handle_coro_connected_event(rt, host, task_idx);
         },
         Data => {
             let task_idx = find_task_by_link(rt, ev.link);
-            if task_idx {
-                handle_coro_data_event(rt, host, task_idx, ev.data);
-            }
+            guard task_idx else { return; };
+            handle_coro_data_event(rt, host, task_idx, ev.data);
         },
         Writable => {
             let task_idx = find_task_by_link(rt, ev.link);
-            if task_idx {
-                if try_flush_task_tx(rt, host, task_idx) {
-                    release_task_handles(rt, host, task_idx);
-                }
-            }
+            guard task_idx else { return; };
+            guard try_flush_task_tx(rt, host, task_idx) else { return; };
+            release_task_handles(rt, host, task_idx);
         },
         Eof => {
             let task_idx = find_task_by_link(rt, ev.link);
-            if task_idx {
-                handle_coro_end_event(rt, host, task_idx, false);
-            }
+            guard task_idx else { return; };
+            handle_coro_end_event(rt, host, task_idx, false);
         },
         Closed => {
             let task_idx = find_task_by_link(rt, ev.link);
-            if task_idx {
-                handle_coro_end_event(rt, host, task_idx, true);
-            }
+            guard task_idx else { return; };
+            handle_coro_end_event(rt, host, task_idx, true);
         },
         _ => {},
     };

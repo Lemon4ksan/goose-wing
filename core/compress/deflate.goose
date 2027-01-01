@@ -653,14 +653,14 @@ const FIXED_DIST_FAST: u32[128] = [
     0x01000405, 0x09030105, 0x05003105, 0x0D300105, 0x03000D05, 0x0B0C0105, 0x0700C105, 0x60000005,
 ];
 
-abortfree inline fn reverse_bits_u32(c: u32, len: u32) -> u32 {
+checkfree inline fn reverse_bits_u32(c: u32, len: u32) -> u32 {
     let lo = BIT_REV8[(c & 0xFF) as! i64] as u32;
     let hi = BIT_REV8[((c >> 8) & 0xFF) as! i64] as u32;
     let r16 = (lo << 8) | hi;
     return r16 >> ((16 - len) & 15);
 }
 
-abortfree inline fn encode_fast_huff_entry(s: i32, len: u32, kind: HuffTableKind) -> u32 {
+checkfree inline fn encode_fast_huff_entry(s: i32, len: u32, kind: HuffTableKind) -> u32 {
     let l = len & 0xFF;
     if kind == HuffTableKind.LitLen {
         if s < 256 {
@@ -686,7 +686,7 @@ abortfree inline fn encode_fast_huff_entry(s: i32, len: u32, kind: HuffTableKind
     return (FAST_OP_INVALID << 24) | l;
 }
 
-abortfree fn fill_huff_entries(
+checkfree fn fill_huff_entries(
     table: u32[:],
     base:  i64,
     size:  i64,
@@ -706,7 +706,7 @@ abortfree fn fill_huff_entries(
     }
 }
 
-abortfree fn calc_huff_sub_bits(
+checkfree fn calc_huff_sub_bits(
     rem_counts: const u32[16]&,
     start_len:  u32,
     max_len:    u32,
@@ -726,7 +726,7 @@ abortfree fn calc_huff_sub_bits(
 }
 
 // Builds the 7-bit direct lookup table (`u16[128]`) for RFC 1951 code-length codes (0..18).
-abortfree fn build_codelen_table(lengths: const u8[19]&, table: u16[128]&) -> i32 {
+checkfree fn build_codelen_table(lengths: const u8[19]&, table: u16[128]&) -> i32 {
     var count:    u32[8] = [0; 8];
     var non_zero: u32    = 0;
     for s in 19 {
@@ -770,7 +770,7 @@ abortfree fn build_codelen_table(lengths: const u8[19]&, table: u16[128]&) -> i3
     return 0;
 }
 
-abortfree fn fill_huff_subtables(
+checkfree fn fill_huff_subtables(
     sorted:    const u16[288]&,
     count:     const u32[16]&,
     sym_idx_0: i64,
@@ -823,7 +823,7 @@ abortfree fn fill_huff_subtables(
     return true;
 }
 
-abortfree fn build_huff_2level_core(
+checkfree fn build_huff_2level_core(
     sorted:    const u16[288]&,
     count:     const u32[16]&,
     root_bits: u32,
@@ -860,7 +860,7 @@ abortfree fn build_huff_2level_core(
 
 // Constructs a 2-level direct-lookup Huffman table (`root_bits` primary + subtables).
 // Returns 0 on complete tree, >0 on incomplete tree, <0 on oversubscribed tree.
-abortfree fn build_huff_2level(
+checkfree fn build_huff_2level(
     lengths:   const u8[:],
     n_symbols: i32,
     root_bits: u32,
@@ -928,7 +928,7 @@ abortfree fn build_huff_2level(
 // Example:
 //   r.bit_count = 16, h_code[0] = (5 << 8) | 3
 //   returns: 5, true
-abortfree fn decode_codelen_symbol(r: BitReader&, h_code: const u16[128]&) -> i32, bool {
+checkfree fn decode_codelen_symbol(r: BitReader&, h_code: const u16[128]&) -> i32, bool {
     if r.bit_count < 7 {
         refill_bits_tail(r);
     }
@@ -1008,7 +1008,7 @@ fn apply_deflate_match<B>(
     return true;
 }
 
-abortfree fn peek_huff_2level(
+checkfree fn peek_huff_2level(
     r:         const BitReader&,
     table:     const u32[:],
     root_mask: u64,
@@ -1055,7 +1055,7 @@ fn decode_match_distance(r: BitReader&, dist_table: const u32[:]) -> i32, Compre
     return dist_val as! i32, CompressError.None;
 }
 
-abortfree inline fn resolve_fast_entry(
+checkfree inline fn resolve_fast_entry(
     table:     const u32[:],
     bit_buf:   u64&,
     bit_count: u32&,
@@ -1346,7 +1346,7 @@ fn inflate_fixed_block<B>(
     );
 }
 
-abortfree fn fill_repeated_code_len(
+checkfree fn fill_repeated_code_len(
     lit_dist_lens: u8[320]&,
     cur_idx:       u32&,
     total_codes:   u32,
@@ -1411,7 +1411,7 @@ fn read_dynamic_code_lengths(
     return CompressError.None;
 }
 
-abortfree fn validate_incomplete_distance_codes(lit_dist_lens: const u8[:], nlen: i32, ndist: i32) -> bool {
+checkfree fn validate_incomplete_distance_codes(lit_dist_lens: const u8[:], nlen: i32, ndist: i32) -> bool {
     var dist_non_zero: u32 = 0;
     var max_dist_len:  u8  = 0;
     let base = nlen as i64;
@@ -1925,7 +1925,7 @@ struct StageBitWriter {
     stage:    u8[512] = [0; 512],
 }
 
-abortfree inline fn stage_put_u32(sb: StageBitWriter&, val: u32) {
+checkfree inline fn stage_put_u32(sb: StageBitWriter&, val: u32) {
     let idx = sb.s_len;
     guard idx >= 0 && idx <= 508 else { return; }
     let b4: u8[4] = [
@@ -1969,7 +1969,7 @@ inline fn sb_sync_to_writer<B>(sb: StageBitWriter&, w: BitWriter&, out: B&) {
     }
 }
 
-abortfree inline fn pack_fixed_dist(dist: i32) -> u64 {
+checkfree inline fn pack_fixed_dist(dist: i32) -> u64 {
     let d_i64 = dist as i64;
     if d_i64 > 0 && d_i64 <= 512 {
         let dp = FIXED_DIST_PACKED[d_i64] as u64;
@@ -2048,7 +2048,7 @@ fn emit_fixed_block<B>(tokens: const LzToken[:], out: B&, w: BitWriter&, is_fina
 
 // ---- level-1 single-pass pure-Goose SWAR compressor ------------------------
 
-abortfree fn match_len_nodict(src: const u8[:], pos: i64, cand: i64, max_l: i64) -> i32 {
+checkfree fn match_len_nodict(src: const u8[:], pos: i64, cand: i64, max_l: i64) -> i32 {
     let p_end = pos + max_l;
     let c_end = cand + max_l;
     guard pos >= 0 && cand >= 0 && max_l >= 0
@@ -2114,7 +2114,7 @@ fn finish_fast_l1_fixed<B>(
     return !w.overflow;
 }
 
-abortfree inline fn l1_insert_anchor_u16(
+checkfree inline fn l1_insert_anchor_u16(
     src:     const u8[:],
     anchor:  i64,
     head:    u16[:],

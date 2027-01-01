@@ -121,7 +121,7 @@ struct GePrecomp {
 
 // ---- Fe9 field operations (0-BCE, branchless, pure u64) --------------------
 
-abortfree inline fn fe9_add(a: Fe9, b: Fe9) -> Fe9 {
+checkfree inline fn fe9_add(a: Fe9, b: Fe9) -> Fe9 {
     return Fe9 {
         l: [
             a.l[0] + b.l[0], a.l[1] + b.l[1], a.l[2] + b.l[2],
@@ -132,7 +132,7 @@ abortfree inline fn fe9_add(a: Fe9, b: Fe9) -> Fe9 {
 }
 
 // Computes (a - b) mod p with 1-pass carry propagation so output limbs remain canonical (< 1.001 * 2^{w_i}).
-abortfree inline fn fe9_sub(a: Fe9, b: Fe9) -> Fe9 {
+checkfree inline fn fe9_sub(a: Fe9, b: Fe9) -> Fe9 {
     var r = Fe9 { .. };
     var v = a.l[0] + FE9_4P0 - b.l[0];
     r.l[0] = v & FE9_M29;
@@ -164,12 +164,12 @@ abortfree inline fn fe9_sub(a: Fe9, b: Fe9) -> Fe9 {
     return r;
 }
 
-abortfree inline fn fe9_neg(a: Fe9) -> Fe9 {
+checkfree inline fn fe9_neg(a: Fe9) -> Fe9 {
     return fe9_sub(FE9_ZERO, a);
 }
 
 // Multiplies a canonical Fe9 element by a small constant (e.g. X25519_A24 = 121665) in 9 muls.
-abortfree inline fn fe9_mul_small(a: Fe9, k: u64) -> Fe9 {
+checkfree inline fn fe9_mul_small(a: Fe9, k: u64) -> Fe9 {
     var r = Fe9 { .. };
     var v = a.l[0] * k;
     r.l[0] = v & FE9_M29;
@@ -204,7 +204,7 @@ abortfree inline fn fe9_mul_small(a: Fe9, k: u64) -> Fe9 {
 }
 
 // Reduces the 17-limb Karatsuba product t[0..16] mod (2^255 - 19) into canonical Fe9.
-abortfree inline fn fe9_reduce_17(t: const u64[17]&) -> Fe9 {
+checkfree inline fn fe9_reduce_17(t: const u64[17]&) -> Fe9 {
     var h0 = t[9];
     var h1 = t[10] + (h0 >> 29);
     h0 &= FE9_M29;
@@ -258,7 +258,7 @@ abortfree inline fn fe9_reduce_17(t: const u64[17]&) -> Fe9 {
 
 // 3-way Karatsuba multiplication over GF(2^255 - 19): 54 pure u64 muls, zero C calls, zero branches.
 // Invariant(fe9-mul-bounds): Inputs <= 2.1 * 2^{29/28} keep all intermediates <= 63 bits (< 2^64).
-abortfree fn fe9_mul(x: const Fe9&, y: const Fe9&) -> Fe9 {
+checkfree fn fe9_mul(x: const Fe9&, y: const Fe9&) -> Fe9 {
     let a0 = x.l[0]; let a1 = x.l[1]; let a2 = x.l[2];
     let b0 = x.l[3]; let b1 = x.l[4]; let b2 = x.l[5];
     let c0 = x.l[6]; let c1 = x.l[7]; let c2 = x.l[8];
@@ -319,7 +319,7 @@ abortfree fn fe9_mul(x: const Fe9&, y: const Fe9&) -> Fe9 {
 }
 
 // 3-way Karatsuba squaring over GF(2^255 - 19): 36 pure u64 muls, zero C calls, zero branches.
-abortfree fn fe9_sqr(x: const Fe9&) -> Fe9 {
+checkfree fn fe9_sqr(x: const Fe9&) -> Fe9 {
     let a0 = x.l[0]; let a1 = x.l[1]; let a2 = x.l[2];
     let b0 = x.l[3]; let b1 = x.l[4]; let b2 = x.l[5];
     let c0 = x.l[6]; let c1 = x.l[7]; let c2 = x.l[8];
@@ -380,7 +380,7 @@ abortfree fn fe9_sqr(x: const Fe9&) -> Fe9 {
 }
 
 // Constant-time conditional swap of Fe9 values driven by swap_bit in {0, 1}.
-abortfree inline fn fe9_cswap(a: Fe9&, b: Fe9&, swap_bit: u64) {
+checkfree inline fn fe9_cswap(a: Fe9&, b: Fe9&, swap_bit: u64) {
     let mask = goose_core::ct_mask_u64(swap_bit);
     for i in 9 {
         let diff = (a.l[i] ^ b.l[i]) & mask;
@@ -390,7 +390,7 @@ abortfree inline fn fe9_cswap(a: Fe9&, b: Fe9&, swap_bit: u64) {
 }
 
 // Unpacks 32 little-endian bytes into Fe9 (masking MSB bit 255 per RFC 7748 / RFC 8032).
-abortfree fn fe9_frombytes(s: const u8[32]&) -> Fe9 {
+checkfree fn fe9_frombytes(s: const u8[32]&) -> Fe9 {
     let w0 = goose_core::read_le_u64(s[..], 0);
     let w1 = goose_core::read_le_u64(s[..], 8);
     let w2 = goose_core::read_le_u64(s[..], 16);
@@ -410,7 +410,7 @@ abortfree fn fe9_frombytes(s: const u8[32]&) -> Fe9 {
     };
 }
 
-abortfree inline fn fe9_carry_pass(h: u64[9]&) -> u64 {
+checkfree inline fn fe9_carry_pass(h: u64[9]&) -> u64 {
     var c = h[0] >> 29;
     h[0] &= FE9_M29;
     h[1] += c; c = h[1] >> 28; h[1] &= FE9_M28;
@@ -426,7 +426,7 @@ abortfree inline fn fe9_carry_pass(h: u64[9]&) -> u64 {
 
 // Constant-time full reduction mod (2^255 - 19) and 32-byte little-endian encoding.
 // Defense(fe9-ct-reduce): Conditional subtraction of p uses carry-out q in {0,1} with zero branches.
-abortfree fn fe9_tobytes(x: Fe9) -> u8[32] {
+checkfree fn fe9_tobytes(x: Fe9) -> u8[32] {
     var h = x.l;
     h[0] += 19 * fe9_carry_pass(h);
     h[0] += 19 * fe9_carry_pass(h);
@@ -456,7 +456,7 @@ abortfree fn fe9_tobytes(x: Fe9) -> u8[32] {
     return out;
 }
 
-abortfree fn fe9_sqrn(x: Fe9, count: i64) -> Fe9 {
+checkfree fn fe9_sqrn(x: Fe9, count: i64) -> Fe9 {
     var r = x;
     for _ in count {
         r = fe9_sqr(r);
@@ -465,7 +465,7 @@ abortfree fn fe9_sqrn(x: Fe9, count: i64) -> Fe9 {
 }
 
 // Computes z^((p - 5) / 8) = z^(2^252 - 3) for Ed25519 square-root decompression.
-abortfree fn fe9_pow22523(z: Fe9) -> Fe9 {
+checkfree fn fe9_pow22523(z: Fe9) -> Fe9 {
     let t0 = fe9_sqr(z);
     let t1 = fe9_sqrn(t0, 2);
     let t1b = fe9_mul(z, t1);
@@ -491,7 +491,7 @@ abortfree fn fe9_pow22523(z: Fe9) -> Fe9 {
 }
 
 // Computes z^(p - 2) = z^(2^255 - 21) mod p (constant-time Fermat inversion).
-abortfree fn fe9_inv(z: Fe9) -> Fe9 {
+checkfree fn fe9_inv(z: Fe9) -> Fe9 {
     let t0 = fe9_sqr(z);
     let t1 = fe9_sqrn(t0, 2);
     let t1b = fe9_mul(z, t1);
@@ -517,7 +517,7 @@ abortfree fn fe9_inv(z: Fe9) -> Fe9 {
 }
 
 // Checks whether encoded Edwards y-coordinate (ignoring bit 255) is strictly < 2^255 - 19.
-abortfree fn fe9_is_canonical_y(s: const u8[32]&) -> bool {
+checkfree fn fe9_is_canonical_y(s: const u8[32]&) -> bool {
     let w0 = goose_core::read_le_u64(s[..], 0);
     let w1 = goose_core::read_le_u64(s[..], 8);
     let w2 = goose_core::read_le_u64(s[..], 16);
@@ -529,7 +529,7 @@ abortfree fn fe9_is_canonical_y(s: const u8[32]&) -> bool {
 }
 
 // Checks whether encoded y-coordinate (ignoring bit 255) matches any of the 8 small-order E[8] points.
-abortfree fn fe9_is_torsion_y(s: const u8[32]&) -> bool {
+checkfree fn fe9_is_torsion_y(s: const u8[32]&) -> bool {
     let w0 = goose_core::read_le_u64(s[..], 0);
     let w1 = goose_core::read_le_u64(s[..], 8);
     let w2 = goose_core::read_le_u64(s[..], 16);
@@ -546,7 +546,7 @@ abortfree fn fe9_is_torsion_y(s: const u8[32]&) -> bool {
 
 // ---- Edwards curve point operations (0-BCE) --------------------------------
 
-abortfree inline fn ge_p1p1_to_p2(p: GeP1P1) -> GeP2 {
+checkfree inline fn ge_p1p1_to_p2(p: GeP1P1) -> GeP2 {
     return GeP2 {
         x: fe9_mul(p.x, p.t),
         y: fe9_mul(p.y, p.z),
@@ -554,7 +554,7 @@ abortfree inline fn ge_p1p1_to_p2(p: GeP1P1) -> GeP2 {
     };
 }
 
-abortfree inline fn ge_p1p1_to_p3(p: GeP1P1) -> GeP3 {
+checkfree inline fn ge_p1p1_to_p3(p: GeP1P1) -> GeP3 {
     return GeP3 {
         x: fe9_mul(p.x, p.t),
         y: fe9_mul(p.y, p.z),
@@ -563,7 +563,7 @@ abortfree inline fn ge_p1p1_to_p3(p: GeP1P1) -> GeP3 {
     };
 }
 
-abortfree inline fn ge_p3_to_cached(p: GeP3) -> GeCached {
+checkfree inline fn ge_p3_to_cached(p: GeP3) -> GeCached {
     return GeCached {
         ypx: fe9_add(p.y, p.x),
         ymx: fe9_sub(p.y, p.x),
@@ -573,7 +573,7 @@ abortfree inline fn ge_p3_to_cached(p: GeP3) -> GeCached {
 }
 
 // Projective doubling P2 -> P1P1: 4S, 0M (Hisil et al. / Ref10 for a = -1).
-abortfree inline fn ge_p2_dbl(p: GeP2) -> GeP1P1 {
+checkfree inline fn ge_p2_dbl(p: GeP2) -> GeP1P1 {
     let xx = fe9_sqr(p.x);
     let yy = fe9_sqr(p.y);
     let zz = fe9_sqr(p.z);
@@ -587,12 +587,12 @@ abortfree inline fn ge_p2_dbl(p: GeP2) -> GeP1P1 {
     return GeP1P1 { x: r_x, y: r_y, z: r_z, t: r_t };
 }
 
-abortfree inline fn ge_p3_dbl(p: GeP3) -> GeP1P1 {
+checkfree inline fn ge_p3_dbl(p: GeP3) -> GeP1P1 {
     return ge_p2_dbl(GeP2 { x: p.x, y: p.y, z: p.z });
 }
 
 // Mixed addition P3 + Precomp -> P1P1: 3M, 0S.
-abortfree inline fn ge_madd(p: const GeP3&, q: const GePrecomp&) -> GeP1P1 {
+checkfree inline fn ge_madd(p: const GeP3&, q: const GePrecomp&) -> GeP1P1 {
     let ypx = fe9_add(p.y, p.x);
     let ymx = fe9_sub(p.y, p.x);
     let a = fe9_mul(ypx, q.ypx);
@@ -608,7 +608,7 @@ abortfree inline fn ge_madd(p: const GeP3&, q: const GePrecomp&) -> GeP1P1 {
 }
 
 // Mixed subtraction P3 - Precomp -> P1P1: 3M, 0S.
-abortfree inline fn ge_msub(p: const GeP3&, q: const GePrecomp&) -> GeP1P1 {
+checkfree inline fn ge_msub(p: const GeP3&, q: const GePrecomp&) -> GeP1P1 {
     let ypx = fe9_add(p.y, p.x);
     let ymx = fe9_sub(p.y, p.x);
     let a = fe9_mul(ypx, q.ymx);
@@ -624,7 +624,7 @@ abortfree inline fn ge_msub(p: const GeP3&, q: const GePrecomp&) -> GeP1P1 {
 }
 
 // Cached projective addition P3 + Cached -> P1P1: 4M, 0S.
-abortfree inline fn ge_add(p: const GeP3&, q: const GeCached&) -> GeP1P1 {
+checkfree inline fn ge_add(p: const GeP3&, q: const GeCached&) -> GeP1P1 {
     let ypx = fe9_add(p.y, p.x);
     let ymx = fe9_sub(p.y, p.x);
     let a = fe9_mul(ypx, q.ypx);
@@ -641,7 +641,7 @@ abortfree inline fn ge_add(p: const GeP3&, q: const GeCached&) -> GeP1P1 {
 }
 
 // Cached projective subtraction P3 - Cached -> P1P1: 4M, 0S.
-abortfree inline fn ge_sub(p: const GeP3&, q: const GeCached&) -> GeP1P1 {
+checkfree inline fn ge_sub(p: const GeP3&, q: const GeCached&) -> GeP1P1 {
     let ypx = fe9_add(p.y, p.x);
     let ymx = fe9_sub(p.y, p.x);
     let a = fe9_mul(ypx, q.ymx);
@@ -660,7 +660,7 @@ abortfree inline fn ge_sub(p: const GeP3&, q: const GeCached&) -> GeP1P1 {
 // Constant-time Niels table lookup for signed digit in [-8, 8] at comb position pos in 0..31.
 // Defense(ed25519-ct-table-scan): Scans all 8 entries unconditionally via ct_barrier_u32 so cache
 // lines and branches are independent of the secret scalar nibble.
-abortfree fn ge_select_base_ct(pos: i64, digit_i32: i32) -> GePrecomp {
+checkfree fn ge_select_base_ct(pos: i64, digit_i32: i32) -> GePrecomp {
     let d_u32 = ct_barrier_u32(digit_i32 as! u32);
     let neg_bit = (d_u32 >> 31) & 1;
     let neg_m32 = 0 - neg_bit;
@@ -697,7 +697,7 @@ abortfree fn ge_select_base_ct(pos: i64, digit_i32: i32) -> GePrecomp {
 
 // Constant-time fixed-base scalar multiplication a * B for any scalar with bit 255 == 0.
 // Uses 32x8 radix-16 signed comb (64 mixed adds + 4 doublings).
-abortfree fn ge_scalarmult_base_ct(a: const u8[32]&) -> GeP3 {
+checkfree fn ge_scalarmult_base_ct(a: const u8[32]&) -> GeP3 {
     var e: i32[64] = [0; 64];
     defer secure_zeroize_i32_slice(e[..]);
     for i in 32 {
@@ -728,7 +728,7 @@ abortfree fn ge_scalarmult_base_ct(a: const u8[32]&) -> GeP3 {
     return h;
 }
 
-abortfree inline fn ge_p3_tobytes_with_inv(p: GeP3, inv_z: Fe9) -> u8[32] {
+checkfree inline fn ge_p3_tobytes_with_inv(p: GeP3, inv_z: Fe9) -> u8[32] {
     let x = fe9_mul(p.x, inv_z);
     let y = fe9_mul(p.y, inv_z);
     var out = fe9_tobytes(y);
@@ -737,7 +737,7 @@ abortfree inline fn ge_p3_tobytes_with_inv(p: GeP3, inv_z: Fe9) -> u8[32] {
     return out;
 }
 
-abortfree inline fn ge_p2_tobytes(p: GeP2) -> u8[32] {
+checkfree inline fn ge_p2_tobytes(p: GeP2) -> u8[32] {
     let inv_z = fe9_inv(p.z);
     let x = fe9_mul(p.x, inv_z);
     let y = fe9_mul(p.y, inv_z);
@@ -751,7 +751,7 @@ abortfree inline fn ge_p2_tobytes(p: GeP2) -> u8[32] {
 
 // Decodes a 32-byte Ed25519 public key into -A, enforcing RFC 8032 / C2SP strict rules:
 // canonical y < p, non-small-order (rejects all 8 E[8] points), valid x, and no -0 sign bit.
-abortfree fn ge_frombytes_negate_strict(s: const u8[32]&, out: GeP3&) -> bool {
+checkfree fn ge_frombytes_negate_strict(s: const u8[32]&, out: GeP3&) -> bool {
     guard fe9_is_canonical_y(s) && !fe9_is_torsion_y(s) else { return false; }
     let y = fe9_frombytes(s);
     let y2 = fe9_sqr(y);
@@ -789,7 +789,7 @@ abortfree fn ge_frombytes_negate_strict(s: const u8[32]&, out: GeP3&) -> bool {
 }
 
 // Loads odd multiple (2*idx + 1) * base from a 1728-element u32 Niels table.
-abortfree inline fn ge_load_table_precomp(tbl: const u32[1728]&, idx: i64) -> GePrecomp {
+checkfree inline fn ge_load_table_precomp(tbl: const u32[1728]&, idx: i64) -> GePrecomp {
     let off = (idx & 63) * 27;
     var out = GePrecomp { .. };
     guard off >= 0 && off + 27 <= 1728 else { return out; }
@@ -802,7 +802,7 @@ abortfree inline fn ge_load_table_precomp(tbl: const u32[1728]&, idx: i64) -> Ge
 }
 
 // Loads odd multiple (2*idx + 1) * B from FE9_BI_TABLE (public verification input).
-abortfree inline fn ge_load_bi_precomp(idx: i64) -> GePrecomp {
+checkfree inline fn ge_load_bi_precomp(idx: i64) -> GePrecomp {
     return ge_load_table_precomp(FE9_BI_TABLE, idx);
 }
 
@@ -816,7 +816,7 @@ const SC_8L_U256: const u64[4] = [
     0x8000000000000000,
 ];
 
-abortfree inline fn u256_bitlen(a: const u64[4]&) -> i64 {
+checkfree inline fn u256_bitlen(a: const u64[4]&) -> i64 {
     if a[3] != 0 { return 256 - clz(a[3]); }
     if a[2] != 0 { return 192 - clz(a[2]); }
     if a[1] != 0 { return 128 - clz(a[1]); }
@@ -824,14 +824,14 @@ abortfree inline fn u256_bitlen(a: const u64[4]&) -> i64 {
     return 0;
 }
 
-abortfree inline fn u256_ge(a: const u64[4]&, b: const u64[4]&) -> bool {
+checkfree inline fn u256_ge(a: const u64[4]&, b: const u64[4]&) -> bool {
     if a[3] != b[3] { return a[3] > b[3]; }
     if a[2] != b[2] { return a[2] > b[2]; }
     if a[1] != b[1] { return a[1] > b[1]; }
     return a[0] >= b[0];
 }
 
-abortfree inline fn u256_shl(a: const u64[4]&, shift: i64) -> u64[4] {
+checkfree inline fn u256_shl(a: const u64[4]&, shift: i64) -> u64[4] {
     if shift <= 0 { return a; }
     if shift >= 256 { return [0; 4]; }
     let w = shift >> 6;
@@ -851,7 +851,7 @@ abortfree inline fn u256_shl(a: const u64[4]&, shift: i64) -> u64[4] {
     return out;
 }
 
-abortfree inline fn u256_sub(a: const u64[4]&, b: const u64[4]&) -> u64[4] {
+checkfree inline fn u256_sub(a: const u64[4]&, b: const u64[4]&) -> u64[4] {
     var out: u64[4] = [0; 4];
     var borrow = 0 as u64;
     for i in 4 {
@@ -865,7 +865,7 @@ abortfree inline fn u256_sub(a: const u64[4]&, b: const u64[4]&) -> u64[4] {
     return out;
 }
 
-abortfree inline fn u256_add(a: const u64[4]&, b: const u64[4]&) -> u64[4] {
+checkfree inline fn u256_add(a: const u64[4]&, b: const u64[4]&) -> u64[4] {
     var out: u64[4] = [0; 4];
     var carry = 0 as u64;
     for i in 4 {
@@ -879,14 +879,14 @@ abortfree inline fn u256_add(a: const u64[4]&, b: const u64[4]&) -> u64[4] {
     return out;
 }
 
-abortfree inline fn u256_store_le(a: const u64[4]&, out: u8[32]&) {
+checkfree inline fn u256_store_le(a: const u64[4]&, out: u8[32]&) {
     goose_core::write_le_u64_at(out[..], 0, a[0]);
     goose_core::write_le_u64_at(out[..], 8, a[1]);
     goose_core::write_le_u64_at(out[..], 16, a[2]);
     goose_core::write_le_u64_at(out[..], 24, a[3]);
 }
 
-abortfree inline fn u256_reduce_step(
+checkfree inline fn u256_reduce_step(
     r0: u64[4]&,
     r1: const u64[4]&,
     t0: u64[4]&,
@@ -913,7 +913,7 @@ abortfree inline fn u256_reduce_step(
 // (if out_v_neg then -u else +u) * h === v (mod 8L).
 // Invariant(antipa-strict-8l): Reducing modulo 8L with odd u guarantees gcd(u, 8L) = 1 so
 // [u](s*B - h*A - R) == O <=> s*B - h*A - R == O on all points including mixed-order A.
-abortfree fn sc_half_gcd_mod_8l(
+checkfree fn sc_half_gcd_mod_8l(
     h_bytes:   const u8[32]&,
     out_u:     u8[32]&,
     out_v:     u8[32]&,
@@ -969,7 +969,7 @@ abortfree fn sc_half_gcd_mod_8l(
 
 // Compact wNAF encoder for <= 132-bit public scalars into i8[136] (width <= 8).
 // Uses 3 little-endian u64 words so window extraction is O(1) shift+mask per non-zero digit.
-abortfree fn sc_slide_wnaf_136(a: const u8[:], nbits: i64, width: i32, out: i8[136]&) {
+checkfree fn sc_slide_wnaf_136(a: const u8[:], nbits: i64, width: i32, out: i8[136]&) {
     var w0 = 0 as u64;
     var w1 = 0 as u64;
     var w2 = 0 as u64;
@@ -1034,7 +1034,7 @@ abortfree fn sc_slide_wnaf_136(a: const u8[:], nbits: i64, width: i32, out: i8[1
     }
 }
 
-abortfree inline fn ge_build_cached_4(p: const GeP3&, tbl: GeCached[4]&) {
+checkfree inline fn ge_build_cached_4(p: const GeP3&, tbl: GeCached[4]&) {
     tbl[0] = ge_p3_to_cached(p);
     let p2 = ge_p1p1_to_p3(ge_p3_dbl(p));
     var cur = p;
@@ -1044,7 +1044,7 @@ abortfree inline fn ge_build_cached_4(p: const GeP3&, tbl: GeCached[4]&) {
     }
 }
 
-abortfree inline fn ge_apply_cached4_naf_inplace(t: GeP1P1&, d: i8, tbl: const GeCached[4]&) {
+checkfree inline fn ge_apply_cached4_naf_inplace(t: GeP1P1&, d: i8, tbl: const GeCached[4]&) {
     if d > 0 {
         let k = ((d as i32) >> 1) as i64;
         guard k >= 0 && k < 4 else { return; }
@@ -1058,7 +1058,7 @@ abortfree inline fn ge_apply_cached4_naf_inplace(t: GeP1P1&, d: i8, tbl: const G
     }
 }
 
-abortfree inline fn ge_apply_table_naf_inplace(t: GeP1P1&, d: i8, tbl: const u32[1728]&) {
+checkfree inline fn ge_apply_table_naf_inplace(t: GeP1P1&, d: i8, tbl: const u32[1728]&) {
     let p3 = ge_p1p1_to_p3(t);
     if d > 0 {
         let pre = ge_load_table_precomp(tbl, (d as i32) >> 1);
@@ -1070,7 +1070,7 @@ abortfree inline fn ge_apply_table_naf_inplace(t: GeP1P1&, d: i8, tbl: const u32
 }
 
 // 132-bit 4-way Straus wNAF verification sum: w_lo*B + w_hi*(2^128*B) + v*a_eff + u*(-R).
-abortfree fn ge_quad_scalarmult_132(
+checkfree fn ge_quad_scalarmult_132(
     w_bytes: const u8[32]&,
     v_bytes: const u8[32]&,
     a_eff:   const GeP3&,
@@ -1115,7 +1115,7 @@ abortfree fn ge_quad_scalarmult_132(
 }
 
 // Checks whether a projective GeP2 point equals the Edwards identity (0 : 1 : 1) without inversion.
-abortfree fn ge_p2_is_identity(p: const GeP2&) -> bool {
+checkfree fn ge_p2_is_identity(p: const GeP2&) -> bool {
     let xb = fe9_tobytes(p.x);
     let yzb = fe9_tobytes(fe9_sub(p.y, p.z));
     let zb = fe9_tobytes(p.z);
@@ -1123,7 +1123,7 @@ abortfree fn ge_p2_is_identity(p: const GeP2&) -> bool {
 }
 
 // Computes signed wNAF sliding window representation of a 256-bit public scalar (width <= 8).
-abortfree fn sc_slide_wnaf(a: const u8[32]&, width: i32, out: i32[256]&) {
+checkfree fn sc_slide_wnaf(a: const u8[32]&, width: i32, out: i32[256]&) {
     let half: i32 = (1 << (width - 1)) as i32;
     let full: i32 = (1 << width) as i32;
     var carry: i32 = 0;
@@ -1154,7 +1154,7 @@ abortfree fn sc_slide_wnaf(a: const u8[32]&, width: i32, out: i32[256]&) {
 }
 
 // Public-input Straus wNAF double-scalar multiplication: s * B + h * a_neg (with a_neg = -A).
-abortfree fn ge_double_scalarmult_vartime(
+checkfree fn ge_double_scalarmult_vartime(
     h_bytes: const u8[32]&,
     a_neg:   const GeP3&,
     s_bytes: const u8[32]&,
@@ -1213,7 +1213,7 @@ abortfree fn ge_double_scalarmult_vartime(
 
 // ---- Constant-time 16-bit Montgomery scalar arithmetic mod L ---------------
 
-abortfree inline fn sc_load_16(s: const u8[:], off: i64) -> u64[16] {
+checkfree inline fn sc_load_16(s: const u8[:], off: i64) -> u64[16] {
     var out: u64[16] = [0; 16];
     guard off >= 0 && off + 32 <= s.len else { return out; }
     for i in 16 {
@@ -1223,7 +1223,7 @@ abortfree inline fn sc_load_16(s: const u8[:], off: i64) -> u64[16] {
     return out;
 }
 
-abortfree inline fn sc_store_16(a: u64[16]) -> u8[32] {
+checkfree inline fn sc_store_16(a: u64[16]) -> u8[32] {
     var out: u8[32] = [0; 32];
     for i in 16 {
         out[i * 2] = (a[i] & 0xFF) as u8;
@@ -1233,7 +1233,7 @@ abortfree inline fn sc_store_16(a: u64[16]) -> u8[32] {
 }
 
 // Branchless conditional subtraction of L when 17-limb t >= L (with t < 2*L).
-abortfree fn sc_sub_l_ct(t: u64[17]) -> u64[16] {
+checkfree fn sc_sub_l_ct(t: u64[17]) -> u64[16] {
     var d: u64[16] = [0; 16];
     var borrow = 0 as u64;
     for i in 16 {
@@ -1252,7 +1252,7 @@ abortfree fn sc_sub_l_ct(t: u64[17]) -> u64[16] {
 }
 
 // Computes (a * b * 2^-256) mod L in constant time for any 256-bit a and b < L.
-abortfree fn sc_mul_mont(a: u64[16], b: u64[16]) -> u64[16] {
+checkfree fn sc_mul_mont(a: u64[16], b: u64[16]) -> u64[16] {
     var t: u64[18] = [0; 18];
     defer secure_zeroize_u64_slice(t[..]);
     for i in 16 {
@@ -1284,7 +1284,7 @@ abortfree fn sc_mul_mont(a: u64[16], b: u64[16]) -> u64[16] {
     return sc_sub_l_ct(t17);
 }
 
-abortfree fn sc_add_mod_l(a: u64[16], b: u64[16]) -> u64[16] {
+checkfree fn sc_add_mod_l(a: u64[16], b: u64[16]) -> u64[16] {
     var t: u64[17] = [0; 17];
     var carry = 0 as u64;
     for i in 16 {
@@ -1297,7 +1297,7 @@ abortfree fn sc_add_mod_l(a: u64[16], b: u64[16]) -> u64[16] {
 }
 
 // Constant-time reduction of a 64-byte little-endian integer modulo L.
-abortfree fn sc_reduce_64(in64: const u8[64]&) -> u8[32] {
+checkfree fn sc_reduce_64(in64: const u8[64]&) -> u8[32] {
     var lo = sc_load_16(in64[..], 0);
     var hi = sc_load_16(in64[..], 32);
     defer {
@@ -1311,7 +1311,7 @@ abortfree fn sc_reduce_64(in64: const u8[64]&) -> u8[32] {
 }
 
 // Constant-time scalar (a * b + c) mod L for 32-byte little-endian scalars.
-abortfree fn sc_muladd(a: const u8[32]&, b: const u8[32]&, c: const u8[32]&) -> u8[32] {
+checkfree fn sc_muladd(a: const u8[32]&, b: const u8[32]&, c: const u8[32]&) -> u8[32] {
     var al = sc_load_16(a[..], 0);
     var bl = sc_load_16(b[..], 0);
     var cl = sc_load_16(c[..], 0);
@@ -1327,7 +1327,7 @@ abortfree fn sc_muladd(a: const u8[32]&, b: const u8[32]&, c: const u8[32]&) -> 
 }
 
 // Checks whether a 32-byte little-endian scalar S is strictly < L (RFC 8032 Section 5.1.7).
-abortfree fn sc_is_canonical(s: const u8[32]&) -> bool {
+checkfree fn sc_is_canonical(s: const u8[32]&) -> bool {
     let sl = sc_load_16(s[..], 0);
     var borrow = 0 as u64;
     for i in 16 {
@@ -1339,7 +1339,7 @@ abortfree fn sc_is_canonical(s: const u8[32]&) -> bool {
 
 // ---- High-level Ed25519 & X25519 Fe9 implementations -----------------------
 
-abortfree inline fn clamp_curve25519_scalar(raw: u8[32]&) {
+checkfree inline fn clamp_curve25519_scalar(raw: u8[32]&) {
     raw[0] &= 248;
     raw[31] &= 63;
     raw[31] |= 64;
@@ -1369,7 +1369,7 @@ fn sha512_parts_3(p1: const u8[:], p2: const u8[:], p3: const u8[:]) -> u8[64] {
 }
 
 // Constant-time pure-Goose X25519 basepoint scalar multiplication (u = (Z + Y) / (Z - Y)).
-abortfree fn x25519_base_fe9(scalar: const u8[32]&) -> u8[32] {
+checkfree fn x25519_base_fe9(scalar: const u8[32]&) -> u8[32] {
     var k = scalar;
     defer secure_zeroize_32(k);
     clamp_curve25519_scalar(k);
@@ -1382,7 +1382,7 @@ abortfree fn x25519_base_fe9(scalar: const u8[32]&) -> u8[32] {
 }
 
 // Constant-time pure-Goose X25519 Montgomery ladder (RFC 7748 Section 5).
-abortfree fn x25519_scalarmult_fe9(scalar: const u8[32]&, point: const u8[32]&) -> u8[32] {
+checkfree fn x25519_scalarmult_fe9(scalar: const u8[32]&, point: const u8[32]&) -> u8[32] {
     var k = scalar;
     defer secure_zeroize_32(k);
     clamp_curve25519_scalar(k);

@@ -45,7 +45,7 @@ inline fn is_valid_h1_request_target(target: const u8[:]) -> bool {
 }
 
 // RFC 9112 Section 3.2.3: CONNECT request-target is authority-form `host:port`.
-abortfree inline fn is_valid_h1_authority_target(target: const u8[:]) -> bool {
+checkfree inline fn is_valid_h1_authority_target(target: const u8[:]) -> bool {
     guard target.len >= 3 && is_valid_h1_host_value(target) else { return false; }
     var port_off: i64 = 0;
     if target[0] == '[' {
@@ -617,7 +617,7 @@ enum RequestTargetVerb {
     Options,
 }
 
-abortfree fn h1_match_swar_method(w0: u64) -> i64 {
+checkfree fn h1_match_swar_method(w0: u64) -> i64 {
     let w0_32 = (w0 & 0xFFFFFFFF) as u32;
     if w0_32 == rfc::METHOD_GET_U32 || w0_32 == rfc::METHOD_PUT_U32 { return 3; }
     let w0_40 = w0 & 0xFFFFFFFFFF;
@@ -629,7 +629,7 @@ abortfree fn h1_match_swar_method(w0: u64) -> i64 {
     return 0;
 }
 
-abortfree fn h1_swar_find_space(s: const u8[:], start: i64) -> i64 {
+checkfree fn h1_swar_find_space(s: const u8[:], start: i64) -> i64 {
     var i: i64 = start;
     guard i >= 0 else { return -1; }
     let limit = s.len - 8;
@@ -650,7 +650,7 @@ abortfree fn h1_swar_find_space(s: const u8[:], start: i64) -> i64 {
 }
 
 // RFC 9112 Section 3.2: Request Target - visible ASCII excluding '#', '\', and malformed '%XX'.
-abortfree fn h1_validate_request_target_chars(path_slice: const u8[:]) -> bool {
+checkfree fn h1_validate_request_target_chars(path_slice: const u8[:]) -> bool {
     let n = path_slice.len;
     var i: i64 = 0;
     while i < n {
@@ -670,7 +670,7 @@ abortfree fn h1_validate_request_target_chars(path_slice: const u8[:]) -> bool {
     return true;
 }
 
-abortfree inline fn h1_validate_optional_host_port(port_slice: const u8[:]) -> bool {
+checkfree inline fn h1_validate_optional_host_port(port_slice: const u8[:]) -> bool {
     if port_slice.len == 0 { return true; }
     guard port_slice.len <= 5 else { return false; }
     var acc: i64 = 0;
@@ -682,7 +682,7 @@ abortfree inline fn h1_validate_optional_host_port(port_slice: const u8[:]) -> b
     return acc >= 1 && acc <= 65535;
 }
 
-abortfree fn h1_validate_host_chars(host_val: const u8[:]) -> bool {
+checkfree fn h1_validate_host_chars(host_val: const u8[:]) -> bool {
     for i in host_val.len {
         let b = host_val[i];
         guard b > 0x20 && b < 0x7F else { return false; }

@@ -451,7 +451,7 @@ struct QuillView {
 }
 
 // Maps KnownId to its bit slot (0..37), or KNOWN_ID_UNKNOWN (63) for Unknown.
-abortfree inline fn known_id_slot(id: KnownId) -> u8 {
+checkfree inline fn known_id_slot(id: KnownId) -> u8 {
     if id == KnownId.Unknown { return KNOWN_ID_UNKNOWN; }
     var slot: u8 = 0;
     const for <N, V> in variants<KnownId> {
@@ -472,22 +472,22 @@ inline fn quill_bloom_bits(name: const u8[:]) -> u64 {
     return b1 | b2;
 }
 
-abortfree inline fn slice_u16_span(buf: const u8[:], off: u16, len: u16) -> const u8[:] {
+checkfree inline fn slice_u16_span(buf: const u8[:], off: u16, len: u16) -> const u8[:] {
     let start = off as i64;
     let end = start + len;
     guard start >= 0 && end >= start && end <= buf.len else { return ""; }
     return buf[start..end];
 }
 
-abortfree inline fn quill_case_mask(is_h2: bool) -> u64 {
+checkfree inline fn quill_case_mask(is_h2: bool) -> u64 {
     return if is_h2 { 0x2020202020202020 } else { 0 };
 }
 
-abortfree inline fn q_eq_u32(s: const u8[:], off: i64, exp: u32, mask: u32, cm64: u64) -> bool {
+checkfree inline fn q_eq_u32(s: const u8[:], off: i64, exp: u32, mask: u32, cm64: u64) -> bool {
     return ((goose_core::read_le_u32(s, off) ^ exp) & (mask | (cm64 as! u32))) == 0;
 }
 
-abortfree inline fn q_eq_u64(s: const u8[:], off: i64, exp: u64, mask: u64) -> bool {
+checkfree inline fn q_eq_u64(s: const u8[:], off: i64, exp: u64, mask: u64) -> bool {
     return ((goose_core::read_le_u64(s, off) ^ exp) & mask) == 0;
 }
 
@@ -498,7 +498,7 @@ abortfree inline fn q_eq_u64(s: const u8[:], off: i64, exp: u64, mask: u64) -> b
 // Example:
 //   name = "Content-Length", cm64 = 0
 //   returns: slot = 7 (ContentLength), static_idx = 28
-abortfree inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 {
+checkfree inline fn lookup_known_header(name: const u8[:], cm64: u64) -> u8, u8 {
     let n = name.len;
     guard n >= 2 && n <= 19 else { return KNOWN_ID_UNKNOWN, 0; }
     let w01 = (goose_core::read_le_u16(name, 0) | 0x2020) as u32;
@@ -578,7 +578,7 @@ inline fn quill_view(
     };
 }
 
-abortfree inline fn quill_name(v: const QuillView&, e: QuillEntry) -> const u8[:] {
+checkfree inline fn quill_name(v: const QuillView&, e: QuillEntry) -> const u8[:] {
     if e.src_kind == QUILL_SRC_STATIC_NAME || e.src_kind == QUILL_SRC_STATIC_BOTH {
         let sidx = e.static_idx as i64;
         guard sidx >= 1 && sidx <= HPACK_STATIC_COUNT else { return ""; }
@@ -590,7 +590,7 @@ abortfree inline fn quill_name(v: const QuillView&, e: QuillEntry) -> const u8[:
     return slice_u16_span(v.wire, e.name_off, e.name_len);
 }
 
-abortfree inline fn quill_val(v: const QuillView&, e: QuillEntry) -> const u8[:] {
+checkfree inline fn quill_val(v: const QuillView&, e: QuillEntry) -> const u8[:] {
     if e.src_kind == QUILL_SRC_STATIC_BOTH {
         let sidx = e.static_idx as i64;
         guard sidx >= 1 && sidx <= HPACK_STATIC_COUNT else { return ""; }
@@ -602,7 +602,7 @@ abortfree inline fn quill_val(v: const QuillView&, e: QuillEntry) -> const u8[:]
     return slice_u16_span(v.wire, e.val_off, e.val_len);
 }
 
-abortfree inline fn quill_find_id(v: const QuillView&, id: KnownId) -> i64 {
+checkfree inline fn quill_find_id(v: const QuillView&, id: KnownId) -> i64 {
     let slot = known_id_slot(id);
     guard slot < 38 else { return -1; }
     guard (v.known_mask & ((1 as u64) << slot)) != 0 else { return -1; }
@@ -682,7 +682,7 @@ fn is_disallowed_trailer(name: const u8[:]) -> bool {
 }
 
 // RFC 9110 Section 5.6.2 & RFC 9113 Section 8.2.1: validates header name bytes.
-abortfree inline fn is_valid_quill_name(name: const u8[:], is_h2: bool) -> bool {
+checkfree inline fn is_valid_quill_name(name: const u8[:], is_h2: bool) -> bool {
     guard name.len > 0 else { return false; }
     let start = if name[0] == ':' { 1 } else { 0 };
     guard start < name.len else { return false; }
@@ -694,7 +694,7 @@ abortfree inline fn is_valid_quill_name(name: const u8[:], is_h2: bool) -> bool 
 }
 
 // RFC 9110 Section 5.5: Field Values - rejects NUL, CR, LF, CTLs (except HTAB), and DEL.
-abortfree inline fn is_valid_quill_val(val: const u8[:], is_h2: bool) -> bool {
+checkfree inline fn is_valid_quill_val(val: const u8[:], is_h2: bool) -> bool {
     let n = val.len;
     if is_h2 && n > 0 && (goose_core::is_lws(val[0]) || goose_core::is_lws(val[n - 1])) {
         return false;
@@ -716,7 +716,7 @@ abortfree inline fn is_valid_quill_val(val: const u8[:], is_h2: bool) -> bool {
 }
 
 // RFC 9113 Section 8.3.1: rejects CTL, SP, DEL, userinfo ('@'), and URI delimiters in authority.
-abortfree inline fn is_valid_authority(val: const u8[:]) -> bool {
+checkfree inline fn is_valid_authority(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     for b in val {
         guard (QUILL_BYTE_CLS[b] & QCLS_AUTH) != 0 else { return false; }
@@ -725,7 +725,7 @@ abortfree inline fn is_valid_authority(val: const u8[:]) -> bool {
 }
 
 // RFC 9113 Section 8.3.1: `:method` uses the HTTP token syntax.
-abortfree fn is_valid_h2_method(val: const u8[:]) -> bool {
+checkfree fn is_valid_h2_method(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     for b in val {
         guard (QUILL_BYTE_CLS[b] & QCLS_TCHAR) != 0 else { return false; }
@@ -734,7 +734,7 @@ abortfree fn is_valid_h2_method(val: const u8[:]) -> bool {
 }
 
 // RFC 3986 Section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-abortfree fn is_valid_h2_scheme(val: const u8[:]) -> bool {
+checkfree fn is_valid_h2_scheme(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     let first = val[0];
     guard (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') else { return false; }
@@ -746,7 +746,7 @@ abortfree fn is_valid_h2_scheme(val: const u8[:]) -> bool {
 
 // RFC 9113 Section 8.3.1: `:path` is origin-form (absolute path plus optional query) or `*`.
 // Absolute-form targets are rejected so H2->H1 transcoding cannot emit a conflicting target.
-abortfree fn is_valid_h2_path(val: const u8[:]) -> bool {
+checkfree fn is_valid_h2_path(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     if val.len == 1 && val[0] == '*' { return true; }
     guard val[0] == '/' else { return false; }
@@ -982,7 +982,7 @@ inline fn quill_push_validated(
 }
 
 // Validates and hashes an unknown HTTP/1.x header name in a single pass.
-abortfree inline fn quill_validate_and_bloom_tchar(name: const u8[:]) -> u64, bool {
+checkfree inline fn quill_validate_and_bloom_tchar(name: const u8[:]) -> u64, bool {
     var h = FNV_OFFSET_BASIS;
     for b in name {
         guard (QUILL_BYTE_CLS[b] & QCLS_TCHAR) != 0 else { return 0, false; }

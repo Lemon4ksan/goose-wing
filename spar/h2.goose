@@ -180,7 +180,7 @@ struct H2Conn {
 // Example:
 //   src = [0x00, 0x00, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00], idx = 0
 //   returns: H2FrameHeader { len: 4, ftype: 8, flags: 0, stream_id: 0 }, true, idx = 9
-abortfree fn parse_h2_frame_header(src: const u8[:], idx: i64&) -> H2FrameHeader, bool {
+checkfree fn parse_h2_frame_header(src: const u8[:], idx: i64&) -> H2FrameHeader, bool {
     let start = idx;
     guard start >= 0 && start <= src.len - H2_FRAME_HEADER_LEN else {
         return H2FrameHeader { .. }, false;
@@ -193,7 +193,7 @@ abortfree fn parse_h2_frame_header(src: const u8[:], idx: i64&) -> H2FrameHeader
     return H2FrameHeader { len: len, ftype: b[3], flags: b[4], stream_id: sid }, true;
 }
 
-abortfree fn h2_write_frame_hdr(
+checkfree fn h2_write_frame_hdr(
     out:   u8[:],
     off:   i64,
     len:   u32,
@@ -214,7 +214,7 @@ abortfree fn h2_write_frame_hdr(
     return true;
 }
 
-abortfree fn h2_write_u32_frame(out: u8[:], off: i64, ftype: u8, sid: u32, val: u32) -> i64, bool {
+checkfree fn h2_write_u32_frame(out: u8[:], off: i64, ftype: u8, sid: u32, val: u32) -> i64, bool {
     let total = H2_FRAME_HEADER_LEN + 4;
     guard off >= 0 && off <= out.len - total else { return 0, false; }
     guard h2_write_frame_hdr(out, off, 4, ftype, H2_FLAG_NONE, sid) else { return 0, false; }
@@ -222,14 +222,14 @@ abortfree fn h2_write_u32_frame(out: u8[:], off: i64, ftype: u8, sid: u32, val: 
     return off + total, true;
 }
 
-abortfree fn h2_write_setting(out: u8[:], off: i64, id: u16, val: u32) -> bool {
+checkfree fn h2_write_setting(out: u8[:], off: i64, id: u16, val: u32) -> bool {
     guard off >= 0 && off <= out.len - 6 else { return false; }
     goose_core::write_be_u16_at(out, off, id);
     goose_core::write_be_u32_at(out, off + 2, val);
     return true;
 }
 
-abortfree fn h2_write_settings_frame(out: u8[:], off: i64) -> i64, bool {
+checkfree fn h2_write_settings_frame(out: u8[:], off: i64) -> i64, bool {
     let total = H2_FRAME_HEADER_LEN + 30;
     guard off >= 0 && off <= out.len - total else { return 0, false; }
     guard h2_write_frame_hdr(out, off, 30, H2_FRAME_SETTINGS, H2_FLAG_NONE, 0) else {
@@ -245,7 +245,7 @@ abortfree fn h2_write_settings_frame(out: u8[:], off: i64) -> i64, bool {
     return off + total, true;
 }
 
-abortfree fn h2_write_client_preface(out: u8[:], pos: i64&) -> bool {
+checkfree fn h2_write_client_preface(out: u8[:], pos: i64&) -> bool {
     let start = pos;
     guard start >= 0 && start <= out.len - H2_PREFACE_LEN else { return false; }
     out[start..start + H2_PREFACE_LEN].copy_from(H2_CLIENT_PREFACE[..]);
@@ -281,7 +281,7 @@ fn h2_fail_conn(s: H2Conn&, err: ProtoError, code: u32, out: u8[:]) -> Effect {
     return eff;
 }
 
-abortfree fn h2_find_stream(s: const H2Conn&, sid: u32) -> i64 {
+checkfree fn h2_find_stream(s: const H2Conn&, sid: u32) -> i64 {
     guard sid != 0 else { return -1; }
     for i in MAX_H2_STREAMS {
         if s.streams[i].id == sid && s.streams[i].state != H2StreamState.Idle { return i; }
@@ -289,7 +289,7 @@ abortfree fn h2_find_stream(s: const H2Conn&, sid: u32) -> i64 {
     return -1;
 }
 
-abortfree fn h2_has_free_stream(s: const H2Conn&) -> bool {
+checkfree fn h2_has_free_stream(s: const H2Conn&) -> bool {
     for i in MAX_H2_STREAMS {
         let st = s.streams[i].state;
         if st == H2StreamState.Idle || st == H2StreamState.Closed { return true; }
@@ -297,12 +297,12 @@ abortfree fn h2_has_free_stream(s: const H2Conn&) -> bool {
     return false;
 }
 
-abortfree fn h2_is_idle_stream(s: const H2Conn&, sid: u32) -> bool {
+checkfree fn h2_is_idle_stream(s: const H2Conn&, sid: u32) -> bool {
     let peer_odd: u32 = if s.role == Role.Server { 1 } else { 0 };
     return if (sid & 1) == peer_odd { sid > s.last_peer_sid } else { sid > s.last_local_sid };
 }
 
-abortfree fn h2_alloc_stream(s: H2Conn&, sid: u32, end_remote: bool) -> i64 {
+checkfree fn h2_alloc_stream(s: H2Conn&, sid: u32, end_remote: bool) -> i64 {
     var closed_idx: i64 = -1;
     var closed_id:  u32 = 0xFFFFFFFF;
     var pick:       i64 = -1;
@@ -347,7 +347,7 @@ fn h2_reject_stream(s: H2Conn&, sid: u32, code: u32, out: u8[:], now_ns: u64) ->
     return h2_send_rst(s, sid, code, out);
 }
 
-abortfree inline fn h2_mark_end(st: H2Stream&, is_local: bool) {
+checkfree inline fn h2_mark_end(st: H2Stream&, is_local: bool) {
     let other_closed = if is_local { H2StreamState.HalfClosedRemote } else {
         H2StreamState.HalfClosedLocal
     };
@@ -958,7 +958,7 @@ fn h2_handle_bytes(
     return eff;
 }
 
-abortfree fn h2_emit_header_frames(
+checkfree fn h2_emit_header_frames(
     s:       const H2Conn&,
     sid:     u32,
     encoded: const u8[:],
@@ -998,7 +998,13 @@ abortfree fn h2_emit_header_frames(
                 pos = saved;
                 return false;
             }
-            out[d_lo..d_hi].copy_from(encoded[off..s_hi]);
+            let d = out[d_lo..d_hi];
+            let sr = encoded[off..s_hi];
+            guard d.len == sr.len else {
+                pos = saved;
+                return false;
+            }
+            d.copy_from(sr);
         }
         cur += frame_total;
         off += take;

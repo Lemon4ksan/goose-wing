@@ -383,7 +383,7 @@ inline fn is_common_h1_method(method: const u8[:]) -> bool {
         method == "PUT" || method == "DELETE" || method == "PATCH" || method == "OPTIONS";
 }
 
-abortfree inline fn write_wire_req_line<B>(
+checkfree inline fn write_wire_req_line<B>(
     out:        B&,
     method:     const u8[:],
     eff_target: const u8[:],
@@ -422,7 +422,7 @@ inline fn write_wire_req_line(
     return true;
 }
 
-abortfree inline fn write_wire_hdr_line<B>(out: B&, name: const u8[:], val: const u8[:]) -> bool {
+checkfree inline fn write_wire_hdr_line<B>(out: B&, name: const u8[:], val: const u8[:]) -> bool {
     let pos = out.len;
     let nlen = name.len;
     let vlen = val.len;
@@ -447,7 +447,7 @@ inline fn write_wire_hdr_line(out: u8[>..]&, name: const u8[:], val: const u8[:]
     return true;
 }
 
-abortfree inline fn write_wire_end_and_body<B>(out: B&, body: const u8[:]) -> bool {
+checkfree inline fn write_wire_end_and_body<B>(out: B&, body: const u8[:]) -> bool {
     let pos = out.len;
     let blen = body.len;
     guard pos >= 0 && blen >= 0 && pos <= out.cap && blen + 2 <= out.cap - pos else { return false; }
@@ -467,7 +467,7 @@ inline fn write_wire_end_and_body(out: u8[>..]&, body: const u8[:]) -> bool {
     return true;
 }
 
-abortfree inline fn write_wire_via_line<B>(
+checkfree inline fn write_wire_via_line<B>(
     out:     B&,
     ex_t:    const u8[:],
     has_ex:  bool,

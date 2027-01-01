@@ -31,7 +31,7 @@ namespace rfc = wing_rfc;
 // ---- HPACK Dynamic Table & Validation Helpers ----------------------------
 
 // 8-byte word-at-a-time mixer (8 bytes/mul vs 1 byte/mul in FNV-1a) for HPACK hash buckets.
-abortfree inline fn hpack_fast_hash64(s: const u8[:]) -> u64 {
+checkfree inline fn hpack_fast_hash64(s: const u8[:]) -> u64 {
     let n = s.len;
     var h = (n as u64) * 0x9E3779B97F4A7C15;
     if n >= 8 {
@@ -64,24 +64,24 @@ abortfree inline fn hpack_fast_hash64(s: const u8[:]) -> u64 {
 }
 
 // Folds a 64-bit HPACK digest into an 8-bit bucket index (0..255).
-abortfree inline fn fold_hpack_hash8(h: u64) -> u8 {
+checkfree inline fn fold_hpack_hash8(h: u64) -> u8 {
     return (((h ^ (h >> 16) ^ (h >> 8)) & 0xFF)) as u8;
 }
 
 // Computes an 8-bit direct-mapped pair slot from a precomputed name digest and value slice.
-abortfree inline fn compute_hpack_pair_slot(h_name: u64, val: const u8[:]) -> u8 {
+checkfree inline fn compute_hpack_pair_slot(h_name: u64, val: const u8[:]) -> u8 {
     let hv = hpack_fast_hash64(val);
     let mix = (h_name ^ ((hv << 13) | (hv >> 51))) * 0x9E3779B97F4A7C15;
     return ((mix >> 56) & 0xFF) as u8;
 }
 
 // Computes an 8-bit direct-mapped slot index (0..255) for an HPACK (name, val) pair.
-abortfree inline fn compute_hpack_hash_slot(name: const u8[:], val: const u8[:]) -> u8 {
+checkfree inline fn compute_hpack_hash_slot(name: const u8[:], val: const u8[:]) -> u8 {
     return compute_hpack_pair_slot(hpack_fast_hash64(name), val);
 }
 
 // Advances the monotonic generation counter, skipping 0 (reserved for empty/invalidated slots).
-abortfree inline fn next_hpack_generation(dt: http2::DynamicTable&) -> u8 {
+checkfree inline fn next_hpack_generation(dt: http2::DynamicTable&) -> u8 {
     let g = dt.next_generation;
     let next_g: u8 = if g == 255 { 1 } else { goose_core::add_sat_u32(g, 1) as u8 };
     dt.next_generation = next_g;
@@ -89,7 +89,7 @@ abortfree inline fn next_hpack_generation(dt: http2::DynamicTable&) -> u8 {
 }
 
 // Invalidates any hash table slot pointing to an evicted ring index & generation in O(1).
-abortfree inline fn invalidate_hpack_hash_entry(
+checkfree inline fn invalidate_hpack_hash_entry(
     dt:       http2::DynamicTable&,
     ring_idx: u64,
     entry:    const http2::HpackHeaderField&,
@@ -103,7 +103,7 @@ abortfree inline fn invalidate_hpack_hash_entry(
 }
 
 // Evicts the oldest entry from the dynamic table and updates arena_tail & hash generations.
-abortfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
+checkfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
     guard dt.count > 0 else { return; }
     let head_u = dt.head & HPACK_RING_MASK;
     let head_i = head_u as i64;
@@ -140,7 +140,7 @@ abortfree fn evict_oldest_entry(dt: http2::DynamicTable&) {
 }
 
 // Non-inline 32B stack-bounce copy so GCC `-O2` SROA lowers slice copies to SSE2 16B `movdqu`.
-abortfree fn hpack_copy_span(dst: u8[:], src: const u8[:]) {
+checkfree fn hpack_copy_span(dst: u8[:], src: const u8[:]) {
     let n = src.len;
     guard n > 0 && n <= dst.len else { return; }
     var blk: u8[32] = [0; 32];
@@ -158,7 +158,7 @@ abortfree fn hpack_copy_span(dst: u8[:], src: const u8[:]) {
     }
 }
 
-abortfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i64, src_off: i64, nbytes: i64) {
+checkfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i64, src_off: i64, nbytes: i64) {
     let arena_len = dt.arena.len;
     guard dst_off < src_off && dst_off >= 0 && nbytes > 0 else { return; }
     let dst_end = dst_off + nbytes;
@@ -181,7 +181,7 @@ abortfree inline fn hpack_arena_shift_left(dt: http2::DynamicTable&, dst_off: i6
 
 // Shifts contiguous live arena bytes `[shift..write_pos)` left to `[0..live_len)` in 32B chunks.
 // Safe when `shift >= 32` because each forward 32B read lies strictly ahead of its write span.
-abortfree fn hpack_bulk_shift_arena_left(arena: u8[65536]&, shift: i64, live_len: i64) {
+checkfree fn hpack_bulk_shift_arena_left(arena: u8[65536]&, shift: i64, live_len: i64) {
     guard shift >= 32 && live_len > 0 && shift + live_len <= 65536 else { return; }
     var blk: u8[32] = [0; 32];
     var pos: i64    = 0;
@@ -202,7 +202,7 @@ abortfree fn hpack_bulk_shift_arena_left(arena: u8[65536]&, shift: i64, live_len
 }
 
 // RFC 7541 Section 2.3.2: Dynamic Table - Compacts surviving ring entries left without evicting live data.
-abortfree fn compact_hpack_arena(dt: http2::DynamicTable&) {
+checkfree fn compact_hpack_arena(dt: http2::DynamicTable&) {
     let cnt = dt.count;
     guard cnt > 0 else {
         dt.arena_write_pos = 0;
@@ -253,7 +253,7 @@ abortfree fn compact_hpack_arena(dt: http2::DynamicTable&) {
     dt.arena_tail = 0;
 }
 
-abortfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u32, u32 {
+checkfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:], val: const u8[:]) -> u32, u32 {
     let n_len = name.len;
     let v_len = val.len;
     let name_off = dt.arena_write_pos as i64;
@@ -283,7 +283,7 @@ abortfree fn pack_header_into_arena(dt: http2::DynamicTable&, name: const u8[:],
 
 // RFC 7541 Section 2.3.2: Dynamic Table - Direct-mapped O(1) hash lookup on HpackHashTable.
 // Returns (slot_entry_ref, has_active_slot).
-abortfree fn hpack_hash_lookup(tbl: const http2::HpackHashTable&, name: const u8[:], val: const u8[:]) -> u16, bool {
+checkfree fn hpack_hash_lookup(tbl: const http2::HpackHashTable&, name: const u8[:], val: const u8[:]) -> u16, bool {
     let slot = compute_hpack_hash_slot(name, val);
     let entry_ref = tbl.slots[slot];
     let gen = tbl.generations[slot];
@@ -341,7 +341,7 @@ fn hpack_hash_lookup(dt: const http2::DynamicTable&, name: const u8[:], val: con
 }
 
 // Looks up an external dynamic index (idx >= 62).
-abortfree fn lookup_dynamic_index(dt: const http2::DynamicTable&, external_idx: u64) -> http2::HpackHeaderField, bool {
+checkfree fn lookup_dynamic_index(dt: const http2::DynamicTable&, external_idx: u64) -> http2::HpackHeaderField, bool {
     guard external_idx >= 62 else { return http2::HpackHeaderField { .. }, false; }
     let offset = goose_core::sub_sat_u64(external_idx, 62);
     guard offset < dt.count else { return http2::HpackHeaderField { .. }, false; }
@@ -353,7 +353,7 @@ abortfree fn lookup_dynamic_index(dt: const http2::DynamicTable&, external_idx: 
 }
 
 // Fetches indexed header name slice directly without buffer copying.
-abortfree fn get_indexed_header_name_slice(dt: const http2::DynamicTable&, idx: u64) -> const u8[:], bool {
+checkfree fn get_indexed_header_name_slice(dt: const http2::DynamicTable&, idx: u64) -> const u8[:], bool {
     guard idx >= 1 else { return "", false; }
 
     if idx <= rfc::HPACK_STATIC_TABLE_ENTRIES {
@@ -373,7 +373,7 @@ abortfree fn get_indexed_header_name_slice(dt: const http2::DynamicTable&, idx: 
 
 // RFC 9113 Section 8.2.1: 8-byte SWAR fast-accept for lowercase ASCII letters ('a'..'z') and '-',
 // falling back to exact `core::is_tchar` check only when non-letter/hyphen bytes appear.
-abortfree fn validate_h2_field_name(name: const u8[:]) -> bool {
+checkfree fn validate_h2_field_name(name: const u8[:]) -> bool {
     let n = name.len;
     guard n > 0 else { return false; }
 
@@ -417,7 +417,7 @@ abortfree fn validate_h2_field_name(name: const u8[:]) -> bool {
 
 // RFC 9113 Section 8.2.1: Single-pass 8-byte SWAR validator rejecting leading/trailing OWS,
 // 0x7F (DEL), and 0x00..0x1F except HTAB (0x09).
-abortfree fn validate_h2_field_value(val: const u8[:]) -> bool {
+checkfree fn validate_h2_field_value(val: const u8[:]) -> bool {
     let n = val.len;
     guard n > 0 else { return true; }
     let head = val[0];
@@ -451,13 +451,13 @@ abortfree fn validate_h2_field_value(val: const u8[:]) -> bool {
     return true;
 }
 
-abortfree inline fn is_forbidden_authority_byte(b: u8) -> bool {
+checkfree inline fn is_forbidden_authority_byte(b: u8) -> bool {
     return b <= 0x20 || b >= 0x7F || b == '/' || b == '?' || b == '#' || b == '@' || b == ','
         || b == '\\' || b == '"' || b == '<' || b == '>' || b == '^' || b == '`'
         || b == '{' || b == '|' || b == '}';
 }
 
-abortfree inline fn is_forbidden_path_byte(b: u8) -> bool {
+checkfree inline fn is_forbidden_path_byte(b: u8) -> bool {
     return b <= 0x20 || b >= 0x7F || b == '#' || b == '<' || b == '>' || b == '"'
         || b == '\\' || b == '^' || b == '{' || b == '|' || b == '}';
 }
@@ -482,7 +482,7 @@ fn validate_pseudo_status_code(pseudo: const http2::PseudoHeaders&, val: const u
     return sc, rfc::H2_ERR_NO_ERROR;
 }
 
-abortfree fn validate_pseudo_path(val: const u8[:], pseudo: const http2::PseudoHeaders&) -> u32 {
+checkfree fn validate_pseudo_path(val: const u8[:], pseudo: const http2::PseudoHeaders&) -> u32 {
     guard http2::is_valid_path(val) else { return rfc::H2_ERR_PROTOCOL_ERROR; }
     if val.len == 1 && val[0] == '*' {
         guard !pseudo.has_method || pseudo.method[..] == "OPTIONS" else {
@@ -862,7 +862,7 @@ fn append_decoded_header_impl<A, C>(
     );
 }
 
-abortfree inline fn hpack_indexed_origin(idx: u64) -> http2::FieldOrigin {
+checkfree inline fn hpack_indexed_origin(idx: u64) -> http2::FieldOrigin {
     return if idx <= rfc::HPACK_STATIC_TABLE_ENTRIES {
         http2::FieldOrigin.StaticBoth
     } else {

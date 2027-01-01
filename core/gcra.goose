@@ -33,7 +33,7 @@ struct GcraCell {
 }
 
 // Configures GCRA quota from sustained requests per second and burst capacity.
-abortfree fn new_gcra_config(rate_per_sec: u64, burst_capacity: u64) -> GcraConfig {
+checkfree fn new_gcra_config(rate_per_sec: u64, burst_capacity: u64) -> GcraConfig {
     let rule = new_gcra_rule(rate_per_sec, burst_capacity);
     return GcraConfig {
         emission_interval_ns: rule.emission_ns,
@@ -44,7 +44,7 @@ abortfree fn new_gcra_config(rate_per_sec: u64, burst_capacity: u64) -> GcraConf
 }
 
 // Evaluates rate limit admission for `cost` units at `now_ns` and advances `cell.tat_ns` on allow or drift heal.
-abortfree fn gcra_check(config: const GcraConfig&, cell: GcraCell&, cost: u64, now_ns: u64) -> GcraDecision {
+checkfree fn gcra_check(config: const GcraConfig&, cell: GcraCell&, cost: u64, now_ns: u64) -> GcraDecision {
     let rule = GcraRule {
         emission_ns:     config.emission_interval_ns,
         tau_ns:          config.tau_ns,
@@ -59,7 +59,7 @@ abortfree fn gcra_check(config: const GcraConfig&, cell: GcraCell&, cost: u64, n
 }
 
 // Evaluates rate limit admission for a config/cell pair without mutating `cell`.
-abortfree fn gcra_peek(
+checkfree fn gcra_peek(
     config: const GcraConfig&,
     cell:   const GcraCell&,
     cost:   u64,
@@ -76,7 +76,7 @@ abortfree fn gcra_peek(
 }
 
 // Applies penalty delay to a single GCRA cell's TAT and penalty floor.
-abortfree fn gcra_penalize(config: const GcraConfig&, cell: GcraCell&, penalty_ns: u64, now_ns: u64) {
+checkfree fn gcra_penalize(config: const GcraConfig&, cell: GcraCell&, penalty_ns: u64, now_ns: u64) {
     guard penalty_ns > 0 else { return; }
     let tat_old = gcra_clamp_drift(cell.tat_ns, now_ns, config.limit_window_ns, cell.penalty_until_ns);
     let tat_base = goose_core::ct_max_u64(now_ns, tat_old);
@@ -86,7 +86,7 @@ abortfree fn gcra_penalize(config: const GcraConfig&, cell: GcraCell&, penalty_n
 }
 
 // Resets a single GCRA cell's TAT and penalty floor to zero.
-abortfree fn gcra_reset(cell: GcraCell&) {
+checkfree fn gcra_reset(cell: GcraCell&) {
     cell.tat_ns = 0;
     cell.penalty_until_ns = 0;
 }
