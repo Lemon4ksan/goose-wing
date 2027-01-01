@@ -13,7 +13,7 @@
 namespace wing_http_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import rfc.h3_quic;
 import rfc.tls;
@@ -602,7 +602,7 @@ fn resolve_bhttp_full_url_control(
 
 // Strips the scheme's default port (:443 for https, :80 for http) for authority comparison.
 // Leaves CONNECT authorities (scheme == "") and non-default/explicit :0 ports intact.
-abortfree fn strip_bhttp_default_port(auth: const u8[:], scheme: const u8[:]) -> const u8[:] {
+checkfree fn strip_bhttp_default_port(auth: const u8[:], scheme: const u8[:]) -> const u8[:] {
     let suffix = if scheme.eq_ascii_fold("https") {
         ":443"
     } else if scheme.eq_ascii_fold("http") {

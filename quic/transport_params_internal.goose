@@ -15,7 +15,7 @@
 namespace wing_quic_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .packet;
 import .frames;
@@ -254,7 +254,7 @@ fn encode_tp_cids_and_server<B>(
 // Example:
 //   val = [0x44, 0xB0] (varint 1200)
 //   returns: v = 1200, ok = true
-abortfree fn decode_tp_exact_varint(val: const u8[:]) -> u64, bool {
+checkfree fn decode_tp_exact_varint(val: const u8[:]) -> u64, bool {
     var v_idx: i64 = 0;
     let v, ok = rfc::decode_varint_cursor(val, v_idx);
     guard ok && v_idx == val.len else { return 0, false; }
@@ -371,7 +371,7 @@ fn decode_tp_flow_param(id: u64, val: const u8[:], tp: quic::QuicTransportParams
 // Copies a 16-byte stateless reset token slice into `tp`.
 //
 // crap:trusted-bounds
-abortfree inline fn set_tp_stateless_reset_token(val: const u8[:], tp: quic::QuicTransportParams&) -> bool {
+checkfree inline fn set_tp_stateless_reset_token(val: const u8[:], tp: quic::QuicTransportParams&) -> bool {
     guard val.len == 16 else { return false; }
     for i in 16 {
         tp.stateless_reset_token[i] = val[i];

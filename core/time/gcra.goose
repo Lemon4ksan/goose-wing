@@ -19,7 +19,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 
 const GCRA_NS_PER_SEC:         u64 = 1000000000;
 const GCRA_MAX_CLOCK_DRIFT_NS: u64 = 5000000000; // 5 s backward clock-step clamp bound
@@ -45,7 +45,7 @@ struct GcraDecision {
 }
 
 // Builds an immutable GcraRule from sustained events per second and burst headroom.
-abortfree fn new_gcra_rule(rate_per_sec: u64, burst_capacity: u64) -> GcraRule {
+checkfree fn new_gcra_rule(rate_per_sec: u64, burst_capacity: u64) -> GcraRule {
     let r = max(rate_per_sec, 1);
     let t_ns = max(GCRA_NS_PER_SEC / r, 1);
     let tau_ns = goose_core::mul_sat_u64(t_ns, burst_capacity);
@@ -60,7 +60,7 @@ abortfree fn new_gcra_rule(rate_per_sec: u64, burst_capacity: u64) -> GcraRule {
 
 // Defense(Clock Drift): clamps `tat_old` down if the clock stepped backward past
 //   `limit_window + GCRA_MAX_CLOCK_DRIFT_NS`, without dropping below an explicit `floor_tat`.
-abortfree fn gcra_clamp_drift(
+checkfree fn gcra_clamp_drift(
     tat_old:      u64,
     now_ns:       u64,
     limit_window: u64,
@@ -73,7 +73,7 @@ abortfree fn gcra_clamp_drift(
     return goose_core::ct_max_u64(goose_core::add_sat_u64(now_ns, limit_window), floor_tat);
 }
 
-abortfree inline fn gcra_remaining_burst(rule: const GcraRule&, tat_new: u64, now_ns: u64) -> u64 {
+checkfree inline fn gcra_remaining_burst(rule: const GcraRule&, tat_new: u64, now_ns: u64) -> u64 {
     let t_safe = max(rule.emission_ns, 1);
     let baseline = goose_core::add_sat_u64(now_ns, t_safe);
     guard tat_new > baseline else { return rule.max_burst; }
@@ -84,7 +84,7 @@ abortfree inline fn gcra_remaining_burst(rule: const GcraRule&, tat_new: u64, no
 
 // Defense(Boundary Burst): evaluates one GCRA admission without mutating caller state,
 //   returning `(decision, next_tat_ns)`. Unlike tumbling windows, idle expiry cannot permit 2x.
-abortfree fn gcra_eval(
+checkfree fn gcra_eval(
     rule:      const GcraRule&,
     tat_ns:    u64,
     cost:      u64,
@@ -143,7 +143,7 @@ abortfree fn gcra_eval(
 }
 
 // Consumes `cost` cells if admissible at `now_ns`; heals `tat_ns` downward on clock drift.
-abortfree fn gcra_allow(
+checkfree fn gcra_allow(
     rule:   const GcraRule&,
     tat_ns: u64&,
     now_ns: u64,
@@ -155,7 +155,7 @@ abortfree fn gcra_allow(
 }
 
 // Evaluates admission without modifying `tat_ns`.
-abortfree fn gcra_peek(
+checkfree fn gcra_peek(
     rule:      const GcraRule&,
     tat_ns:    u64,
     cost:      u64,
@@ -167,7 +167,7 @@ abortfree fn gcra_peek(
 }
 
 // Advances `tat_ns` and `floor_tat` by `penalty_ns` so abusive peers stay throttled across drifts.
-abortfree fn gcra_penalize(
+checkfree fn gcra_penalize(
     rule:       const GcraRule&,
     tat_ns:     u64&,
     penalty_ns: u64,

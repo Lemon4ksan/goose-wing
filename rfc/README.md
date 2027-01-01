@@ -15,7 +15,7 @@ Declare `Lemon4ksan/goose-core` and `Lemon4ksan/goose-url` in your root file (or
 anchor on `wing_base` and add `import wing_base.rfc;`):
 
 ```goose
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import rfc from "Lemon4ksan/goose-wing@v0.9.0";
 

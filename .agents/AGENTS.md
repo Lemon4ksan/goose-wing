@@ -28,8 +28,8 @@ idioms).
   Remote `laptop` runs `v2026.6-56-g5050acc1`. Run `goose`, `goose-lit`, and
   `goosemarklint` via `laptop-run -- <cmd>` (pass `--no-sync` when synced;
   `.git` is not synced, so omit `--staged` remotely).
-- Shared governance runs via `Lemon4ksan/goose-dev@v0.1.0`
-  (`uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev`),
+- Shared governance runs via `Lemon4ksan/goose-dev@v0.1.1`
+  (`uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.1 goose-dev`),
   configured under `[tool.goose-dev]` in
   [`pyproject.toml`](file:///pyproject.toml).
 - Recipes live in [`Justfile`](file:///Justfile) (capital `J`). Run checks and

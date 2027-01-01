@@ -17,7 +17,7 @@
 namespace wing_net;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .internal;
@@ -353,7 +353,7 @@ fn parse_proxy_v2(wire: const u8[:]) -> ProxyHeader, i64, bool {
     return hdr, total_required, true;
 }
 
-abortfree fn validate_pp2_ssl_tlv_framing(val: const u8[:]) -> bool {
+checkfree fn validate_pp2_ssl_tlv_framing(val: const u8[:]) -> bool {
     guard val.len >= 5 else { return false; }
     var off: i64 = 5;
     while off >= 0 && off <= val.len - 3 {
@@ -395,7 +395,7 @@ fn validate_pp2_tlvs_light(wire: const u8[:], tlv_start: i64, tlv_limit: i64) ->
     return off == tlv_limit;
 }
 
-abortfree inline fn populate_pp2_ip_addrs(
+checkfree inline fn populate_pp2_ip_addrs(
     wire: const u8[:],
     fam:  ProxyAddressFamily,
     out:  ProxyHeaderIp&,

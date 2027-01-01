@@ -16,7 +16,7 @@
 namespace wing_tls;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import crypto.bignum.ed25519;
 import core;
 import rfc;
@@ -2799,7 +2799,13 @@ fn quic_tls_client_open_with_config(
         cfg.client_cert_der.len > 0 ||
         cfg.client_rsa_key_slot >= 0 ||
         cfg.ech_config_list.len > 0 ||
+        cfg.ech_grease ||
+        cfg.enable_early_data ||
+        cfg.enable_cert_compression ||
+        cfg.keylog_file.len > 0 ||
+        cfg.virtual_clock_sec > 0 ||
         cfg.expired_leaf_grace_sec > 0 ||
+        cfg.expected_peer_spki.len > 0 ||
         cfg.sni_mode == TlsSniMode.Omit ||
         key_share_mode == QuicClientKeyShareMode.OmitInitialShareForHrr;
     let resolved_backend, ok_b = resolve_quic_tls_backend(backend, needs_pure);
@@ -2888,6 +2894,22 @@ fn quic_tls_client_open_with_config(
     return QuicTlsClient { slot_idx: idx as i32, generation: h.generation };
 }
 
+fn open_simple_native_client(
+    server_name:     const u8[:],
+    alpn_wire:       const u8[:],
+    local_tp:        const u8[:],
+    trust_pem:       const u8[:],
+    preferred_group: u16,
+    verify_mode:     QuicClientVerifyMode,
+) -> i64 {
+    let skip_i32: i32 = if verify_mode == QuicClientVerifyMode.InsecureSkipVerify { 1 } else { 0 };
+    guard skip_i32 != 0 || (server_name.len > 0 && server_name.len < 256) else { return 0; }
+    let sys_i32: i32 = if trust_pem.len == 0 { 1 } else { 0 };
+    return tls_internal::native_quic_tls_open_client(
+        server_name, alpn_wire, local_tp, trust_pem, sys_i32, skip_i32, preferred_group,
+    );
+}
+
 // Opens an RFC 9001 QUIC TLS 1.3 client context with SNI, ALPN, `0x0039` parameters, and trust PEM.
 // Sets `use_system_roots = (trust_pem.len == 0)` and leaves `server_cert_type` at `X509`.
 // Unlike `quic_tls_client_open_with_config`, does not reject RPK `verify_mode` values at open time;
@@ -2910,18 +2932,14 @@ fn quic_tls_client_open(
     }
     let is_rpk = verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyMatch ||
         verify_mode == QuicClientVerifyMode.VerifyRawPublicKeyAny;
-    let resolved_backend, ok_b = resolve_quic_tls_backend(backend, is_rpk);
+    let needs_pure = is_rpk || key_share_mode == QuicClientKeyShareMode.OmitInitialShareForHrr;
+    let resolved_backend, ok_b = resolve_quic_tls_backend(backend, needs_pure);
     guard ok_b else { return QuicTlsClient { .. }; }
 
     var nh: i64 = 0;
     if resolved_backend == TlsBackendKind.SystemOpenSsl {
-        let skip_i32: i32 = if verify_mode == QuicClientVerifyMode.InsecureSkipVerify { 1 } else { 0 };
-        guard skip_i32 != 0 || (server_name.len > 0 && server_name.len < 256) else {
-            return QuicTlsClient { .. };
-        }
-        let sys_i32: i32 = if trust_pem.len == 0 { 1 } else { 0 };
-        nh = tls_internal::native_quic_tls_open_client(
-            server_name, alpn_wire, local_tp, trust_pem, sys_i32, skip_i32, preferred_group,
+        nh = open_simple_native_client(
+            server_name, alpn_wire, local_tp, trust_pem, preferred_group, verify_mode,
         );
         guard nh > 0 else { return QuicTlsClient { .. }; }
     }

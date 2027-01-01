@@ -402,12 +402,12 @@ fn quic_retry_nonce(version: u32) -> const u8[:] {
 }
 
 // Returns the wire byte length (1, 2, 4, or 8) of a QUIC Variable-Length Integer from its first byte.
-abortfree inline fn quic_varint_len(first_byte: u8) -> u8 {
+checkfree inline fn quic_varint_len(first_byte: u8) -> u8 {
     let tag = (first_byte >> 6) & 0x03;
     return (1 as u8) << tag;
 }
 
-abortfree inline fn varint_read_2(src: const u8[:], idx: i64, first: u8) -> u64 {
+checkfree inline fn varint_read_2(src: const u8[:], idx: i64, first: u8) -> u64 {
     if idx < 0 || idx > src.len { return 0; }
     let tail = src[idx..];
     if tail.len < 2 { return 0; }
@@ -415,7 +415,7 @@ abortfree inline fn varint_read_2(src: const u8[:], idx: i64, first: u8) -> u64 
     return (hi << 8) | tail[1];
 }
 
-abortfree inline fn varint_read_4(src: const u8[:], idx: i64, first: u8) -> u64 {
+checkfree inline fn varint_read_4(src: const u8[:], idx: i64, first: u8) -> u64 {
     if idx < 0 || idx > src.len { return 0; }
     let tail = src[idx..];
     if tail.len < 4 { return 0; }
@@ -424,7 +424,7 @@ abortfree inline fn varint_read_4(src: const u8[:], idx: i64, first: u8) -> u64 
     return (v2 << 8) | tail[3];
 }
 
-abortfree inline fn varint_read_8(src: const u8[:], idx: i64, first: u8) -> u64 {
+checkfree inline fn varint_read_8(src: const u8[:], idx: i64, first: u8) -> u64 {
     if idx < 0 || idx > src.len { return 0; }
     let tail = src[idx..];
     if tail.len < 8 { return 0; }
@@ -474,7 +474,7 @@ fn encode_varint<B>(val: u64, out: B&) -> bool {
 // Example:
 //   src = [0x40, 0x25], idx = 0
 //   returns: val = 37, ok = true, idx = 2
-abortfree fn decode_varint_cursor(src: const u8[:], idx: i64&) -> u64, bool {
+checkfree fn decode_varint_cursor(src: const u8[:], idx: i64&) -> u64, bool {
     let pos = idx;
     guard pos >= 0 && pos < src.len else { return 0, false; }
     let first = src[pos];
@@ -507,7 +507,7 @@ abortfree fn decode_varint_cursor(src: const u8[:], idx: i64&) -> u64, bool {
 // Example:
 //   src = [0x40, 0x25], offset = 0
 //   returns: val = 37, next_offset = 2, ok = true
-abortfree fn decode_varint(src: const u8[:], offset: u64) -> u64, u64, bool {
+checkfree fn decode_varint(src: const u8[:], offset: u64) -> u64, u64, bool {
     guard offset < (src.len as u64) else { return 0, offset, false; }
     var idx = offset as i64;
     let val, ok = decode_varint_cursor(src, idx);

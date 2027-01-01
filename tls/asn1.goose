@@ -18,7 +18,7 @@
 namespace wing_tls;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .internal;
 
@@ -29,20 +29,20 @@ namespace tls_internal = wing_tls_internal;
 // ---- Strict Canonical ASN.1 DER Parser -----------------------------------
 
 // Decodes a 2-byte big-endian unsigned integer from the head of `buf` (X.690 §10.1).
-abortfree inline fn asn1_read_be_u16(buf: const u8[:]) -> u16 {
+checkfree inline fn asn1_read_be_u16(buf: const u8[:]) -> u16 {
     if buf.len < 2 { return 0; }
     return ((buf[0] as u16) << 8) | buf[1];
 }
 
 // Decodes a 3-byte big-endian unsigned integer from the head of `buf` (X.690 §10.1).
-abortfree inline fn asn1_read_be_u24(buf: const u8[:]) -> u32 {
+checkfree inline fn asn1_read_be_u24(buf: const u8[:]) -> u32 {
     if buf.len < 3 { return 0; }
     let hi = asn1_read_be_u16(buf) as u32;
     return (hi << 8) | buf[2];
 }
 
 // Decodes a 4-byte big-endian unsigned integer from the head of `buf` (X.690 §10.1).
-abortfree inline fn asn1_read_be_u32(buf: const u8[:]) -> u32 {
+checkfree inline fn asn1_read_be_u32(buf: const u8[:]) -> u32 {
     if buf.len < 4 { return 0; }
     let hi = asn1_read_be_u16(buf) as u32;
     let lo = asn1_read_be_u16(buf[2..]) as u32;
@@ -54,7 +54,7 @@ abortfree inline fn asn1_read_be_u32(buf: const u8[:]) -> u32 {
 // - Long form: byte 0 has bit 8 set, remaining 7 bits is length of length (1..4)
 // - Long form with length < 128, BER indefinite length (0x80), redundant leading zeros,
 //   and reserved initial octet 0xFF are strictly FORBIDDEN.
-abortfree fn get_asn1_length(c: core::ByteCursor&, out_len: i64&) -> bool {
+checkfree fn get_asn1_length(c: core::ByteCursor&, out_len: i64&) -> bool {
     guard c.buf.len >= 1 else { return false; }
     let b0 = c.buf[0];
     c.buf = c.buf[1..];
@@ -86,7 +86,7 @@ abortfree fn get_asn1_length(c: core::ByteCursor&, out_len: i64&) -> bool {
 
 // Consumes any ASN.1 TLV element, returning tag and value cursor.
 // Rejects X.690 Section 8.1.2.4 high-tag-number multi-octet tags (`(tag & 0x1F) == 0x1F`).
-abortfree fn get_any_asn1_element(c: core::ByteCursor&, out_tag: u8&, out_val: core::ByteCursor&) -> bool {
+checkfree fn get_any_asn1_element(c: core::ByteCursor&, out_tag: u8&, out_val: core::ByteCursor&) -> bool {
     guard c.buf.len >= 1 else { return false; }
     out_tag = c.buf[0];
     guard (out_tag & 0x1F) != 0x1F else { return false; }
@@ -101,7 +101,7 @@ abortfree fn get_any_asn1_element(c: core::ByteCursor&, out_tag: u8&, out_val: c
 }
 
 // Consumes an ASN.1 element with an expected tag.
-abortfree fn get_asn1_element(c: core::ByteCursor&, expected_tag: u8, out_val: core::ByteCursor&) -> bool {
+checkfree fn get_asn1_element(c: core::ByteCursor&, expected_tag: u8, out_val: core::ByteCursor&) -> bool {
     var tag: u8 = 0;
     if !get_any_asn1_element(c, tag, out_val) { return false; }
     return tag == expected_tag;
@@ -111,7 +111,7 @@ abortfree fn get_asn1_element(c: core::ByteCursor&, expected_tag: u8, out_val: c
 // - Length must be >= 1 (zero-length integer is forbidden).
 // - No redundant leading zero padding or negative sign extension.
 // - For X.509 serial numbers (RFC 5280 §4.1.2.2): MUST be positive (strictly > 0), max 20 octets.
-abortfree inline fn validate_asn1_integer(val: const u8[:], is_serial_number: bool) -> bool {
+checkfree inline fn validate_asn1_integer(val: const u8[:], is_serial_number: bool) -> bool {
     guard val.len >= 1 else { return false; }
     if val[0] == 0x00 && val.len > 1 {
         if (val[1] & 0x80) == 0 { return false; }
@@ -148,7 +148,7 @@ fn get_asn1_integer(c: core::ByteCursor&, out_val: i64&) -> bool {
 // Validates canonical DER rules for ASN.1 BIT STRING (X.690 Section 8.4 & 10.2):
 // - Length must be >= 1, unused bits in 0..7, empty bit string has unused == 0,
 //   and trailing unused bits in the last data octet MUST be zero.
-abortfree inline fn validate_asn1_bit_string(val: const u8[:]) -> bool {
+checkfree inline fn validate_asn1_bit_string(val: const u8[:]) -> bool {
     guard val.len >= 1 else { return false; }
     let unused = val[0];
     guard unused <= 7 else { return false; }
@@ -164,7 +164,7 @@ abortfree inline fn validate_asn1_bit_string(val: const u8[:]) -> bool {
 }
 
 // Consumes an ASN.1 BIT STRING element, validating DER unused bits rules and extracting bit payload.
-abortfree fn get_asn1_bit_string(c: core::ByteCursor&, out_bits: core::ByteCursor&, out_unused: u8&) -> bool {
+checkfree fn get_asn1_bit_string(c: core::ByteCursor&, out_bits: core::ByteCursor&, out_unused: u8&) -> bool {
     var raw = core::ByteCursor { buf: c.buf[..0] };
     if !get_asn1_element(c, rfc::ASN1_TAG_BIT_STRING, raw) { return false; }
     guard validate_asn1_bit_string(raw.buf) && raw.buf.len >= 1 else { return false; }
@@ -251,7 +251,7 @@ struct Span16 {
     length: u16 = 0,
 }
 
-abortfree fn span_slice(raw: const u8[:], span: Span16) -> const u8[:] {
+checkfree fn span_slice(raw: const u8[:], span: Span16) -> const u8[:] {
     let start = span.offset as i64;
     guard start >= 0 && start <= raw.len else { return raw[..0]; }
     let tail = raw[start..];
@@ -262,7 +262,7 @@ abortfree fn span_slice(raw: const u8[:], span: Span16) -> const u8[:] {
 
 // Computes a Span16 in O(1) time from an enclosing container's end offset in the root buffer,
 // the remaining unconsumed bytes in that container, and the extracted element length.
-abortfree inline fn span_from_end(container_end: i64, rem_after: i64, elem_len: i64) -> Span16 {
+checkfree inline fn span_from_end(container_end: i64, rem_after: i64, elem_len: i64) -> Span16 {
     guard elem_len > 0 && elem_len <= 65535 && rem_after >= 0 && container_end >= rem_after else {
         return Span16 { offset: 0, length: 0 };
     }

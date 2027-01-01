@@ -18,7 +18,7 @@
 namespace wing_quic;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .packet;
 import .frames_internal;
@@ -536,7 +536,7 @@ fn encode_connection_close_frame<B>(
 // Example:
 //   c.buf = [0x01, 0x02, 0x40, 0x64, 0x03] (seq=1, threshold=2, max_delay=100, reorder=3)
 //   returns: QuicAckFrequencyFrame { seq: 1, ack_eliciting_threshold: 2, request_max_ack_delay_us: 100 }, ok = true
-abortfree fn decode_ack_frequency_frame(c: core::ByteCursor&) -> QuicAckFrequencyFrame, bool {
+checkfree fn decode_ack_frequency_frame(c: core::ByteCursor&) -> QuicAckFrequencyFrame, bool {
     var idx: i64 = 0;
     let seq, ok1 = rfc::decode_varint_cursor(c.buf, idx);
     guard ok1 else { return QuicAckFrequencyFrame { .. }, false; }
@@ -626,7 +626,7 @@ fn decode_datagram_frame(
 // Example:
 //   src = [0x01, 198, 51, 100, 1, 0x11, 0x51], idx = 0, ftype = 0x9F81A6
 //   returns: QuicFrame { frame_type: ObservedAddress, stream_id: 1, max_data: 4433 }, true
-abortfree fn demux_trailing_ext_frame(src: const u8[:], idx: i64&, ftype: u64) -> QuicFrame, bool {
+checkfree fn demux_trailing_ext_frame(src: const u8[:], idx: i64&, ftype: u64) -> QuicFrame, bool {
     if ftype == rfc::QUIC_FRAME_ACK_FREQUENCY {
         return quic_internal::demux_ack_frequency_frame(src, idx);
     }
@@ -639,7 +639,7 @@ abortfree fn demux_trailing_ext_frame(src: const u8[:], idx: i64&, ftype: u64) -
     return QuicFrame { raw_type: ftype, frame_type: QuicFrameType.Unknown }, false;
 }
 
-abortfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool {
+checkfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool {
     let initial_idx = idx;
     guard initial_idx >= 0 && initial_idx < src.len else { return QuicFrame { .. }, false; }
 
@@ -682,7 +682,7 @@ abortfree fn decode_frame_cursor(src: const u8[:], idx: i64&) -> QuicFrame, bool
 //   src = [0x01, 0x06, 0x00, 0x02, 'h', 'i'], offset = 0
 //   call 1: returns Ping frame, next_offset = 1, ok = true
 //   call 2 (offset = 1): returns Crypto frame ("hi"), next_offset = 6, ok = true
-abortfree fn decode_frame(src: const u8[:], offset: u64) -> QuicFrame, u64, bool {
+checkfree fn decode_frame(src: const u8[:], offset: u64) -> QuicFrame, u64, bool {
     guard offset < (src.len as u64) else {
         return QuicFrame { .. }, offset, false;
     }

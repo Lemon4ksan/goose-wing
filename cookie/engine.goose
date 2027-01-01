@@ -18,7 +18,7 @@
 namespace wing_cookie;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .limits;
@@ -73,7 +73,7 @@ struct CanonicalCookieJar {
     cookies:          CanonicalCookie[>..] = [],
 }
 
-abortfree inline fn wing_cookie_internal::cookie_domain_hash(dom: const u8[:]) -> u32 {
+checkfree inline fn wing_cookie_internal::cookie_domain_hash(dom: const u8[:]) -> u32 {
     var h: u32 = 2166136261;
     for b in dom {
         let lc = if b >= 'A' && b <= 'Z' { b + 32 } else { b };

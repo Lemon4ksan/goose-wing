@@ -2,7 +2,7 @@
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-ExecutionPolicy", "Bypass", "-Command"]
 
-goose_dev := "uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev"
+goose_dev := "uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.1 goose-dev"
 
 # List available recipes
 default:

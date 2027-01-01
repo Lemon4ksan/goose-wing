@@ -5,7 +5,7 @@ manually.
 
 ## 1xx Desync
 
-- [spar/h1.goose:791](../../spar/h1.goose#L791):
+- [spar/h1.goose:798](../../spar/h1.goose#L798):
   RFC 9110 Section 15.2 & RFC 9112 Section 6.3 forbid bodies and 101 on
   H2-forwarded interim 1xx; keep_alive and active stream must stay intact.
 
@@ -106,7 +106,7 @@ manually.
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
-- [spar/h1.goose:279](../../spar/h1.goose#L279) (`h1_fail`):
+- [spar/h1.goose:286](../../spar/h1.goose#L286) (`h1_fail`):
   On Role.Server, writes an HTTP/1.1 4xx/5xx diagnostic reply and latches
   pending_close so Effect.Close fires on the next Flush/step. Drops directly if
   Client or if `out` cannot hold the full error reply without truncation.
@@ -175,7 +175,7 @@ manually.
 
 - [core/time/airbrake.goose:83](../../core/time/airbrake.goose#L83) (`airbrake_header_expired`):
   returns true when an armed header/trailer deadline has elapsed.
-- [spar/h1.goose:302](../../spar/h1.goose#L302) (`h1_wait_head_bytes`):
+- [spar/h1.goose:309](../../spar/h1.goose#L309) (`h1_wait_head_bytes`):
   Arms airbrake.header_deadline_ns once on byte 1 of an incomplete head or
   trailer block, emitting Effect.Timer; later partial reads check timeout and
   return NeedBytes.
@@ -1179,7 +1179,7 @@ manually.
 
 ## h1-1xx-cap
 
-- [client/session/response_stream_internal.goose:430](../../client/session/response_stream_internal.goose#L430):
+- [client/session/response_stream_internal.goose:431](../../client/session/response_stream_internal.goose#L431):
   Cap consecutive interim 1xx responses at 5 (RFC 9110 Section 15.2).
 - [wire/h1_exchange.goose:1114](../../wire/h1_exchange.goose#L1114) (`execute_h1_exchange`):
   Bounds consecutive interim 1xx responses to 5 (6 iterations) and forbids TE/CL
@@ -1226,7 +1226,7 @@ manually.
 
 ## h1-head-no-body
 
-- [spar/h1.goose:817](../../spar/h1.goose#L817):
+- [spar/h1.goose:824](../../spar/h1.goose#L824):
   RFC 9112 Section 6.3 rule 1 forbids response bodies for HEAD; consuming
   Content-Length or chunk bytes would desync the next keep-alive response.
 
@@ -1530,7 +1530,7 @@ manually.
 
 ## h2-spill-owner
 
-- [client/session/response_stream_internal.goose:103](../../client/session/response_stream_internal.goose#L103):
+- [client/session/response_stream_internal.goose:104](../../client/session/response_stream_internal.goose#L104):
   Match session_tag so one session closing (conn_id=1, stream_id=1) cannot drop
   another session's undrained H2 spill bytes.
 
@@ -1555,7 +1555,7 @@ manually.
 
 ## h2-trailer-allowlist
 
-- [http2/hpack_internal.goose:616](../../http2/hpack_internal.goose#L616) (`is_forbidden_h2_trailer`):
+- [http2/hpack_internal.goose:623](../../http2/hpack_internal.goose#L623) (`is_forbidden_h2_trailer`):
   Rejects connection-specific and rfc::is_disallowed_trailer_field names when
   pseudo.is_trailer is set; removing accepts framing/auth headers in trailers
   (RFC 9110 Section 6.5.1).
@@ -1588,7 +1588,7 @@ manually.
 
 ## h3-body-drain-bounded
 
-- [client/session/h3_quic_internal.goose:1023](../../client/session/h3_quic_internal.goose#L1023) (`h3_ep_pump_readable_stream`):
+- [client/session/h3_quic_internal.goose:1033](../../client/session/h3_quic_internal.goose#L1033) (`h3_ep_pump_readable_stream`):
   Slices reads to 16 KiB and drains response body into out_body per slice when
   draining a request stream, preventing H3ConnLargeBuf (64 KiB) overflow.
 
@@ -1615,7 +1615,7 @@ manually.
 
 ## h3-fin-once
 
-- [client/session/h3_quic_internal.goose:1021](../../client/session/h3_quic_internal.goose#L1021) (`h3_ep_pump_readable_stream`):
+- [client/session/h3_quic_internal.goose:1031](../../client/session/h3_quic_internal.goose#L1031) (`h3_ep_pump_readable_stream`):
   Breaks as soon as out_fin is delivered (and skips duplicate FIN on bidi
   streams) because ep_read_stream_bytes can repeat out_fin=true past
   rx_final_size.
@@ -1650,14 +1650,14 @@ manually.
 
 ## h3-pool-isolation
 
-- [client/session/h3_quic_internal.goose:875](../../client/session/h3_quic_internal.goose#L875):
+- [client/session/h3_quic_internal.goose:885](../../client/session/h3_quic_internal.goose#L885):
   Mirror build_live_hop_pool_key (NIK, tenant_id_hash, socket_auth_binding) so
   cross-site, cross-tenant, and differently-authed H3 requests never coalesce
   onto one QUIC connection.
 
 ## h3-pool-isolation-race
 
-- [client/session/h3_quic_internal.goose:793](../../client/session/h3_quic_internal.goose#L793) (`has_pooled_h3_endpoint`):
+- [client/session/h3_quic_internal.goose:803](../../client/session/h3_quic_internal.goose#L803) (`has_pooled_h3_endpoint`):
   Matches isolation_hash on pooled H3 endpoint checks when non-zero.
 
 ## h3-push-qpack-sid
@@ -1697,7 +1697,7 @@ manually.
 
 ## h3-uni-no-slice
 
-- [client/session/h3_quic_internal.goose:998](../../client/session/h3_quic_internal.goose#L998):
+- [client/session/h3_quic_internal.goose:1008](../../client/session/h3_quic_internal.goose#L1008):
   Keep unidirectional streams (e.g. QPACK encoder) intact in one
   handle_stream_data call so instructions spanning 16 KiB cannot overflow the
   8448 B work_buf.
@@ -1754,7 +1754,7 @@ manually.
 
 ## header-crlf-strip
 
-- [http/headers/internal.goose:991](../../http/headers/internal.goose#L991) (`set_header_sanitized`):
+- [http/headers/internal.goose:992](../../http/headers/internal.goose#L992) (`set_header_sanitized`):
   Strips CR, LF, and NUL from header names and values before insertion to
   prevent response/request splitting (RFC 9110 Section 5.5).
 
@@ -2451,7 +2451,7 @@ manually.
 
 ## quic-ack-eliciting-only
 
-- [quic/conn_crypto_internal.goose:1116](../../quic/conn_crypto_internal.goose#L1116) (`process_single_coalesced_packet_with_plain`):
+- [quic/conn_crypto_internal.goose:1317](../../quic/conn_crypto_internal.goose#L1317) (`process_single_coalesced_packet_with_plain`):
   Returns res_frames.needs_ack instead of generate_space_ack presence so
   ACK-only or PADDING-only packets cannot trigger ACK ping-pong.
 
@@ -2474,21 +2474,21 @@ manually.
   Clamps PATH_RESPONSE datagrams to calc_amplification_limit(path_resp_bytes_rx)
   - path_resp_bytes_tx and skips padding to 1200 B when the remaining 3x budget
   is smaller.
-- [quic/server_endpoint.goose:1512](../../quic/server_endpoint.goose#L1512):
+- [quic/server_endpoint.goose:1530](../../quic/server_endpoint.goose#L1530):
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
 
 ## quic-cid-map-retire-leak
 
-- [quic/endpoint_conn.goose:387](../../quic/endpoint_conn.goose#L387) (`ep_retire_mp_path_cid`):
+- [quic/endpoint_conn.goose:390](../../quic/endpoint_conn.goose#L390) (`ep_retire_mp_path_cid`):
   Removes a path > 0 local CID from g_quic_ep_cid_map (even when
   local_cid_retired is true, since handle_mp_retire_conn_id_frame does not
   unindex it) and clears it so rotations and drain-expiry slot reuse cannot leak
   global map entries.
-- [quic/endpoint_conn.goose:431](../../quic/endpoint_conn.goose#L431):
+- [quic/endpoint_conn.goose:435](../../quic/endpoint_conn.goose#L435):
   Unindex replaced CID before inserting the new one so PathRetireConnectionId
   floods cannot exhaust QUIC_EP_INDEX_MAX_CAP across endpoints.
-- [quic/endpoint_tx.goose:1852](../../quic/endpoint_tx.goose#L1852):
+- [quic/endpoint_tx.goose:1853](../../quic/endpoint_tx.goose#L1853):
   Unindex and clear path > 0 local_cid on drain expiry so mp_ensure_path_slot
   cannot overwrite the inactive slot and leak its CID entry.
 
@@ -2500,10 +2500,10 @@ manually.
 
 ## quic-close-delivery
 
-- [quic/endpoint.goose:721](../../quic/endpoint.goose#L721):
+- [quic/endpoint.goose:724](../../quic/endpoint.goose#L724):
   ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and
   StreamReset are non-reclaimable so reactor/TLS/H3 state cannot leak.
-- [quic/server_endpoint.goose:344](../../quic/server_endpoint.goose#L344) (`enqueue_srv_event`):
+- [quic/server_endpoint.goose:347](../../quic/server_endpoint.goose#L347) (`enqueue_srv_event`):
   Preserve all accepted ConnectionClosed, NeedSniCredentials, HandshakeComplete,
   StreamReadable, and StreamReset events in g_quic_srv_events so H3 reactor
   cleanup, TLS credential prompts, and stream notifications are never silently
@@ -2517,7 +2517,7 @@ manually.
 
 ## quic-event-fairness
 
-- [quic/endpoint.goose:749](../../quic/endpoint.goose#L749) (`reclaim_ep_event_from_heaviest`):
+- [quic/endpoint.goose:752](../../quic/endpoint.goose#L752) (`reclaim_ep_event_from_heaviest`):
   Reclaims only the oldest droppable event from another active endpoint strictly
   heavier than `eslot` when the global pool is full, preserving queued
   ConnectionClosed, NeedCredentials, HandshakeComplete, StreamReadable, and
@@ -2525,7 +2525,7 @@ manually.
 
 ## quic-frame-packet-matrix
 
-- [quic/connection.goose:335](../../quic/connection.goose#L335) (`is_frame_allowed_in_packet`):
+- [quic/connection.goose:339](../../quic/connection.goose#L339) (`is_frame_allowed_in_packet`):
   Validates a frame type against RFC 9000 §12.5 Table 3 before dispatch;
   removing accepts frames in packet types that must reject them. RFC 9000
   Section 12.5 (Table 3): Validates whether a frame type is permitted in a
@@ -2533,7 +2533,7 @@ manually.
 
 ## quic-long-hdr-version
 
-- [quic/conn_crypto_internal.goose:892](../../quic/conn_crypto_internal.goose#L892) (`validate_packet_route_and_rx_pn`):
+- [quic/conn_crypto_internal.goose:1090](../../quic/conn_crypto_internal.goose#L1090) (`validate_packet_route_and_rx_pn`):
   parse_quic_long_header stops after invariant CIDs for unknown versions, and
   validate_packet_route_and_rx_pn rejects hdr.version != conn.version.
 
@@ -2552,7 +2552,7 @@ manually.
 
 ## quic-token-replay
 
-- [quic/endpoint_rx.goose:1258](../../quic/endpoint_rx.goose#L1258) (`open_ep_retry_token`):
+- [quic/endpoint_rx.goose:1269](../../quic/endpoint_rx.goose#L1269) (`open_ep_retry_token`):
   Verifies AES-128-GCM tag (AAD (peer_ip, peer_port, hdr.dcid) with peer_ip-only
   fallback), enforces 10 s Retry / 24 h NEW_TOKEN TTL, bounds odcid_len, and
   inserts into the 64-entry single-use retry_seen_hashes ring buffer.
@@ -2868,7 +2868,7 @@ manually.
 
 ## secret-zeroize
 
-- [quic/endpoint.goose:1081](../../quic/endpoint.goose#L1081) (`zeroize_and_free_ep_conn_slot`):
+- [quic/endpoint.goose:1084](../../quic/endpoint.goose#L1084) (`zeroize_and_free_ep_conn_slot`):
   Decrements active_conns, frees stream arena slabs, closes TLS state, and wipes
   connection secrets, tx_init_crypto, tx_hs_crypto, tx_zero_rtt_keys,
   alt_reset_token, pending_dgram_tx, and per-path tokens/challenges before
@@ -2919,7 +2919,7 @@ manually.
 
 ## shared-session-tag
 
-- [client/session/h3_quic_internal.goose:731](../../client/session/h3_quic_internal.goose#L731):
+- [client/session/h3_quic_internal.goose:741](../../client/session/h3_quic_internal.goose#L741):
   Use client::alloc_client_session_tag so eager factory sessions and lazy
   zero-tag sessions never collide on the same session_tag.
 
@@ -3023,7 +3023,7 @@ manually.
 
 ## stream-proxy-hdr-strip
 
-- [client/session/response_stream_internal.goose:1865](../../client/session/response_stream_internal.goose#L1865):
+- [client/session/response_stream_internal.goose:1866](../../client/session/response_stream_internal.goose#L1866):
   Strips Proxy-Authorization and hop-by-hop headers before proxied stream hops.
 
 ## stream-reader-framing
@@ -3270,7 +3270,7 @@ manually.
 
 ## uri-nc-ip-literal
 
-- [tls/pki_nc_san_internal.goose:598](../../tls/pki_nc_san_internal.goose#L598) (`x509_match_uri_nc_3state`):
+- [tls/pki_nc_san_internal.goose:607](../../tls/pki_nc_san_internal.goose#L607) (`x509_match_uri_nc_3state`):
   Rejects IPv4/IPv6 literal URI authorities whenever URI name constraints apply
   (RFC 5280 §4.2.1.10); removing enables constraint bypass.
 
@@ -3490,7 +3490,7 @@ manually.
 
 ## x509-no-cn-fallback
 
-- [tls/pki_nc_san_internal.goose:745](../../tls/pki_nc_san_internal.goose#L745) (`check_cert_sans_against_nc`):
+- [tls/pki_nc_san_internal.goose:754](../../tls/pki_nc_san_internal.goose#L754) (`check_cert_sans_against_nc`):
   Never matches Subject CN as a TLS DNS host and checks Subject DN/email plus
   all SANs against NameConstraints (RFC 5280 Section 4.2.1.10).
 

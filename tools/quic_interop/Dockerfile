@@ -27,7 +27,7 @@ WORKDIR /app
 RUN curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
         -o /tmp/goose.tar.gz \
         https://github.com/aardappel/goose/releases/download/v2026.8/goose-v2026.8-linux-x64.tar.gz && \
-    echo "2a35f7bc94b9c1d43c3afd1c411b72dfa40449a9ae5e1d24d9c89eb21a99f9f6  /tmp/goose.tar.gz" | sha256sum -c - && \
+    echo "6c80b17f02a2c9ce77cd67b611f5c4963c56cd6a2cf59100b3b21342faf299a2  /tmp/goose.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/goose.tar.gz -C /opt && \
     rm -f /tmp/goose.tar.gz && \
     ln -sf /opt/goose-v2026.8-linux-x64/goose /usr/local/bin/goose

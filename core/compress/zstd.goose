@@ -6,7 +6,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs;
 import core.compress.checksum;
 import core.compress.deflate;
@@ -61,7 +61,7 @@ const ML_EXTRA_BITS: u8[64] = [
 
 // ---- helper bit functions --------------------------------------------------
 
-abortfree fn zstd_high_bit(v: u32) -> i32 {
+checkfree fn zstd_high_bit(v: u32) -> i32 {
     return (63 - clz(v)) as i32;
 }
 
@@ -69,7 +69,7 @@ abortfree fn zstd_high_bit(v: u32) -> i32 {
 // Completely branchless: eliminates 19,200+ branches per 256KB block.
 // Defense(zstd-rle-shift): Shifts a zero-extended u64 by (32 - nb) & 63 so nb == 0 (RLE_Mode
 // table_log == 0) yields 0 instead of triggering a shift-by-64 UB.
-abortfree fn zstd_extract_bits(bit_container: u64, bits_consumed: u32, nb: u32) -> u32 {
+checkfree fn zstd_extract_bits(bit_container: u64, bits_consumed: u32, nb: u32) -> u32 {
     let top32 = (bit_container << (bits_consumed & 63)) >> 32;
     return (top32 >> ((32 - nb) & 63)) as u32;
 }
@@ -3346,7 +3346,7 @@ fn encode_sequences(seqs: const ZstdSeq[:], rep_initial: u32[3], out_buf: u8[>..
     let _ = bw_finish_direct(container, bit_count, out_buf);
 }
 
-abortfree fn count_match_len(src: const u8[:], p: i64, curr: i64, n: i64) -> i64 {
+checkfree fn count_match_len(src: const u8[:], p: i64, curr: i64, n: i64) -> i64 {
     let avail = n - curr;
     let p_end = p + avail;
     guard p >= 0 && curr >= 0 && curr <= n && n <= src.len && p <= p_end && p_end <= src.len else {

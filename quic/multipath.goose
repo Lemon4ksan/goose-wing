@@ -18,7 +18,7 @@
 namespace wing_quic;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import rfc.h3_quic;
 import .packet;
@@ -183,7 +183,7 @@ struct QuicMultipathState {
 
 // Computes 96-bit Multipath QUIC AEAD nonce (draft-ietf-quic-multipath-21 §2.4):
 // N = IV XOR (path_id[32] || 0b00 || pn[62]).
-abortfree fn compute_multipath_nonce(
+checkfree fn compute_multipath_nonce(
     iv:      const u8[12]&,
     path_id: u64,
     pn:      u64,

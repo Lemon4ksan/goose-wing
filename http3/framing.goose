@@ -17,7 +17,7 @@
 namespace wing_http3;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import rfc.h3_quic;
 import http.priority;
@@ -39,7 +39,7 @@ namespace rfc = wing_rfc;
 //   returns: FrameHeader { frame_type: 0, payload_len: 5, header_len: 2 }, true
 // Defense(frame-chop-zero-consume): Rejects truncated H3 frame varints without advancing cursor
 // (RFC 9114 Section 7.1).
-abortfree fn parse_frame_header(src: const u8[:], offset: u64) -> FrameHeader, bool {
+checkfree fn parse_frame_header(src: const u8[:], offset: u64) -> FrameHeader, bool {
     let ftype, off1, ok1 = rfc::decode_varint(src, offset);
     guard ok1 else { return FrameHeader { .. }, false; }
 
@@ -187,7 +187,7 @@ fn encode_goaway_frame<B>(out: B&, stream_id: u64) -> bool {
 // Example:
 //   payload = [0x04]
 //   returns: stream_id = 4, true
-abortfree fn parse_goaway_frame(payload: const u8[:]) -> u64, bool {
+checkfree fn parse_goaway_frame(payload: const u8[:]) -> u64, bool {
     let stream_id, off, ok = rfc::decode_varint(payload, 0);
     guard ok && off == (payload.len as u64) else { return 0, false; }
     return stream_id, true;
@@ -203,7 +203,7 @@ fn encode_cancel_push<B>(out: B&, push_id: u64) -> bool {
 // Example:
 //   payload = [0x02]
 //   returns: push_id = 2, true
-abortfree fn parse_cancel_push(payload: const u8[:]) -> u64, bool {
+checkfree fn parse_cancel_push(payload: const u8[:]) -> u64, bool {
     let push_id, off, ok = rfc::decode_varint(payload, 0);
     guard ok && off == (payload.len as u64) else { return 0, false; }
     return push_id, true;
@@ -219,7 +219,7 @@ fn encode_max_push_id<B>(out: B&, push_id: u64) -> bool {
 // Example:
 //   payload = [0x08]
 //   returns: push_id = 8, true
-abortfree fn parse_max_push_id(payload: const u8[:]) -> u64, bool {
+checkfree fn parse_max_push_id(payload: const u8[:]) -> u64, bool {
     let push_id, off, ok = rfc::decode_varint(payload, 0);
     guard ok && off == (payload.len as u64) else { return 0, false; }
     return push_id, true;

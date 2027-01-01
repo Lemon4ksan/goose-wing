@@ -16,7 +16,7 @@
 namespace wing_grpc_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import json;
 import core;
 import rfc.http;
@@ -42,7 +42,7 @@ const CONNECT_STATUS_NAMES: const u8[:][17] = [
     "internal", "unavailable", "data_loss", "unauthenticated",
 ];
 
-abortfree fn connect_status_name(code: grpc::StatusCode) -> const u8[:] {
+checkfree fn connect_status_name(code: grpc::StatusCode) -> const u8[:] {
     let idx = grpc::status_to_code(code) as i64;
     return if idx < 17 { CONNECT_STATUS_NAMES[idx] } else { "unknown" };
 }

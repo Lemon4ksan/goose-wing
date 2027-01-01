@@ -16,7 +16,7 @@
 namespace wing_cookie;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .constants;
@@ -108,7 +108,7 @@ fn new_psl_database() -> PslDatabase {
 // ---- public suffix query and matching engine -------------------------------
 
 // Validates a lowercase ASCII DNS host whose final label starts with [a-z] (cannot be IPv4/IPv6).
-abortfree fn wing_cookie_internal::is_simple_cookie_host(host: const u8[:]) -> bool {
+checkfree fn wing_cookie_internal::is_simple_cookie_host(host: const u8[:]) -> bool {
     let n = host.len;
     guard n > 0 && n <= 253 else { return false; }
     guard host[0] != '.' && host[0] != '-' && host[n - 1] != '.' && host[n - 1] != '-' else {
@@ -487,7 +487,7 @@ fn is_public_suffix_domain(domain: const u8[:]) -> bool {
     return rfc::is_public_suffix(clean_domain);
 }
 
-abortfree fn wing_cookie_internal::ends_with_dot_suffix(domain: const u8[:], suffix: const u8[:]) -> bool {
+checkfree fn wing_cookie_internal::ends_with_dot_suffix(domain: const u8[:], suffix: const u8[:]) -> bool {
     guard domain.len > suffix.len else { return false; }
     let dot_idx = domain.len - suffix.len - 1;
     guard dot_idx >= 0 && dot_idx < domain.len && domain[dot_idx] == '.' else { return false; }

@@ -14,7 +14,7 @@
 namespace wing_http_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
@@ -219,7 +219,7 @@ const SLOT_AGE:              u8  = 22;
 
 // Appends a validated, known-safe cache response header ("Age" or "Cache-Status")
 // directly into `map` while keeping `inline_slots`, `header_contains_comma`, and `bloom` in sync.
-abortfree fn append_cache_known_header(
+checkfree fn append_cache_known_header(
     map:   http::HeaderMap&,
     name:  const u8[:],
     val:   const u8[:],
@@ -234,13 +234,9 @@ abortfree fn append_cache_known_header(
         return false;
     }
     let n_begin = map.raw_buf.len as u16;
-    for b in name {
-        guard map.raw_buf.try_push(b) else { return false; }
-    }
+    guard map.raw_buf.try_append(name) else { return false; }
     let n_end = map.raw_buf.len as u16;
-    for b in val {
-        guard map.raw_buf.try_push(b) else { return false; }
-    }
+    guard map.raw_buf.try_append(val) else { return false; }
     let v_end = map.raw_buf.len as u16;
     let new_idx = map.entries.len as u8;
     if slot < 64 {
@@ -265,7 +261,7 @@ abortfree fn append_cache_known_header(
 }
 
 // Computes Response.presence_mask directly from copied well-known inline slots.
-abortfree fn compute_presence_mask_from_slots(map: const http::HeaderMap&) -> u16 {
+checkfree fn compute_presence_mask_from_slots(map: const http::HeaderMap&) -> u16 {
     var mask: u16 = 0;
     if map.inline_slots[24] != 0xFF { mask |= http::RES_PRESENCE_DATE; }
     if map.inline_slots[2] != 0xFF { mask |= http::RES_PRESENCE_CONTENT_LENGTH; }
@@ -628,7 +624,7 @@ fn canonicalize_cache_key_for_request(
 }
 
 // Validates a lowercase ASCII DNS host while updating running FNV-1a hash in a single pass.
-abortfree fn is_simple_http_host_valid_hash(host: const u8[:], h: u32&) -> bool {
+checkfree fn is_simple_http_host_valid_hash(host: const u8[:], h: u32&) -> bool {
     let n = host.len;
     guard n > 0 && n <= 253 else { return false; }
     guard host[0] != '.' && host[0] != '-' && host[n - 1] != '.' && host[n - 1] != '-' else {
@@ -663,7 +659,7 @@ abortfree fn is_simple_http_host_valid_hash(host: const u8[:], h: u32&) -> bool 
 }
 
 // Validates a clean ASCII path + optional query while updating running FNV-1a hash in a single pass.
-abortfree fn is_simple_http_path_query_valid_hash(pq: const u8[:], h: u32&) -> bool {
+checkfree fn is_simple_http_path_query_valid_hash(pq: const u8[:], h: u32&) -> bool {
     guard pq.len > 0 && pq[0] == '/' else { return false; }
     var in_query = false;
     var prev: u8 = 0;
@@ -692,7 +688,7 @@ const FNV1A_PREFIX_HTTPS: u32 = 0x7CA7277E;
 const FNV1A_PREFIX_HTTP:  u32 = 0x2136B54B;
 
 // Validates already-canonical cache URL and computes its FNV-1a hash in a single pass.
-abortfree fn try_hash_canonical_cache_url(raw_url: const u8[:], is_shared: bool) -> u32, bool {
+checkfree fn try_hash_canonical_cache_url(raw_url: const u8[:], is_shared: bool) -> u32, bool {
     guard raw_url.len > 0 && raw_url.len <= 2048 else { return 0, false; }
     var auth_start: i64 = 0;
     var h:          u32 = 2166136261;

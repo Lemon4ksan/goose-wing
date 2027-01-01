@@ -7,7 +7,7 @@
 namespace wing_http2;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.io.nest;
 import core.io.molt;
 import core.crypto.ct;
@@ -104,7 +104,7 @@ struct DynamicTable {
     pending_min_table_size:  u64                    = 4096,
 }
 
-abortfree fn new_dynamic_table(max_allowed: u64 = 4096) -> DynamicTable {
+checkfree fn new_dynamic_table(max_allowed: u64 = 4096) -> DynamicTable {
     let clamped = min(max_allowed, HPACK_MAX_ARENA_BYTES);
     return DynamicTable {
         max_allowed_size:       clamped,
@@ -115,7 +115,7 @@ abortfree fn new_dynamic_table(max_allowed: u64 = 4096) -> DynamicTable {
 }
 
 // Resets `dt` in place in O(live_entries) without zeroing the 115 KiB entries/arena backing.
-abortfree fn reset_dynamic_table_inplace(dt: DynamicTable&, max_allowed: u64 = 4096) {
+checkfree fn reset_dynamic_table_inplace(dt: DynamicTable&, max_allowed: u64 = 4096) {
     evict_until(dt, 0);
     let clamped = min(max_allowed, HPACK_MAX_ARENA_BYTES);
     dt.head = 0;
@@ -159,7 +159,7 @@ struct HpackUndoLog {
     hash_undo:               HpackHashUndo[..64] = [],
 }
 
-abortfree inline fn hpack_undo_init(log: HpackUndoLog&, dt: const DynamicTable&) {
+checkfree inline fn hpack_undo_init(log: HpackUndoLog&, dt: const DynamicTable&) {
     log.head = dt.head;
     log.count = dt.count;
     log.arena_write_pos = dt.arena_write_pos;
@@ -174,7 +174,7 @@ abortfree inline fn hpack_undo_init(log: HpackUndoLog&, dt: const DynamicTable&)
     log.hash_undo.clear();
 }
 
-abortfree fn hpack_undo_begin(dt: const DynamicTable&) -> HpackUndoLog {
+checkfree fn hpack_undo_begin(dt: const DynamicTable&) -> HpackUndoLog {
     return HpackUndoLog {
         head:                    dt.head,
         count:                   dt.count,
@@ -193,7 +193,7 @@ abortfree fn hpack_undo_begin(dt: const DynamicTable&) -> HpackUndoLog {
 
 // Returns true when inserting `(name, val)` (including any FIFO evictions) fits without
 // compacting the arena, wrapping onto pre-block ring entries, or overflowing `log.hash_undo`.
-abortfree fn hpack_can_fast_insert(
+checkfree fn hpack_can_fast_insert(
     dt:   const DynamicTable&,
     log:  const HpackUndoLog&,
     name: const u8[:],
@@ -239,7 +239,7 @@ abortfree fn hpack_can_fast_insert(
 
 // Evicts oldest entries as needed (logging every hash slot mutation) and inserts `(name, val)`
 // strictly past `log.arena_write_pos` without overwriting pre-block arena or ring entries.
-abortfree fn hpack_insert_logged(
+checkfree fn hpack_insert_logged(
     dt:          DynamicTable&,
     log:         HpackUndoLog&,
     name:        const u8[:],
@@ -306,7 +306,7 @@ abortfree fn hpack_insert_logged(
 }
 
 // Restores `dt` to the exact pre-block state captured in `log`.
-abortfree fn hpack_undo_rollback(dt: DynamicTable&, log: const HpackUndoLog&) {
+checkfree fn hpack_undo_rollback(dt: DynamicTable&, log: const HpackUndoLog&) {
     var i = log.hash_undo.len - 1;
     while i >= 0 {
         let u = log.hash_undo[i];
@@ -339,7 +339,7 @@ abortfree fn hpack_undo_rollback(dt: DynamicTable&, log: const HpackUndoLog&) {
 }
 
 // Evicts oldest entries from head until used_bytes <= target_size.
-abortfree fn evict_until(dt: DynamicTable&, target_size: u64) {
+checkfree fn evict_until(dt: DynamicTable&, target_size: u64) {
     while dt.count > 0 && dt.used_bytes > target_size {
         h2_internal::evict_oldest_entry(dt);
     }
@@ -353,7 +353,7 @@ abortfree fn evict_until(dt: DynamicTable&, target_size: u64) {
 // Invariant(hpack-ring-cap-evict): Evicts oldest entries while dt.count >= HPACK_MAX_RING_ENTRIES
 // (2048); removing overwrites live ring slots when max_allowed_size permits > 2048 minimal
 // entries.
-abortfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:], never_index: bool = false) {
+checkfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:], never_index: bool = false) {
     let entry_weight = (name.len as u64) + (val.len as u64) + rfc::HPACK_ENTRY_OVERHEAD;
 
     // RFC 7541 Section 4.4: if entry exceeds current max size, table is emptied
@@ -423,7 +423,7 @@ abortfree fn insert_header(dt: DynamicTable&, name: const u8[:], val: const u8[:
 // Invariant(hpack-index-bounds): Rejects index 0 (RFC 7541 Section 6.1), routes 1..61 to the
 // static table, and bounds-checks n_off <= n_end <= arena.len and v_off <= v_end <= arena.len
 // before slicing dynamic entries.
-abortfree fn get_indexed_header_slices(dt: const DynamicTable&, idx: u64) -> const u8[:], const u8[:], bool {
+checkfree fn get_indexed_header_slices(dt: const DynamicTable&, idx: u64) -> const u8[:], const u8[:], bool {
     guard idx >= 1 else { return "", "", false; } // Index 0 is invalid (RFC 7541 Section 6.1)
 
     if idx <= rfc::HPACK_STATIC_TABLE_ENTRIES {
@@ -456,7 +456,7 @@ fn get_indexed_header<B1, B2>(dt: const DynamicTable&, idx: u64, out_name: B1&, 
 }
 
 // Updates dynamic table maximum size per HPACK instruction (001xxxxx).
-abortfree fn update_dynamic_table_max_size(dt: DynamicTable&, new_max: u64) -> bool {
+checkfree fn update_dynamic_table_max_size(dt: DynamicTable&, new_max: u64) -> bool {
     guard new_max <= dt.max_allowed_size else { return false; }
     dt.current_max_size = new_max;
     evict_until(dt, new_max);
@@ -485,7 +485,7 @@ struct PseudoHeaders {
     wireframe_size:     u32        = 0,
 }
 
-abortfree fn clear_pseudo_headers(p: PseudoHeaders&, keep_trailer_flag: bool = true) {
+checkfree fn clear_pseudo_headers(p: PseudoHeaders&, keep_trailer_flag: bool = true) {
     let tr = if keep_trailer_flag { p.is_trailer } else { false };
     p.method.clear();
     p.scheme.clear();
@@ -578,7 +578,7 @@ fn is_valid_scheme(val: const u8[:]) -> bool {
     return true;
 }
 
-abortfree fn is_valid_authority(val: const u8[:]) -> bool {
+checkfree fn is_valid_authority(val: const u8[:]) -> bool {
     guard val.len > 0 else { return false; }
     for b in val {
         guard !h2_internal::is_forbidden_authority_byte(b) else { return false; }
@@ -586,7 +586,7 @@ abortfree fn is_valid_authority(val: const u8[:]) -> bool {
     return true;
 }
 
-abortfree fn is_valid_path(val: const u8[:]) -> bool {
+checkfree fn is_valid_path(val: const u8[:]) -> bool {
     let n = val.len;
     guard n > 0 else { return false; }
     if val == "*" { return true; }
@@ -1161,7 +1161,7 @@ fn try_decode_hpack_inc_pseudo_fast<B>(
     return true, true, err;
 }
 
-abortfree inline fn mark_hpack_newest_safe_reg(dt: DynamicTable&) {
+checkfree inline fn mark_hpack_newest_safe_reg(dt: DynamicTable&) {
     guard dt.count > 0 else { return; }
     let newest_i = ((dt.head + dt.count - 1) & h2_internal::HPACK_RING_MASK) as i64;
     let w_idx = newest_i >> 6;
@@ -1926,7 +1926,7 @@ fn ensure_and_get_hpack_slot(slot_idx: i32) -> PooledHpackState& {
     return ns.value;
 }
 
-abortfree fn reset_pooled_hpack_state_inplace(s: PooledHpackState&) {
+checkfree fn reset_pooled_hpack_state_inplace(s: PooledHpackState&) {
     reset_dynamic_table_inplace(s.enc, 4096);
     reset_dynamic_table_inplace(s.dec, 4096);
 }

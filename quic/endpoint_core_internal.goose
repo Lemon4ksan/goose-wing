@@ -18,7 +18,7 @@
 namespace wing_quic_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import rfc.h3_quic;
 import .packet;

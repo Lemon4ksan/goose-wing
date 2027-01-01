@@ -16,7 +16,7 @@
 namespace wing_grpc_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import rfc.grpc;
 import http.headers;
@@ -289,7 +289,7 @@ inline fn resolve_effective_http_status(headers: const http::HeaderMap&) -> i32 
     return if headers.status_code == 0 { 0 } else { 200 };
 }
 
-abortfree fn protowire_varint_len(val: u64) -> u64 {
+checkfree fn protowire_varint_len(val: u64) -> u64 {
     return ((70 - clz(val | 1)) / 7) as u64;
 }
 

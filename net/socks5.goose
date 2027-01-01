@@ -14,7 +14,7 @@
 namespace wing_net;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .proxy;
@@ -449,7 +449,7 @@ fn encode_socks5_method_selection(method: u8) -> u8[2] {
 // Example:
 //   buf = [0x01, 0x04, 'u', 's', 'e', 'r', 0x04, 'p', 'a', 's', 's']
 //   returns: "user", "pass", 11, SocksParseStatus.Ok
-abortfree fn parse_socks5_userpass_slices(
+checkfree fn parse_socks5_userpass_slices(
     buf: const u8[:],
 ) -> const u8[:], const u8[:], i64, SocksParseStatus {
     guard buf.len >= 2 else { return "", "", 0, SocksParseStatus.NeedMore; }

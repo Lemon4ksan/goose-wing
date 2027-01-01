@@ -24,7 +24,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.time.gcra;
 
 // Shared immutable flood-control policy referenced by `const AirbrakePolicy&` (0 B per conn).
@@ -55,7 +55,7 @@ struct Airbrake {
 }
 
 // Clears all active deadlines, TAT cells, and streak counters for connection reuse.
-abortfree fn airbrake_reset(ab: Airbrake&) {
+checkfree fn airbrake_reset(ab: Airbrake&) {
     ab.header_deadline_ns = 0;
     ab.rst_tat_ns = 0;
     ab.ping_tat_ns = 0;
@@ -67,7 +67,7 @@ abortfree fn airbrake_reset(ab: Airbrake&) {
 }
 
 // Arms the header/trailer deadline at `now_ns + timeout_ns` (saturating) and resets `cont_count`.
-abortfree fn airbrake_arm_header(ab: Airbrake&, now_ns: u64, timeout_ns: u64) -> u64 {
+checkfree fn airbrake_arm_header(ab: Airbrake&, now_ns: u64, timeout_ns: u64) -> u64 {
     let deadline = goose_core::add_sat_u64(now_ns, timeout_ns);
     ab.header_deadline_ns = deadline;
     ab.cont_count = 0;
@@ -75,18 +75,18 @@ abortfree fn airbrake_arm_header(ab: Airbrake&, now_ns: u64, timeout_ns: u64) ->
 }
 
 // Clears an active header/trailer deadline and its CONTINUATION frame counter.
-abortfree inline fn airbrake_disarm_header(ab: Airbrake&) {
+checkfree inline fn airbrake_disarm_header(ab: Airbrake&) {
     ab.header_deadline_ns = 0;
     ab.cont_count = 0;
 }
 
 // Defense(Slowloris): returns true when an armed header/trailer deadline has elapsed.
-abortfree inline fn airbrake_header_expired(ab: const Airbrake&, now_ns: u64) -> bool {
+checkfree inline fn airbrake_header_expired(ab: const Airbrake&, now_ns: u64) -> bool {
     return ab.header_deadline_ns != 0 && now_ns >= ab.header_deadline_ns;
 }
 
 // Defense(CONTINUATION Flood): increments `cont_count`; returns false once `max_cont` is reached.
-abortfree fn airbrake_note_cont(ab: Airbrake&, max_cont: u16) -> bool {
+checkfree fn airbrake_note_cont(ab: Airbrake&, max_cont: u16) -> bool {
     guard ab.cont_count < max_cont else { return false; }
     ab.cont_count += 1;
     return true;
@@ -94,7 +94,7 @@ abortfree fn airbrake_note_cont(ab: Airbrake&, max_cont: u16) -> bool {
 
 // Defense(CVE-2019-9518 Empty Frames): caps consecutive empty non-FIN DATA frames;
 //   resets the streak on any non-empty frame.
-abortfree fn airbrake_note_empty(ab: Airbrake&, is_empty: bool, max_streak: u8) -> bool {
+checkfree fn airbrake_note_empty(ab: Airbrake&, is_empty: bool, max_streak: u8) -> bool {
     if !is_empty {
         ab.empty_streak = 0;
         return true;
@@ -106,18 +106,18 @@ abortfree fn airbrake_note_empty(ab: Airbrake&, is_empty: bool, max_streak: u8) 
 
 // Defense(CVE-2023-44487 Rapid Reset / CVE-2025-8671 MadeYouReset): charges both inbound
 //   RST_STREAM frames and server-initiated stream rejects against one shared GCRA budget.
-abortfree fn airbrake_check_rst(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool {
+checkfree fn airbrake_check_rst(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool {
     return gcra_allow(pol.rst_rule, ab.rst_tat_ns, now_ns, 1);
 }
 
 // Defense(CVE-2019-9512 Ping Flood): charges one inbound non-ACK PING against `pol.ping_rule`.
-abortfree fn airbrake_check_ping(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool {
+checkfree fn airbrake_check_ping(ab: Airbrake&, pol: const AirbrakePolicy&, now_ns: u64) -> bool {
     return gcra_allow(pol.ping_rule, ab.ping_tat_ns, now_ns, 1);
 }
 
 // Defense(CVE-2019-9515 Settings Flood): charges one inbound non-ACK SETTINGS against
 //   `pol.settings_rule`. Avoids monotonic pending-control counters that lock out long connections.
-abortfree fn airbrake_check_settings(
+checkfree fn airbrake_check_settings(
     ab:     Airbrake&,
     pol:    const AirbrakePolicy&,
     now_ns: u64,
@@ -126,7 +126,7 @@ abortfree fn airbrake_check_settings(
 }
 
 // Defense(Tiny-DATA Flood): charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
-abortfree fn airbrake_check_tiny_data(
+checkfree fn airbrake_check_tiny_data(
     ab:          Airbrake&,
     pol:         const AirbrakePolicy&,
     payload_len: u32,
@@ -140,7 +140,7 @@ abortfree fn airbrake_check_tiny_data(
 }
 
 // Defense(PRIORITY Flood): charges one inbound PRIORITY or PRIORITY_UPDATE frame.
-abortfree fn airbrake_check_prio_update(
+checkfree fn airbrake_check_prio_update(
     ab:     Airbrake&,
     pol:    const AirbrakePolicy&,
     now_ns: u64,

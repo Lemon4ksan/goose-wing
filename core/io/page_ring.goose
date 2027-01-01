@@ -144,7 +144,7 @@ fn page_ring_write(pr: PageRingBuffer&, data: const u8[:]) -> i64 {
 // Inspects bytes starting at the single-consumer `head` without advancing it.
 // Returns 0 if closed/empty; does not detect writer overruns. For independent readers tracking
 // monotonic offsets in DVR mode, use `page_ring_peek_at`.
-abortfree fn page_ring_peek(pr: const PageRingBuffer&, dst: u8[:]) -> i64 {
+checkfree fn page_ring_peek(pr: const PageRingBuffer&, dst: u8[:]) -> i64 {
     guard pr.is_open && pr.count > 0 && dst.len > 0 else { return 0; }
     let to_read = min(dst.len as u64, pr.count) as i64;
     guard to_read > 0 && to_read <= dst.len else { return 0; }

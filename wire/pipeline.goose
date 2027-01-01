@@ -17,7 +17,7 @@
 namespace wing_wire;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs_base;
 
 namespace core = wing_core;

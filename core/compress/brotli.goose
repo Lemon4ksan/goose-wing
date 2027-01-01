@@ -14,7 +14,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs;
 import core.compress.deflate;
 import core.compress.brotli_dict;
@@ -1556,7 +1556,7 @@ inline fn hash4_brotli(chunk: const u8[:], pos: i64, shift: u32 = 20) -> i64 {
     return (v * 0x1E35A7BD) >> shift;
 }
 
-abortfree fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64, limit_end: i64 = -1) -> i64 {
+checkfree fn measure_lz77_match(chunk: const u8[:], cand: i64, pos: i64, limit_end: i64 = -1) -> i64 {
     let bound = if limit_end >= 0 && limit_end <= chunk.len { limit_end } else { chunk.len };
     guard cand >= 0 && pos > cand && (pos - cand) <= 65520 && pos <= bound else { return 0; }
     let max_m = min(bound - pos, 2048);

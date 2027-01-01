@@ -83,12 +83,12 @@ const WS_OPCODE_LUT: const bool[256] = [
 ];
 
 // RFC 6455 Section 5.2: Base Framing Protocol - Checks if a 4-bit WebSocket opcode is in the control range (0x08..0x0F).
-abortfree inline fn is_ws_control_opcode(opcode: u8) -> bool {
+checkfree inline fn is_ws_control_opcode(opcode: u8) -> bool {
     return (opcode & 0xF8) == 0x08;
 }
 
 // RFC 6455 Section 5.2: Base Framing Protocol - Checks if an opcode is a valid defined WebSocket opcode.
-abortfree inline fn is_valid_ws_opcode(opcode: u8) -> bool {
+checkfree inline fn is_valid_ws_opcode(opcode: u8) -> bool {
     return WS_OPCODE_LUT[opcode];
 }
 

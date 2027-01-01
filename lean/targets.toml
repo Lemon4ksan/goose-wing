@@ -7,21 +7,21 @@
 
 gen_dir = "lean/WingProofs/Gen"
 hiss_repo = "Lemon4ksan/hiss"
-hiss_version = "v0.7.0"
+hiss_version = "v0.7.3"
 lake_dir = "lean"
 lake_target = "WingProofs"
 
 [release_assets."Linux/x86_64"]
-asset = "hiss-v0.7.0-linux-x64.tar.gz"
-sha256 = "8672a3cc019cc6bca4e0dddaa4e75875f7f8199428a79982827ca4dfa25db978"
+asset = "hiss-v0.7.3-linux-x64.tar.gz"
+sha256 = "8d051c67f60338ef48ffe04057ad1df63e431fd2dc5de5abcf5f286ba5171ea0"
 
 [release_assets."Darwin/arm64"]
-asset = "hiss-v0.7.0-macos-arm64.tar.gz"
-sha256 = "1360f0d6cea410ded61ec539c118655acbbc30bc53b45e3a7732675f3c071b91"
+asset = "hiss-v0.7.3-macos-arm64.tar.gz"
+sha256 = "37ad3139e9843ada282daec12b6d9cdd00dc2102b31edcd73a7489e895a94d6b"
 
 [release_assets."Windows/AMD64"]
-asset = "hiss-v0.7.0-windows-x64.zip"
-sha256 = "5fb3d32305f454e7dab4ed5143517b0651df668b2eb17ad8b0e8b77e52587497"
+asset = "hiss-v0.7.3-windows-x64.zip"
+sha256 = "9f32ab35216f307c4682f7706ca97f5bdfe44e61cb4db3319a4b8c7928a145fe"
 
 # ============================================================================
 # Wired targets (93 core/tls/auth/net/server/wire modules)

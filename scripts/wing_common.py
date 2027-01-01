@@ -17,7 +17,7 @@ from collections.abc import MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
 
-GOOSE_DEV_SPEC = "git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0"
+GOOSE_DEV_SPEC = "git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.1"
 
 IGNORED_DIRS = frozenset(
     {"vendor", "worktrees", "scratch", "tools", "tests", "build", "bin", ".git", ".gemini"}

@@ -18,7 +18,7 @@
 namespace wing_tls;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .internal;
 import .record_internal;
@@ -123,7 +123,7 @@ const TLS_ALERT_WIRE_CODES: u8[28] = [
 
 // Maps an `Alert` enum value to its RFC 8446 Section 6.2 wire description byte.
 // Falls back to `TLS_ALERT_INTERNAL_ERROR` (80) if no variant matches.
-abortfree fn alert_to_u8(alert: Alert) -> u8 {
+checkfree fn alert_to_u8(alert: Alert) -> u8 {
     var idx: u32 = 0;
     const for <N, V> in variants<Alert> {
         let v: Alert = default<V>();
@@ -135,7 +135,7 @@ abortfree fn alert_to_u8(alert: Alert) -> u8 {
 
 // Maps an RFC 8446 Section 6.2 wire alert byte to an `Alert` value.
 // Returns `(Alert.DecodeError, false)` for unrecognized codes (no `Unknown` variant exists).
-abortfree fn u8_to_alert(code: u8) -> Alert, bool {
+checkfree fn u8_to_alert(code: u8) -> Alert, bool {
     var idx: u32 = 0;
     const for <N, V> in variants<Alert> {
         if code == TLS_ALERT_WIRE_CODES[idx as i64] { return default<V>(), true; }
@@ -153,7 +153,7 @@ abortfree fn u8_to_alert(code: u8) -> Alert, bool {
 // Example:
 //   data = [0x02, 0x31] (fatal, decode_error)
 //   returns: level = 2, alert = Alert.DecodeError, is_fatal = true, ok = true
-abortfree fn parse_alert_message(data: const u8[:]) -> u8, Alert, bool, bool {
+checkfree fn parse_alert_message(data: const u8[:]) -> u8, Alert, bool, bool {
     guard data.len == 2 else {
         return 0, Alert.DecodeError, true, false;
     }
@@ -183,7 +183,7 @@ abortfree fn parse_alert_message(data: const u8[:]) -> u8, Alert, bool, bool {
 // Example:
 //   raw = [0x17, 0x03], cursor = 0
 //   returns: out = 0x17, ok = true, cursor = 1
-abortfree inline fn slice_get_u8(raw: const u8[:], cursor: i64&, out: u8&) -> bool {
+checkfree inline fn slice_get_u8(raw: const u8[:], cursor: i64&, out: u8&) -> bool {
     let pos = cursor;
     guard pos >= 0 && pos < raw.len else {
         return false;
@@ -198,7 +198,7 @@ abortfree inline fn slice_get_u8(raw: const u8[:], cursor: i64&, out: u8&) -> bo
 // Example:
 //   raw = [0x17, 0x03], cursor = 0
 //   returns: val = 0x17, ok = true, cursor = 1
-abortfree fn slice_read_u8(raw: const u8[:], cursor: i64&) -> u8, bool {
+checkfree fn slice_read_u8(raw: const u8[:], cursor: i64&) -> u8, bool {
     let pos = cursor;
     guard pos >= 0 && pos < raw.len else {
         return 0, false;
@@ -213,7 +213,7 @@ abortfree fn slice_read_u8(raw: const u8[:], cursor: i64&) -> u8, bool {
 // Example:
 //   raw = [0x03, 0x03], cursor = 0
 //   returns: out = 0x0303, ok = true, cursor = 2
-abortfree inline fn slice_get_u16(raw: const u8[:], cursor: i64&, out: u16&) -> bool {
+checkfree inline fn slice_get_u16(raw: const u8[:], cursor: i64&, out: u16&) -> bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return false; }
     let tail = raw[pos..];
@@ -228,7 +228,7 @@ abortfree inline fn slice_get_u16(raw: const u8[:], cursor: i64&, out: u16&) -> 
 // Example:
 //   raw = [0x03, 0x03], cursor = 0
 //   returns: val = 0x0303, ok = true, cursor = 2
-abortfree fn slice_read_u16(raw: const u8[:], cursor: i64&) -> u16, bool {
+checkfree fn slice_read_u16(raw: const u8[:], cursor: i64&) -> u16, bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return 0, false; }
     let tail = raw[pos..];
@@ -243,7 +243,7 @@ abortfree fn slice_read_u16(raw: const u8[:], cursor: i64&) -> u16, bool {
 // Example:
 //   raw = [0x00, 0x01, 0x02], cursor = 0
 //   returns: out = 0x000102, ok = true, cursor = 3
-abortfree inline fn slice_get_u24(raw: const u8[:], cursor: i64&, out: u32&) -> bool {
+checkfree inline fn slice_get_u24(raw: const u8[:], cursor: i64&, out: u32&) -> bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return false; }
     let tail = raw[pos..];
@@ -258,7 +258,7 @@ abortfree inline fn slice_get_u24(raw: const u8[:], cursor: i64&, out: u32&) -> 
 // Example:
 //   raw = [0x00, 0x01, 0x02], cursor = 0
 //   returns: val = 0x000102, ok = true, cursor = 3
-abortfree fn slice_read_u24(raw: const u8[:], cursor: i64&) -> u32, bool {
+checkfree fn slice_read_u24(raw: const u8[:], cursor: i64&) -> u32, bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return 0, false; }
     let tail = raw[pos..];
@@ -273,7 +273,7 @@ abortfree fn slice_read_u24(raw: const u8[:], cursor: i64&) -> u32, bool {
 // Example:
 //   raw = [0x01, 0x02, 0x03, 0x04], cursor = 0
 //   returns: out = 0x01020304, ok = true, cursor = 4
-abortfree inline fn slice_get_u32(raw: const u8[:], cursor: i64&, out: u32&) -> bool {
+checkfree inline fn slice_get_u32(raw: const u8[:], cursor: i64&, out: u32&) -> bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return false; }
     let tail = raw[pos..];
@@ -288,7 +288,7 @@ abortfree inline fn slice_get_u32(raw: const u8[:], cursor: i64&, out: u32&) -> 
 // Example:
 //   raw = [0x01, 0x02, 0x03, 0x04], cursor = 0
 //   returns: val = 0x01020304, ok = true, cursor = 4
-abortfree fn slice_read_u32(raw: const u8[:], cursor: i64&) -> u32, bool {
+checkfree fn slice_read_u32(raw: const u8[:], cursor: i64&) -> u32, bool {
     let pos = cursor;
     guard pos >= 0 && pos <= raw.len else { return 0, false; }
     let tail = raw[pos..];
@@ -303,7 +303,7 @@ abortfree fn slice_read_u32(raw: const u8[:], cursor: i64&) -> u32, bool {
 // Example:
 //   raw = "hello", cursor = 1, count = 3
 //   returns: sub = "ell", ok = true, cursor = 4
-abortfree fn slice_get_bytes(raw: const u8[:], cursor: i64&, count: i64) -> const u8[:], bool {
+checkfree fn slice_get_bytes(raw: const u8[:], cursor: i64&, count: i64) -> const u8[:], bool {
     let pos = cursor;
     guard count >= 0 && pos >= 0 && pos <= raw.len else {
         return raw[..0], false;
@@ -323,7 +323,7 @@ abortfree fn slice_get_bytes(raw: const u8[:], cursor: i64&, count: i64) -> cons
 // Example:
 //   raw = [0x02, 0xAA, 0xBB], cursor = 0
 //   returns: sub = [0xAA, 0xBB], ok = true, cursor = 3
-abortfree fn slice_get_u8_length_prefixed(raw: const u8[:], cursor: i64&) -> const u8[:], bool {
+checkfree fn slice_get_u8_length_prefixed(raw: const u8[:], cursor: i64&) -> const u8[:], bool {
     let saved = cursor;
     var length: u8 = 0;
     guard slice_get_u8(raw, cursor, length) else {
@@ -343,7 +343,7 @@ abortfree fn slice_get_u8_length_prefixed(raw: const u8[:], cursor: i64&) -> con
 // Example:
 //   raw = [0x00, 0x02, 0xAA, 0xBB], cursor = 0
 //   returns: sub = [0xAA, 0xBB], ok = true, cursor = 4
-abortfree fn slice_get_u16_length_prefixed(raw: const u8[:], cursor: i64&) -> const u8[:], bool {
+checkfree fn slice_get_u16_length_prefixed(raw: const u8[:], cursor: i64&) -> const u8[:], bool {
     let saved = cursor;
     var length: u16 = 0;
     guard slice_get_u16(raw, cursor, length) else {
@@ -363,7 +363,7 @@ abortfree fn slice_get_u16_length_prefixed(raw: const u8[:], cursor: i64&) -> co
 // Example:
 //   raw = [0x00, 0x00, 0x02, 0xAA, 0xBB], cursor = 0
 //   returns: sub = [0xAA, 0xBB], ok = true, cursor = 5
-abortfree fn slice_get_u24_length_prefixed(raw: const u8[:], cursor: i64&) -> const u8[:], bool {
+checkfree fn slice_get_u24_length_prefixed(raw: const u8[:], cursor: i64&) -> const u8[:], bool {
     let saved = cursor;
     var length: u32 = 0;
     guard slice_get_u24(raw, cursor, length) else {
@@ -394,7 +394,7 @@ const TLS_CHACHA20_HARD_RECORD_LIMIT: u64 = 2147483648; // 2^31 hard fail-closed
 
 // RFC 8446 Section 5.5: Limits on Key Usage - Reports whether the record sequence number
 // has reached the threshold requiring an automatic KeyUpdate before further encryption.
-abortfree inline fn aead_needs_key_update(cipher_suite: u16, seq_num: u64) -> bool {
+checkfree inline fn aead_needs_key_update(cipher_suite: u16, seq_num: u64) -> bool {
     let limit = if cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 {
         TLS_CHACHA20_KEY_UPDATE_LIMIT
     } else {
@@ -405,7 +405,7 @@ abortfree inline fn aead_needs_key_update(cipher_suite: u16, seq_num: u64) -> bo
 
 // RFC 8446 Section 5.5: Limits on Key Usage - Reports whether the record sequence number
 // has reached or exceeded the fail-closed ceiling where further AEAD usage is forbidden.
-abortfree inline fn aead_exceeds_hard_limit(cipher_suite: u16, seq_num: u64) -> bool {
+checkfree inline fn aead_exceeds_hard_limit(cipher_suite: u16, seq_num: u64) -> bool {
     let limit = if cipher_suite == rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256 {
         TLS_CHACHA20_HARD_RECORD_LIMIT
     } else {
@@ -416,7 +416,7 @@ abortfree inline fn aead_exceeds_hard_limit(cipher_suite: u16, seq_num: u64) -> 
 
 // Computes 96-bit (12-byte) per-record nonce: N = iv ^ (0^32 || be64(seq_num))
 // Rejects 2^64 - 1 to prevent counter wraparound and nonce reuse (RFC 8446 Section 5.3).
-abortfree fn compute_record_nonce(iv: const u8[12]&, seq_num: u64) -> u8[12], bool {
+checkfree fn compute_record_nonce(iv: const u8[12]&, seq_num: u64) -> u8[12], bool {
     var nonce: u8[12] = [0; 12];
     if seq_num == 0xFFFFFFFFFFFFFFFF {
         return nonce, false;
@@ -434,7 +434,7 @@ abortfree fn compute_record_nonce(iv: const u8[12]&, seq_num: u64) -> u8[12], bo
 }
 
 // Validates and increments 64-bit record sequence number; rejects 2^64 - 1 (RFC 8446 Section 5.3).
-abortfree inline fn increment_record_seq_num(seq_num: u64&) -> bool {
+checkfree inline fn increment_record_seq_num(seq_num: u64&) -> bool {
     if seq_num >= 0xFFFFFFFFFFFFFFFF {
         return false;
     }
@@ -451,7 +451,7 @@ abortfree inline fn increment_record_seq_num(seq_num: u64&) -> bool {
 //   returns: plain = "ok", content_type = 0x17, alert = Alert.CloseNotify
 // Defense(tls13-empty-inner): Rejects all-zero padding and empty Handshake inner plaintexts with
 // UnexpectedMessage while permitting empty AppData (RFC 8446 Section 5.4).
-abortfree fn unpack_inner_plaintext(decrypted: const u8[:]) -> const u8[:], u8, Alert {
+checkfree fn unpack_inner_plaintext(decrypted: const u8[:]) -> const u8[:], u8, Alert {
     guard decrypted.len > 0 else {
         return decrypted[..0], 0, Alert.UnexpectedMessage;
     }
@@ -482,7 +482,7 @@ abortfree fn unpack_inner_plaintext(decrypted: const u8[:]) -> const u8[:], u8, 
 }
 
 // Compares two 16-byte authentication tags in constant time (RFC 8446 §5.2).
-abortfree inline fn ct_compare_tag16(a: const u8[16]&, b: const u8[16]&) -> bool {
+checkfree inline fn ct_compare_tag16(a: const u8[16]&, b: const u8[16]&) -> bool {
     var diff: u8 = 0;
     for i in 16 {
         diff |= a[i] ^ b[i];
@@ -491,7 +491,7 @@ abortfree inline fn ct_compare_tag16(a: const u8[16]&, b: const u8[16]&) -> bool
 }
 
 // Non-inline 32B stack-bounce copy so GCC `-O2` SROA lowers slice copies to SSE2 16B `movdqu`.
-abortfree fn record_copy_span(dst: u8[:], src: const u8[:]) {
+checkfree fn record_copy_span(dst: u8[:], src: const u8[:]) {
     let n = src.len;
     guard n > 0 && n <= dst.len else { return; }
     var blk: u8[32] = [0; 32];
@@ -865,7 +865,7 @@ struct RecordFilterState {
     ccs_count:                i32 = 0,
 }
 
-abortfree fn check_record_payload_length(state: RecordFilterState&, payload_len: i64, is_early_data: bool) -> Alert {
+checkfree fn check_record_payload_length(state: RecordFilterState&, payload_len: i64, is_early_data: bool) -> Alert {
     guard payload_len >= 0 && payload_len <= rfc::TLS_MAX_RECORD_PLAINTEXT_LEN else {
         return Alert.RecordOverflow;
     }
@@ -917,7 +917,7 @@ inline fn encode_ciphertext_header<B>(out: B&, content_type: u8, ciphertext_len:
 // Example:
 //   hdr_bytes = [0x17, 0x03, 0x03, 0x00, 0x10]
 //   returns: content_type = 23, version = 0x0303, length = 16, alert = Alert.CloseNotify, ok = true
-abortfree fn parse_record_header(hdr_bytes: const u8[:]) -> u8, u16, u16, Alert, bool {
+checkfree fn parse_record_header(hdr_bytes: const u8[:]) -> u8, u16, u16, Alert, bool {
     var idx: i64 = 0;
     return parse_record_header_at(hdr_bytes, idx);
 }
@@ -928,7 +928,7 @@ abortfree fn parse_record_header(hdr_bytes: const u8[:]) -> u8, u16, u16, Alert,
 // Example:
 //   raw = [0x17, 0x03, 0x03, 0x00, 0x10], idx = 0
 //   returns: content_type = 23, version = 0x0303, length = 16, alert = Alert.CloseNotify, ok = true, idx = 5
-abortfree fn parse_record_header_at(
+checkfree fn parse_record_header_at(
     raw: const u8[:],
     idx: i64&,
 ) -> u8, u16, u16, Alert, bool {
@@ -968,7 +968,7 @@ abortfree fn parse_record_header_at(
 
 // Validates RFC 8446 Appendix D.4 Middlebox Compatibility Dummy ChangeCipherSpec record.
 // A CCS record MUST contain exactly one single byte of value 0x01.
-abortfree inline fn validate_change_cipher_spec_record(payload: const u8[:]) -> Alert {
+checkfree inline fn validate_change_cipher_spec_record(payload: const u8[:]) -> Alert {
     if payload.len != 1 {
         return Alert.DecodeError;
     }
@@ -982,7 +982,7 @@ abortfree inline fn validate_change_cipher_spec_record(payload: const u8[:]) -> 
 // 1. Must occur during active handshake (after ClientHello, before Finished).
 // 2. Flood protection (OpenSSL #10065 / CVE-2020-1967): at most 1 CCS record allowed during handshake.
 // 3. Payload must be exactly 1 byte of value 0x01.
-abortfree fn check_change_cipher_spec_record(
+checkfree fn check_change_cipher_spec_record(
     state:            RecordFilterState&,
     payload:          const u8[:],
     handshake_active: bool,
@@ -1062,7 +1062,7 @@ struct QuicCryptoStream {
 }
 
 // Extracts 16-byte Header Protection sample from QUIC packet at offset pn_offset + 4 (RFC 9001 Section 5.4.2).
-abortfree fn quic_extract_hp_sample(pkt: const u8[:], pn_offset: u32) -> const u8[:], bool {
+checkfree fn quic_extract_hp_sample(pkt: const u8[:], pn_offset: u32) -> const u8[:], bool {
     guard pn_offset > 0 else {
         return pkt[..0], false;
     }
@@ -1080,7 +1080,7 @@ abortfree fn quic_extract_hp_sample(pkt: const u8[:], pn_offset: u32) -> const u
 // Validates RFC 9001 invariants on incoming QUIC handshake bytes:
 // 1. Encryption level must match current read_level.
 // 2. CRYPTO frames cannot be empty (DecodeError) or exceed quota (RecordOverflow).
-abortfree fn provide_quic_data(conn: QuicCryptoConn&, level: QuicEncryptionLevel, data: const u8[:]) -> Alert {
+checkfree fn provide_quic_data(conn: QuicCryptoConn&, level: QuicEncryptionLevel, data: const u8[:]) -> Alert {
     guard level == conn.read_level else {
         return Alert.UnexpectedMessage;
     }

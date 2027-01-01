@@ -16,7 +16,7 @@
 namespace wing_tls_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .internal;
@@ -282,10 +282,19 @@ fn x509_parse_general_subtree(
     guard x509_parse_general_subtree_base(subtree, st, base_elem) else { return false; }
     guard x509_parse_general_subtree_bounds(subtree) else { return false; }
 
+    // Re-root the borrowed subtree value on the caller-owned extension bytes (§9.2).
+    let val_len = base_elem.buf.len;
+    let val_off = if val_len == 0 { 0 } else { goose_core::find(nc_der, base_elem.buf) };
+    guard val_len >= 0 && val_off >= 0 && val_off <= nc_der.len && val_len <= nc_der.len - val_off else {
+        return false;
+    }
+    let val_end = val_off + val_len;
+    guard val_end >= val_off && val_end <= nc_der.len else { return false; }
+    let val_slice = nc_der[val_off..val_end];
     return out_constraints.try_push(tls::NameConstraintEntry {
         san_type:    st,
         is_excluded: is_excluded,
-        val:         base_elem.buf,
+        val:         val_slice,
     });
 }
 

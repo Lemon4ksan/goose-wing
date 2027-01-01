@@ -15,7 +15,7 @@
 namespace wing_net;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .pool;
 import .tcp;
@@ -71,12 +71,12 @@ struct UpstreamPool {
     active_mask:   u64                     = 0,
 }
 
-abortfree inline fn upstream_fd_bucket(fd: i64) -> i64 {
+checkfree inline fn upstream_fd_bucket(fd: i64) -> i64 {
     let h = (fd as! u64) * 11400714819323198485;
     return ((h >> 57) & 127) as i64;
 }
 
-abortfree inline fn upstream_partition_hash(
+checkfree inline fn upstream_partition_hash(
     endpoint:        const OriginEndpoint&,
     tls_fingerprint: u64,
     nik:             u64,
@@ -103,7 +103,7 @@ abortfree inline fn upstream_partition_hash(
     return h;
 }
 
-abortfree inline fn upstream_unlink_chain(
+checkfree inline fn upstream_unlink_chain(
     heads:   u8[128]&,
     nexts:   u8[64]&,
     buckets: u8[64]&,
@@ -132,7 +132,7 @@ abortfree inline fn upstream_unlink_chain(
     buckets[s] = UPSTREAM_SLOT_NONE;
 }
 
-abortfree inline fn upstream_link_slot(pool: UpstreamPool&, slot: u8, ph: u64, fd: i64) {
+checkfree inline fn upstream_link_slot(pool: UpstreamPool&, slot: u8, ph: u64, fd: i64) {
     let s = (slot & 63) as i64;
     let pbi = (ph & 127) as i64;
     pool.part_hash[s] = ph;

@@ -79,7 +79,7 @@ root struct NestArena<T> {
 
 // Acquires a slot in O(1) from `fs.free_head` or by lazily bumping `fs.hw_mark < slots.len`.
 // Assigns a pool-wide non-zero wrapping generation without requiring an initialization loop.
-abortfree fn nest_acquire<T>(
+checkfree fn nest_acquire<T>(
     slots:    NestSlot<T>[:],
     fs:       NestFreeState&,
     init_val: T,
@@ -112,7 +112,7 @@ abortfree fn nest_acquire<T>(
 
 // Acquires a slot in O(1) from a grow-only `NestSlot<T>[>..]` arena paired with `NestFreeState`.
 // Compatible with top-level `var g_*` arrays and local `NestArena<T>`; `max_live <= 0` is uncapped.
-abortfree fn nest_arena_acquire<T>(
+checkfree fn nest_arena_acquire<T>(
     items:    NestSlot<T>[>..]&,
     fs:       NestFreeState&,
     max_live: i32,
@@ -154,7 +154,7 @@ abortfree fn nest_arena_acquire<T>(
 
 // Acquires a slot in O(1) from `fs.free_head` or by lazily bumping `fs.hw_mark < slots.len`,
 // invoking `F(&slot.value)` in place without constructing or copying `T` on the stack.
-abortfree fn nest_acquire_with<T, F>(
+checkfree fn nest_acquire_with<T, F>(
     slots: NestSlot<T>[:],
     fs:    NestFreeState&,
 ) -> NestHandle, bool {
@@ -186,7 +186,7 @@ abortfree fn nest_acquire_with<T, F>(
 
 // Acquires a slot in O(1) from a grow-only `NestSlot<T>[>..]` arena paired with `NestFreeState`,
 // invoking `F(&slot.value)` in place so large slab payloads avoid stack construction and copies.
-abortfree fn nest_arena_acquire_with<T, F>(
+checkfree fn nest_arena_acquire_with<T, F>(
     items:    NestSlot<T>[>..]&,
     fs:       NestFreeState&,
     max_live: i32,
@@ -229,7 +229,7 @@ abortfree fn nest_arena_acquire_with<T, F>(
 }
 
 // Returns `h.slot_idx` when `h` matches a Live slot's generation; returns -1 otherwise.
-abortfree fn nest_lookup<T>(slots: const NestSlot<T>[:], h: NestHandle) -> i64 {
+checkfree fn nest_lookup<T>(slots: const NestSlot<T>[:], h: NestHandle) -> i64 {
     let idx = h.slot_idx;
     guard h.generation != 0 && idx >= 0 && idx < slots.len else { return -1; }
     let m = slots[idx].molt;
@@ -238,28 +238,28 @@ abortfree fn nest_lookup<T>(slots: const NestSlot<T>[:], h: NestHandle) -> i64 {
 }
 
 // Admits one counted in-flight operation on a Live slot matching `h`.
-abortfree fn nest_begin_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool {
+checkfree fn nest_begin_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool {
     let idx = nest_lookup(slots, h);
     guard idx >= 0 && idx < slots.len else { return false; }
     return molt_begin_op(slots[idx].molt);
 }
 
 // Idempotently marks `bit` armed on a Live slot matching `h`.
-abortfree fn nest_begin_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8) -> bool {
+checkfree fn nest_begin_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8) -> bool {
     let idx = nest_lookup(slots, h);
     guard idx >= 0 && idx < slots.len else { return false; }
     return molt_begin_op_bit(slots[idx].molt, bit);
 }
 
 // Begins draining a Live slot matching `h`; rejects stale, Free, Draining, or Ready handles.
-abortfree fn nest_begin_drain<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool {
+checkfree fn nest_begin_drain<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool {
     let idx = nest_lookup(slots, h);
     guard idx >= 0 && idx < slots.len else { return false; }
     return molt_begin_drain(slots[idx].molt);
 }
 
 // Finishes one counted in-flight operation on a Live or Draining slot matching `h`.
-abortfree fn nest_finish_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool {
+checkfree fn nest_finish_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool {
     let idx = h.slot_idx;
     guard h.generation != 0 && idx >= 0 && idx < slots.len else { return false; }
     let slot .= slots[idx];
@@ -271,7 +271,7 @@ abortfree fn nest_finish_op<T>(slots: NestSlot<T>[:], h: NestHandle) -> bool {
 }
 
 // Idempotently clears `bit` on a Live or Draining slot matching `h`.
-abortfree fn nest_finish_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8) -> bool {
+checkfree fn nest_finish_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8) -> bool {
     let idx = h.slot_idx;
     guard h.generation != 0 && idx >= 0 && idx < slots.len else { return false; }
     let slot .= slots[idx];
@@ -285,7 +285,7 @@ abortfree fn nest_finish_op_bit<T>(slots: NestSlot<T>[:], h: NestHandle, bit: u8
 // Defense(nest-fifo-freelist-alias): Reclaims a Ready slot matching `h`, invokes `F(&slot.value)`
 // so callers can zeroize secrets without importing `core.crypto.ct`, and pushes `h.slot_idx` onto
 // `fs.free_head` in O(1). Rejects any node still linked in a FIFO (`next_idx != -1`, incl. tail).
-abortfree fn nest_reclaim_with<T, F>(
+checkfree fn nest_reclaim_with<T, F>(
     slots: NestSlot<T>[:],
     fs:    NestFreeState&,
     h:     NestHandle,
@@ -310,7 +310,7 @@ abortfree fn nest_reclaim_with<T, F>(
 
 // Reclaims a Ready slot matching `h`, resets its payload to `default<T>()`, and pushes
 // `h.slot_idx` onto `fs.free_head` in O(1). Rejects any queued FIFO node (`next_idx != -1`).
-abortfree fn nest_reclaim<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool {
+checkfree fn nest_reclaim<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool {
     let idx = h.slot_idx;
     guard h.generation != 0 && idx >= 0 && idx < slots.len && idx < 0x7FFFFFFF else {
         return false;
@@ -332,7 +332,7 @@ abortfree fn nest_reclaim<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestH
 // Defense(nest-release-one-step): One-step Live -> Free drain+reclaim for non-quarantined pools.
 // Validates generation, Live phase, zero `inflight_ops`/`ops_mask`, and detached `next_idx == -1`
 // before mutating slot phase so failures remain transactional, then invokes `F(&slot.value)`.
-abortfree fn nest_release_with<T, F>(
+checkfree fn nest_release_with<T, F>(
     slots: NestSlot<T>[:],
     fs:    NestFreeState&,
     h:     NestHandle,
@@ -361,7 +361,7 @@ abortfree fn nest_release_with<T, F>(
 
 // One-step Live -> Free drain+reclaim for non-quarantined pools, resetting payload to `default<T>()`.
 // Rejects stale, non-Live, active-op (`inflight_ops != 0` or `ops_mask != 0`), or queued slots.
-abortfree fn nest_release<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool {
+checkfree fn nest_release<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestHandle) -> bool {
     let idx = h.slot_idx;
     guard h.generation != 0 && idx >= 0 && idx < slots.len && idx < (NEST_MAX_SLOTS as i64) else {
         return false;
@@ -388,7 +388,7 @@ abortfree fn nest_release<T>(slots: NestSlot<T>[:], fs: NestFreeState&, h: NestH
 // down to `min_keep` while preserving `fs.next_gen` so stale handles remain invalid after resize
 // or clear. Stops at any Live, Draining, or Ready slot and rebuilds `fs.free_head` over
 // `0..new_len`. Returns the number of trailing slots reclaimed (0 if tail is non-Free or <= min_keep).
-abortfree fn nest_arena_trim<T>(
+checkfree fn nest_arena_trim<T>(
     items:    NestSlot<T>[>..]&,
     fs:       NestFreeState&,
     min_keep: i64 = 0,
@@ -422,7 +422,7 @@ abortfree fn nest_arena_trim<T>(
 
 // Appends a Live slot referenced by `h` to `fifo` using `next_idx` in O(1).
 // Marks the tail with `NEST_FIFO_TAIL` (`-2`) so reclaim rejects queued tails and sole elements.
-abortfree fn nest_fifo_push<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool {
+checkfree fn nest_fifo_push<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool {
     let idx = nest_lookup(slots, h);
     guard idx >= 0 && idx < slots.len && idx < 0x7FFFFFFF else { return false; }
     let idx32 = idx as! i32;
@@ -448,7 +448,7 @@ abortfree fn nest_fifo_push<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHa
 
 // Pops the head node from `fifo` in O(1), clears its `next_idx`, and returns its handle.
 // Fails closed if the head slot is Free or not tagged as a FIFO node (`-2` or `>= 0`).
-abortfree fn nest_fifo_pop<T>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool {
+checkfree fn nest_fifo_pop<T>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool {
     let head = fifo.head as i64;
     guard head >= 0 && head < slots.len else {
         fifo.head = NEST_INVALID_IDX;
@@ -476,7 +476,7 @@ abortfree fn nest_fifo_pop<T>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHan
 
 // Defense(nest-fifo-unlink-tail): Preserves `NEST_FIFO_TAIL` (`-2`) on any promoted tail so
 // `nest_reclaim` keeps rejecting queued tail and sole-node slots after an unlink.
-abortfree inline fn nest_fifo_detach<T>(
+checkfree inline fn nest_fifo_detach<T>(
     slots: NestSlot<T>[:],
     fifo:  NestFifo&,
     prev:  i64,
@@ -498,7 +498,7 @@ abortfree inline fn nest_fifo_detach<T>(
 
 // Unlinks the first Live node in `fifo` for which `F(&slot.value)` returns true, preserving
 // `NEST_FIFO_TAIL` (`-2`) on any promoted tail. Fails closed on corrupt links or cycles.
-abortfree fn nest_fifo_unlink_if<T, F>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool {
+checkfree fn nest_fifo_unlink_if<T, F>(slots: NestSlot<T>[:], fifo: NestFifo&) -> NestHandle, bool {
     let n_slots = slots.len;
     var prev:  i64 = -1;
     var cur:   i64 = fifo.head as i64;
@@ -526,7 +526,7 @@ abortfree fn nest_fifo_unlink_if<T, F>(slots: NestSlot<T>[:], fifo: NestFifo&) -
 // Unlinks the specific queued node matching `h` (Live, Draining, or Ready) from `fifo`,
 // preserving `NEST_FIFO_TAIL` (`-2`) on any promoted tail. Fails closed if `h` is stale,
 // detached, not in `fifo`, or if links are corrupt.
-abortfree fn nest_fifo_unlink<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool {
+checkfree fn nest_fifo_unlink<T>(slots: NestSlot<T>[:], fifo: NestFifo&, h: NestHandle) -> bool {
     let target = h.slot_idx;
     guard h.generation != 0 && target >= 0 && target < slots.len &&
           target < (NEST_MAX_SLOTS as i64) else {

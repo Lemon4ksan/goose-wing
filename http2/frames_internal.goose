@@ -16,7 +16,7 @@
 namespace wing_h2_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs_base;
 import rfc.h2;
 import .framing;
@@ -27,18 +27,18 @@ namespace rfc = wing_rfc;
 
 // ---- Extension Frame Constants & Helpers (RFC 8336 / RFC 7838) -----------
 
-abortfree inline fn h2_read_be_u16(s: const u8[:]) -> u16 {
+checkfree inline fn h2_read_be_u16(s: const u8[:]) -> u16 {
     if s.len < 2 { return 0; }
     return ((s[0] as u16) << 8) | s[1];
 }
 
-abortfree inline fn h2_read_be_u24(s: const u8[:]) -> u32 {
+checkfree inline fn h2_read_be_u24(s: const u8[:]) -> u32 {
     if s.len < 3 { return 0; }
     let hi = h2_read_be_u16(s) as u32;
     return (hi << 8) | s[2];
 }
 
-abortfree inline fn h2_read_be_u32(s: const u8[:]) -> u32 {
+checkfree inline fn h2_read_be_u32(s: const u8[:]) -> u32 {
     if s.len < 4 { return 0; }
     let hi = h2_read_be_u16(s) as u32;
     let lo = h2_read_be_u16(s[2..]) as u32;
@@ -50,7 +50,7 @@ abortfree inline fn h2_read_be_u32(s: const u8[:]) -> u32 {
 // Example:
 //   rem = [0x00, 0x06, 'e', 'x', '.', 'c', 'o', 'm']
 //   returns: "ex.com", total = 8, ok = true
-abortfree fn decode_origin_slice(rem: const u8[:]) -> const u8[:], i64, bool {
+checkfree fn decode_origin_slice(rem: const u8[:]) -> const u8[:], i64, bool {
     guard rem.len >= 2 else { return "", 0, false; }
     let len = h2_read_be_u16(rem) as i64;
     let total = goose_core::add_sat_i64(2, len);
@@ -185,7 +185,7 @@ fn calc_altsvc_payload_len(origin_len: i64, alt_svc_len: i64, stream_id: u32) ->
 // ---- Binary Framing Validation Helper (RFC 9113 §4.2) --------------------
 
 // Returns true iff `len` is a multiple of 6 (RFC 9113 Section 6.5 SETTINGS entry width).
-abortfree inline fn is_multiple_of_six(len: u32) -> bool {
+checkfree inline fn is_multiple_of_six(len: u32) -> bool {
     guard (len & 1) == 0 else { return false; }
     var x = len >> 1;
     x = goose_core::add_sat_u32(x & 0xFFFF, x >> 16);
@@ -197,7 +197,7 @@ abortfree inline fn is_multiple_of_six(len: u32) -> bool {
 }
 
 // Validates fixed-size and SETTINGS HTTP/2 frame lengths (RFC 9113 Section 4.2).
-abortfree inline fn validate_fixed_frame_length(hdr: const http2::FrameHeader&) -> u32 {
+checkfree inline fn validate_fixed_frame_length(hdr: const http2::FrameHeader&) -> u32 {
     if hdr.frame_type == rfc::H2_FRAME_SETTINGS {
         let ok = if (hdr.flags & rfc::H2_FLAG_ACK) != 0 { hdr.length == 0 } else { is_multiple_of_six(hdr.length) };
         return if ok { rfc::H2_ERR_NO_ERROR } else { rfc::H2_ERR_FRAME_SIZE_ERROR };
@@ -217,7 +217,7 @@ abortfree inline fn validate_fixed_frame_length(hdr: const http2::FrameHeader&) 
 }
 
 // Computes the mandatory minimum payload length for variable-size HTTP/2 frames (RFC 9113 Section 4.2).
-abortfree inline fn min_variable_frame_length(hdr: const http2::FrameHeader&) -> u32 {
+checkfree inline fn min_variable_frame_length(hdr: const http2::FrameHeader&) -> u32 {
     let pad_len: u32 = if (hdr.flags & rfc::H2_FLAG_PADDED) != 0 { 1 } else { 0 };
     if hdr.frame_type == rfc::H2_FRAME_GOAWAY { return 8; }
     if hdr.frame_type == rfc::H2_FRAME_PRIORITY_UPDATE { return 4; }
@@ -232,7 +232,7 @@ abortfree inline fn min_variable_frame_length(hdr: const http2::FrameHeader&) ->
 }
 
 // RFC 9113 Section 4.2: Frame Size - An endpoint MUST send an error code of FRAME_SIZE_ERROR if a frame exceeds the size defined in SETTINGS_MAX_FRAME_SIZE, exceeds any limit defined for the frame type, or is too small to contain mandatory frame data.
-abortfree fn validate_frame_type_length(hdr: const http2::FrameHeader&) -> u32 {
+checkfree fn validate_frame_type_length(hdr: const http2::FrameHeader&) -> u32 {
     let fixed_err = validate_fixed_frame_length(hdr);
     guard fixed_err == rfc::H2_ERR_NO_ERROR else { return fixed_err; }
     if hdr.length < min_variable_frame_length(hdr) {

@@ -18,7 +18,7 @@
 namespace wing_quic_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .packet;
 import .packet_internal;
@@ -378,19 +378,94 @@ fn quic_compute_hp_mask_raw(
     return [0; 5], false;
 }
 
-fn quic_compute_hp_mask(space: const quic::PnSpaceState&, sample_slice: const u8[:]) -> u8[5], bool {
-    guard space.keys_installed else { return [0; 5], false; }
-    if space.use_system_crypto {
-        guard is_system_quic_cipher_suite(space.cipher_suite) && sample_slice.len == 16 else {
+fn quic_compute_hp_mask_keyed(
+    cipher_suite:      u16,
+    hp_key:            const u8[:],
+    sample_slice:      const u8[:],
+    use_system_crypto: bool,
+) -> u8[5], bool {
+    if use_system_crypto {
+        guard is_system_quic_cipher_suite(cipher_suite) && sample_slice.len == 16 else {
             return [0; 5], false;
         }
         var mask: u8[5] = [0; 5];
         let ok = tls_internal::native_quic_crypto_hp_mask(
-            space.cipher_suite, space.hp_key[..], sample_slice, mask[..],
+            cipher_suite, hp_key, sample_slice, mask[..],
         ) != 0;
         return mask, ok;
     }
-    return quic_compute_hp_mask_raw(space.cipher_suite, space.hp_key[..], sample_slice);
+    return quic_compute_hp_mask_raw(cipher_suite, hp_key, sample_slice);
+}
+
+fn quic_compute_hp_mask(space: const quic::PnSpaceState&, sample_slice: const u8[:]) -> u8[5], bool {
+    guard space.keys_installed else { return [0; 5], false; }
+    return quic_compute_hp_mask_keyed(
+        space.cipher_suite, space.hp_key[..], sample_slice, space.use_system_crypto,
+    );
+}
+
+fn quic_token_hmac16(
+    secret:            const u8[:],
+    input:             const u8[:],
+    use_system_crypto: bool,
+) -> u8[16], bool {
+    var mac: u8[32] = [0; 32];
+    defer core::secure_zeroize_32(mac);
+    if use_system_crypto {
+        guard tls_internal::native_quic_crypto_hkdf_extract(0, secret, input, mac[..]) == 32 else {
+            return [0; 16], false;
+        }
+    } else {
+        mac = core::hmac_sha256(secret, input);
+    }
+    var out: u8[16] = [0; 16];
+    for i in 16 { out[i] = mac[i]; }
+    return out, true;
+}
+
+fn quic_token_aead_seal(
+    key:               const u8[16]&,
+    nonce:             const u8[12]&,
+    plain:             u8[:],
+    aad:               const u8[:],
+    use_system_crypto: bool,
+) -> u8[16], bool {
+    if use_system_crypto {
+        var tag: u8[16] = [0; 16];
+        let ok = tls_internal::native_quic_crypto_aead_seal(
+            rfc::TLS_CIPHER_AES_128_GCM_SHA256, key[..], nonce[..], aad, plain, tag[..],
+        ) != 0;
+        if !ok { core::secure_zeroize_16(tag); }
+        return tag, ok;
+    }
+    return core::aes128_gcm_seal_inplace(key, nonce, plain, aad);
+}
+
+fn quic_token_aead_open_inplace(
+    key:               const u8[16]&,
+    nonce:             const u8[12]&,
+    plain:             u8[:],
+    aad:               const u8[:],
+    tag:               const u8[16]&,
+    use_system_crypto: bool,
+) -> bool {
+    if !use_system_crypto {
+        let _, ok_open = core::aes128_gcm_open_inplace(key, nonce, plain, aad, tag);
+        return ok_open;
+    }
+    guard plain.len >= 0 && plain.len <= 64 else { return false; }
+    var out: u8[..64] = [];
+    defer core::secure_zeroize_slice(out[..]);
+    out.resize(plain.len, 0);
+    let ok_sys = tls_internal::native_quic_crypto_aead_open(
+        rfc::TLS_CIPHER_AES_128_GCM_SHA256, key[..], nonce[..], aad, plain, tag[..], out[..],
+    ) != 0;
+    if !ok_sys {
+        core::secure_zeroize_slice(plain);
+        return false;
+    }
+    for i in plain.len { plain[i] = out[i]; }
+    return true;
 }
 
 inline fn quic_aead_open_cipher_raw(
@@ -689,16 +764,17 @@ inline fn validate_decrypted_packet_bits(
 // Removes RFC 9001 Section 5.4 header protection in place and decodes the full packet number.
 // Replay/duplicate checking is deferred until after AEAD authentication (RFC 9001 Section 9.5).
 fn unprotect_packet_header_raw(
-    cipher_suite:    u16,
-    hp_key:          const u8[:],
-    largest_recv_pn: u64,
-    work_pkt:        u8[:],
-    hdr:             quic::QuicHeader&,
+    cipher_suite:      u16,
+    hp_key:            const u8[:],
+    largest_recv_pn:   u64,
+    work_pkt:          u8[:],
+    hdr:               quic::QuicHeader&,
+    use_system_crypto: bool = false,
 ) -> u64, u8, bool {
     guard work_pkt.len > 0 else { return 0, 0, false; }
     let sample_slice, ok_samp = tls::quic_extract_hp_sample(work_pkt, hdr.pn_offset);
     guard ok_samp else { return 0, 0, false; }
-    let hp_mask, ok_mask = quic_compute_hp_mask_raw(cipher_suite, hp_key, sample_slice);
+    let hp_mask, ok_mask = quic_compute_hp_mask_keyed(cipher_suite, hp_key, sample_slice, use_system_crypto);
     guard ok_mask else { return 0, 0, false; }
 
     let pn_len, trunc_pn = quic::remove_header_protection(work_pkt, hdr.pn_offset, hp_mask);
@@ -755,6 +831,7 @@ fn verify_and_decrypt_zero_rtt_packet(
         conn.app_space.largest_recv_pn,
         work_pkt[..],
         hdr,
+        conn.use_system_crypto,
     );
     guard ok_hp else { return 0, false; }
 
@@ -767,6 +844,8 @@ fn verify_and_decrypt_zero_rtt_packet(
         work_pkt[..hdr_end],
         work_pkt[hdr_end..],
         out_plaintext,
+        0,
+        conn.use_system_crypto,
     );
     guard ok_open else {
         hdr = saved_hdr;
@@ -1107,7 +1186,7 @@ fn verify_and_decrypt_packet(
 
     let saved_hdr = hdr;
     let full_pn, unmasked_b0, ok_hp = unprotect_packet_header_raw(
-        space.cipher_suite, space.hp_key[..], largest_rx, work_pkt[..], hdr,
+        space.cipher_suite, space.hp_key[..], largest_rx, work_pkt[..], hdr, space.use_system_crypto,
     );
     guard ok_hp else { return 0, false; }
 
@@ -1385,7 +1464,7 @@ fn verify_closing_space_packet(
     var work_pkt: u8[..16512] = [];
     guard work_pkt.try_append(tail[..pkt_wire_len]) else { return false; }
     let full_pn, unmasked_b0, ok_hp = unprotect_packet_header_raw(
-        space.cipher_suite, space.hp_key[..], largest_rx, work_pkt[..], hdr,
+        space.cipher_suite, space.hp_key[..], largest_rx, work_pkt[..], hdr, space.use_system_crypto,
     );
     let hdr_end = hdr.header_len as i64;
     guard ok_hp && hdr_end < work_pkt.len else { return false; }

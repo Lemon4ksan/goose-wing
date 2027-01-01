@@ -13,7 +13,7 @@
 namespace wing_quic;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.h3_quic;
@@ -1207,6 +1207,7 @@ fn quic_endpoint_install_tx_zero_rtt_keys(
     guard c_idx >= 0 && c_idx < g_quic_ep_conns.len else { return false; }
     let cslot .= g_quic_ep_conns[c_idx].value;
     guard cslot.conn.role == QuicRole.Client
+        && (!cslot.conn.use_system_crypto || quic_internal::is_system_quic_cipher_suite(cipher_suite))
         && is_valid_quic_cipher_key_lens(cipher_suite, hp_key.len, aead_key.len, aead_iv.len) else {
         return false;
     }

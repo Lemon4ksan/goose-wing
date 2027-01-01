@@ -21,7 +21,7 @@ manually.
 
 ## Quill Wire Pseudo
 
-- [spar/h1.goose:409](../../spar/h1.goose#L409) (`parse_h1_request_line`):
+- [spar/h1.goose:416](../../spar/h1.goose#L416) (`parse_h1_request_line`):
   QUILL_SRC_STATIC_NAME reads val from scratch, not wire, so H1 pushes `:method`
   and `:path`/`:authority` with QUILL_SRC_WIRE and name_len = 0 (quill_find_id
   works; quill_name returns "").
@@ -108,7 +108,7 @@ manually.
 
 ## quic-bool-collapse-map
 
-- [quic/endpoint.goose:280](../../quic/endpoint.goose#L280) (`QuicEpCredsState`):
+- [quic/endpoint.goose:283](../../quic/endpoint.goose#L283) (`QuicEpCredsState`):
   Resolved - 23 bool fields collapsed into 8 enum/mask fields (creds_state,
   hs_phase, close_state+close_kind, key_discard_mask, ack_pending_mask,
   path_probe_state, dplpmtud_state, flow_tx_mask); 13 orthogonal bool fields

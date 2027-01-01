@@ -15,7 +15,7 @@
 namespace wing_cookie;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import .limits;
@@ -230,7 +230,7 @@ inline fn wing_cookie_internal::is_http_cookie_scheme(scheme: const u8[:]) -> bo
 }
 
 // Validates a clean ASCII cookie URL path without dot-segments, backslashes, or percent-escapes.
-abortfree fn wing_cookie_internal::is_simple_cookie_path(path: const u8[:]) -> bool {
+checkfree fn wing_cookie_internal::is_simple_cookie_path(path: const u8[:]) -> bool {
     guard path.len > 0 && path.len <= 2048 && path[0] == '/' else { return false; }
     var prev: u8 = 0;
     for b in path {
@@ -247,7 +247,7 @@ abortfree fn wing_cookie_internal::is_simple_cookie_path(path: const u8[:]) -> b
 // Zero-copy fast path slicing already-canonical lowercase http(s)://host[/path][?query][#frag]
 // without allocating CanonicalCookieURL (2.3 KiB) or core::Url (2.5 KiB).
 // Returns (scheme, host, path, port, is_secure, ok).
-abortfree fn wing_cookie_internal::try_slice_simple_cookie_url(
+checkfree fn wing_cookie_internal::try_slice_simple_cookie_url(
     raw_url: const u8[:],
 ) -> const u8[:], const u8[:], const u8[:], i32, bool, bool {
     var scheme:     const u8[:] = "";

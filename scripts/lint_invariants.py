@@ -6,7 +6,7 @@
 """Thin goose-wing wrapper over `goose-dev lint-invariants --wing-rules`.
 
 Preserves goose-wing's Rule 10 binary-protocol exemption (`core/io/*`, `tls/*`,
-`quic/frames.goose` may accept `core::ByteCursor&`), which `goose-dev@v0.1.0`
+`quic/frames.goose` may accept `core::ByteCursor&`), which `goose-dev@v0.1.1`
 does not yet configure via `[tool.goose-dev.lint]`.
 """
 

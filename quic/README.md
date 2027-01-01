@@ -345,7 +345,11 @@ above plus `wing_quic_internal` routines invoked by sibling files):
 | `quic_compute_hp_mask` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Computes 5-byte header protection mask from sample |
 | `quic_derive_and_install_keys` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Derives and installs TLS traffic keys into space |
 | `quic_derive_initial_space_keys` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Derives Initial space keys from DCID and version |
+| `quic_random_bytes` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Fills bytes from selected system or OS CSPRNG backend |
 | `quic_ratchet_space_keys` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Advances 1-RTT traffic keys to next key phase |
+| `quic_token_aead_open_inplace` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Opens AES-128-GCM address tokens through selected backend |
+| `quic_token_aead_seal` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Seals AES-128-GCM address tokens through selected backend |
+| `quic_token_hmac16` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Derives 16-byte reset-token HMAC through selected backend |
 | `verify_closing_datagram_authentic` | `quic/conn_crypto_internal.goose` | `wing_quic_internal` | Verifies closing datagram authenticity read-only |
 | `bind_initial_server_cids` | `quic/conn_internal.goose` | `wing_quic_internal` | Binds server initial DCID/SCID from client packet |
 | `calc_amplification_limit` | `quic/conn_internal.goose` | `wing_quic_internal` | Computes 3x anti-amplification byte budget |
@@ -359,6 +363,7 @@ above plus `wing_quic_internal` routines invoked by sibling files):
 | `is_within_amplification_budget` | `quic/conn_internal.goose` | `wing_quic_internal` | Checks whether sent bytes stay under 3x budget |
 | `process_space_ack` | `quic/conn_internal.goose` | `wing_quic_internal` | Applies ACK to space recovery, RTT, and BBR state |
 | `push_peer_reset_token` | `quic/conn_internal.goose` | `wing_quic_internal` | Stores peer stateless reset token on connection |
+| `resolve_quic_endpoint_backend` | `quic/connection.goose` | `wing_quic` | Resolves configured QUIC TLS backend and system-crypto flag |
 | `quic_conn_is_closing_or_closed` | `quic/conn_internal.goose` | `wing_quic_internal` | Matches `Closing`, `Draining`, or `Closed` state |
 | `record_space_sent_packet` | `quic/conn_internal.goose` | `wing_quic_internal` | Records sent packet metadata in packet space |
 | `retire_peer_cid_seq` | `quic/conn_internal.goose` | `wing_quic_internal` | Retires peer connection ID by sequence number |

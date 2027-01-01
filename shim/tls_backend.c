@@ -266,6 +266,7 @@ static void tls_buf_free(tls_buf_t *b) {
 #define OSSL_CTRL_SET_TLSEXT_STATUS_REQ_CB_ARG 64
 #define OSSL_CTRL_SET_TLSEXT_STATUS_REQ_OCSP_RESP 71
 #define OSSL_CTRL_CLEAR_EXTRA_CHAIN_CERTS 83
+#define OSSL_CTRL_CHAIN_CERT 89
 #define OSSL_CTRL_SET_GROUPS_LIST 92
 #define WING_MAX_OCSP_STAPLE_LEN 4096
 #define OSSL_CTRL_SET_MIN_PROTO_VERSION 123
@@ -341,6 +342,8 @@ typedef struct {
     uint64_t (*SSL_CTX_set_options)(void *, uint64_t);
     uint64_t (*SSL_CTX_clear_options)(void *, uint64_t);
     int (*SSL_CTX_set_cipher_list)(void *, const char *);
+    int (*SSL_CTX_set_strict_cipher_list)(void *, const char *);
+    int (*SSL_CTX_set1_tls13_ciphers)(void *, const uint16_t *, const uint32_t *, size_t);
     int (*SSL_CTX_set_num_tickets)(void *, size_t);
     int (*SSL_CTX_set_session_id_context)(void *, const unsigned char *, unsigned int);
     int (*SSL_CTX_set_tlsext_ticket_key_evp_cb)(void *, ossl_ticket_key_evp_cb_t);
@@ -356,6 +359,10 @@ typedef struct {
     int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int);
     int (*SSL_CTX_use_certificate)(void *, void *);
     int (*SSL_CTX_use_PrivateKey)(void *, void *);
+    int (*SSL_use_certificate)(void *, void *);
+    int (*SSL_use_PrivateKey)(void *, void *);
+    int (*SSL_add1_chain_cert)(void *, void *);
+    int (*SSL_clear_chain_certs)(void *);
     int (*SSL_CTX_check_private_key)(const void *);
     void (*SSL_CTX_set_alpn_select_cb)(void *, ossl_alpn_cb_t, void *);
     void *(*SSL_new)(void *);
@@ -707,6 +714,8 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_options, dyn_sym(slib, "SSL_CTX_set_options"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_clear_options, dyn_sym(slib, "SSL_CTX_clear_options"));
     ok &= load_fn_sym(&g_ossl.SSL_CTX_set_cipher_list, dyn_sym(slib, "SSL_CTX_set_cipher_list"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set_strict_cipher_list, dyn_sym(slib, "SSL_CTX_set_strict_cipher_list"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set1_tls13_ciphers, dyn_sym(slib, "SSL_CTX_set1_tls13_ciphers"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_num_tickets, dyn_sym(slib, "SSL_CTX_set_num_tickets"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_session_id_context, dyn_sym(slib, "SSL_CTX_set_session_id_context"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_tlsext_ticket_key_evp_cb,
@@ -723,6 +732,10 @@ static void ossl_probe_impl(void) {
     ok &= load_fn_sym(&g_ossl.SSL_CTX_use_PrivateKey_file, dyn_sym(slib, "SSL_CTX_use_PrivateKey_file"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_use_certificate, dyn_sym(slib, "SSL_CTX_use_certificate"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_use_PrivateKey, dyn_sym(slib, "SSL_CTX_use_PrivateKey"));
+    (void)load_fn_sym(&g_ossl.SSL_use_certificate, dyn_sym(slib, "SSL_use_certificate"));
+    (void)load_fn_sym(&g_ossl.SSL_use_PrivateKey, dyn_sym(slib, "SSL_use_PrivateKey"));
+    (void)load_fn_sym(&g_ossl.SSL_add1_chain_cert, dyn_sym(slib, "SSL_add1_chain_cert"));
+    (void)load_fn_sym(&g_ossl.SSL_clear_chain_certs, dyn_sym(slib, "SSL_clear_chain_certs"));
     ok &= load_fn_sym(&g_ossl.SSL_CTX_check_private_key, dyn_sym(slib, "SSL_CTX_check_private_key"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_alpn_select_cb, dyn_sym(slib, "SSL_CTX_set_alpn_select_cb"));
     ok &= load_fn_sym(&g_ossl.SSL_new, dyn_sym(slib, "SSL_new"));
@@ -2192,6 +2205,68 @@ static int ossl_load_cert_key_pem(void *ssl_ctx, wing_tls_ro cert_pem, wing_tls_
                 break;
             }
             chain[i] = NULL; /* Ownership transferred to ssl_ctx */
+        }
+    }
+    g_ossl.X509_free(leaf);
+    if (pkey != NULL) g_ossl.EVP_PKEY_free(pkey);
+    for (int i = 0; i < chain_n; i++) {
+        if (chain[i] != NULL) g_ossl.X509_free(chain[i]);
+    }
+    if (!ok && g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+    return ok;
+}
+
+static int ossl_ssl_set_cert_key_pem(void *ssl, wing_tls_ro cert_pem, wing_tls_ro key_pem) {
+    if (ssl == NULL || cert_pem.data == NULL || cert_pem.len <= 0 || cert_pem.len > 1024 * 1024 ||
+        key_pem.data == NULL || key_pem.len <= 0 || key_pem.len > 256 * 1024) {
+        return 0;
+    }
+    if (g_ossl.BIO_new_mem_buf == NULL || g_ossl.PEM_read_bio_X509 == NULL || g_ossl.PEM_read_bio_PrivateKey == NULL ||
+        g_ossl.SSL_use_certificate == NULL || g_ossl.SSL_use_PrivateKey == NULL || g_ossl.X509_free == NULL ||
+        g_ossl.EVP_PKEY_free == NULL || g_ossl.BIO_free == NULL) {
+        return 0;
+    }
+    void *cbio = g_ossl.BIO_new_mem_buf(cert_pem.data, (int)cert_pem.len);
+    if (cbio == NULL) return 0;
+    void *leaf = g_ossl.PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+    void *chain[16];
+    int chain_n = 0;
+    if (leaf != NULL) {
+        for (int chain_i = 0; chain_i < 16; chain_i++) {
+            void *ca = g_ossl.PEM_read_bio_X509(cbio, NULL, NULL, NULL);
+            if (ca == NULL) {
+                if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+                break;
+            }
+            chain[chain_n++] = ca;
+        }
+    }
+    g_ossl.BIO_free(cbio);
+    if (leaf == NULL) {
+        if (g_ossl.ERR_clear_error != NULL) g_ossl.ERR_clear_error();
+        return 0;
+    }
+    void *kbio = g_ossl.BIO_new_mem_buf(key_pem.data, (int)key_pem.len);
+    void *pkey = (kbio != NULL) ? g_ossl.PEM_read_bio_PrivateKey(kbio, NULL, NULL, NULL) : NULL;
+    if (kbio != NULL) g_ossl.BIO_free(kbio);
+
+    int ok = (pkey != NULL) && ossl_verify_cert_key_pair(leaf, pkey);
+    if (ok) {
+        ok = (g_ossl.SSL_use_certificate(ssl, leaf) == 1) && (g_ossl.SSL_use_PrivateKey(ssl, pkey) == 1);
+    }
+    if (ok) {
+        if (g_ossl.SSL_clear_chain_certs != NULL) (void)g_ossl.SSL_clear_chain_certs(ssl);
+        for (int i = 0; i < chain_n; i++) {
+            int added = 0;
+            if (g_ossl.SSL_add1_chain_cert != NULL) {
+                added = (g_ossl.SSL_add1_chain_cert(ssl, chain[i]) == 1);
+            } else if (g_ossl.SSL_ctrl != NULL) {
+                added = (g_ossl.SSL_ctrl(ssl, OSSL_CTRL_CHAIN_CERT, 1, chain[i]) == 1);
+            }
+            if (!added) {
+                ok = 0;
+                break;
+            }
         }
     }
     g_ossl.X509_free(leaf);
@@ -6618,13 +6693,17 @@ static int quic_tls_drive_locked(wing_quic_tls_slot_t *s) {
 }
 
 static int quic_tls_configure_fips_ctx(void *ctx) {
+    static const char aead_suites[] = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384";
+    static const uint16_t tls13_ids[2] = {0x1301, 0x1302};
     if (!ossl_ctx_set_min_proto(ctx, OSSL_TLS1_3_VERSION)) return 0;
     if (g_ossl.SSL_CTX_set_ciphersuites != NULL) {
-        if (g_ossl.SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384") != 1) {
-            return 0;
-        }
+        return g_ossl.SSL_CTX_set_ciphersuites(ctx, aead_suites) == 1 ? 1 : 0;
     }
-    return 1;
+    if (g_ossl.SSL_CTX_set1_tls13_ciphers != NULL) {
+        return g_ossl.SSL_CTX_set1_tls13_ciphers(ctx, tls13_ids, NULL, 2) == 1 ? 1 : 0;
+    }
+    /* Fail closed when TLS 1.3 cipher restriction is unavailable. */
+    return 0;
 }
 
 static int quic_tls_server_alpn_cb(void *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
@@ -6775,6 +6854,16 @@ int64_t wing_quic_tls_open_client(wing_tls_ro sni, wing_tls_ro alpn_wire, wing_t
 static int quic_tls_configure_server_ctx(void *ctx, wing_quic_tls_slot_t *s, wing_tls_ro cert_pem,
                                          wing_tls_ro key_pem) {
     if (ctx == NULL || s == NULL || !quic_tls_configure_fips_ctx(ctx)) return 0;
+    int tickets_disabled = 0;
+    if (g_ossl.SSL_CTX_set_options != NULL) {
+        (void)g_ossl.SSL_CTX_set_options(ctx, OSSL_SSL_OP_NO_TICKET);
+        tickets_disabled = 1;
+    }
+    if (g_ossl.SSL_CTX_set_num_tickets != NULL) {
+        if (g_ossl.SSL_CTX_set_num_tickets(ctx, 0) != 1) return 0;
+        tickets_disabled = 1;
+    }
+    if (!tickets_disabled) return 0;
     if (s->enable_pq_hybrid && (g_ossl.is_boringssl || g_ossl.version_num >= 0x30500000UL)) {
         if (!ossl_ctx_set_groups(ctx, "X25519MLKEM768:P-256:P-384:X25519")) {
             (void)ossl_ctx_set_groups(ctx, "P-256:P-384:X25519");
@@ -6801,8 +6890,10 @@ int64_t wing_quic_tls_open_server(wing_tls_ro alpn_wire, wing_tls_ro local_tp, i
     if (!wing_quic_tls_available()) return 0;
     if (g_ossl.ssl_ex_idx < 0 || local_tp.len > 2048 || alpn_wire.len > 255) return 0;
     if (!defer_sni && (cert_pem.len <= 0 || key_pem.len <= 0)) return 0;
-    if (defer_sni && (g_ossl.SSL_set_SSL_CTX == NULL || (g_ossl.SSL_CTX_set_client_hello_cb == NULL &&
-                                                         g_ossl.SSL_CTX_set_select_certificate_cb == NULL))) {
+    int can_defer_install =
+        (g_ossl.SSL_use_certificate != NULL && g_ossl.SSL_use_PrivateKey != NULL) || g_ossl.SSL_set_SSL_CTX != NULL;
+    if (defer_sni && (!can_defer_install || (g_ossl.SSL_CTX_set_client_hello_cb == NULL &&
+                                             g_ossl.SSL_CTX_set_select_certificate_cb == NULL))) {
         return 0;
     }
 
@@ -6854,11 +6945,29 @@ void wing_quic_tls_close(int64_t handle) {
 int32_t wing_quic_tls_set_credentials_pem(int64_t handle, wing_tls_ro cert_pem, wing_tls_ro key_pem) {
     quic_tls_lock();
     wing_quic_tls_slot_t *s = quic_tls_slot_get_locked(handle);
-    if (s == NULL || !s->is_server || cert_pem.len <= 0 || key_pem.len <= 0 || g_ossl.SSL_set_SSL_CTX == NULL) {
+    if (s == NULL || !s->is_server || cert_pem.len <= 0 || key_pem.len <= 0) {
         if (s != NULL) {
             s->failed = 1;
             s->last_alert = 40;
         }
+        quic_tls_unlock();
+        return WING_QUIC_TLS_ST_ERROR;
+    }
+    if (g_ossl.SSL_use_certificate != NULL && g_ossl.SSL_use_PrivateKey != NULL) {
+        if (!ossl_ssl_set_cert_key_pem(s->ssl, cert_pem, key_pem)) {
+            s->failed = 1;
+            s->last_alert = 40;
+            quic_tls_unlock();
+            return WING_QUIC_TLS_ST_ERROR;
+        }
+        s->has_creds = 1;
+        int st = quic_tls_drive_locked(s);
+        quic_tls_unlock();
+        return st;
+    }
+    if (g_ossl.SSL_set_SSL_CTX == NULL) {
+        s->failed = 1;
+        s->last_alert = 40;
         quic_tls_unlock();
         return WING_QUIC_TLS_ST_ERROR;
     }

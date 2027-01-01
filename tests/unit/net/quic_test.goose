@@ -9,7 +9,7 @@ import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace core = wing_core;
@@ -3927,7 +3927,8 @@ fn test_quic_system_crypto_and_tls_backend(t: lit::T&) {
         var ep_auto, ok_ep_auto = quic::quic_endpoint_open(ep_auto_cfg);
         sub.assert_true(ok_ep_auto, "quic_endpoint_open accepts Auto");
         var rpk_cli_cfg = tls::ClientHandshakeConfig {
-            verify_mode: tls::QuicClientVerifyMode.VerifyRawPublicKeyAny,
+            server_cert_type: tls::CertificateType.RawPublicKey,
+            verify_mode:      tls::QuicClientVerifyMode.VerifyRawPublicKeyAny,
             ..
         };
         sub.assert_true(rpk_cli_cfg.server_name.try_set("example.com"), "set rpk_cli_cfg server_name");
@@ -4053,20 +4054,40 @@ fn test_quic_system_crypto_and_tls_backend(t: lit::T&) {
         sub.assert_true(quic_internal::quic_random_bytes(rnd[..], true), "system RAND_bytes ok");
 
         // ChaCha20-Poly1305 fail-closed rejection with use_system_crypto
-        var chacha_space = quic::PnSpaceState { space_id: quic::PnSpaceId.ApplicationData, use_system_crypto: true, .. };
+        var chacha_sys = quic::PnSpaceState { space_id: quic::PnSpaceId.ApplicationData, use_system_crypto: true, .. };
         let chacha_sec: u8[32] = [0x77; 32];
         sub.assert_false(
             quic_internal::quic_derive_and_install_keys(
-                chacha_space, chacha_sec[..], rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256,
+                chacha_sys, chacha_sec[..], rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256,
                 rfc::QUIC_VERSION_1, true, quic_internal::QuicKeyCryptoMode.System,
             ),
             "ChaCha20 key derivation rejected under system crypto",
         );
-        chacha_space.keys_installed = true;
-        chacha_space.cipher_suite = rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256;
-        let _ct_tag, ok_cc_seal = quic_internal::quic_aead_seal_payload_inplace(chacha_space, nonce, aad[..], sys_ct[..]);
+        let chacha_hp:  u8[32] = [0x71; 32];
+        let chacha_key: u8[32] = [0x72; 32];
+        let chacha_iv:  u8[12] = [0x73; 12];
+        sub.assert_true(
+            chacha_sys.hp_key.try_set(chacha_hp[..]) && chacha_sys.aead_key.try_set(chacha_key[..]) &&
+            chacha_sys.aead_iv.try_set(chacha_iv[..]),
+            "ChaCha20 system fixture keys populated",
+        );
+        chacha_sys.keys_installed = true;
+        chacha_sys.cipher_suite = rfc::TLS_CIPHER_CHACHA20_POLY1305_SHA256;
+        var chacha_pure_ct: u8[16] = [0x42; 16];
+        var chacha_sys_ct:  u8[16] = [0x42; 16];
+        var chacha_pure = copy(chacha_sys);
+        chacha_pure.use_system_crypto = false;
+        let _pct_tag, ok_cp_seal = quic_internal::quic_aead_seal_payload_inplace(
+            chacha_pure, nonce, aad[..], chacha_pure_ct[..],
+        );
+        sub.assert_true(ok_cp_seal, "ChaCha20 seal succeeds with populated PureGoose keys");
+        let _cc_tag, ok_cc_seal = quic_internal::quic_aead_seal_payload_inplace(
+            chacha_sys, nonce, aad[..], chacha_sys_ct[..],
+        );
         sub.assert_false(ok_cc_seal, "ChaCha20 seal rejected under system crypto");
-        let _cc_m, ok_cc_hp = quic_internal::quic_compute_hp_mask(chacha_space, sample[..]);
+        let _pm, ok_cp_hp = quic_internal::quic_compute_hp_mask(chacha_pure, sample[..]);
+        sub.assert_true(ok_cp_hp, "ChaCha20 HP mask succeeds with populated PureGoose keys");
+        let _cc_m, ok_cc_hp = quic_internal::quic_compute_hp_mask(chacha_sys, sample[..]);
         sub.assert_false(ok_cc_hp, "ChaCha20 HP mask rejected under system crypto");
     };
 }

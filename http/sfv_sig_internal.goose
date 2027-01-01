@@ -13,7 +13,7 @@
 namespace wing_http_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs_base;
 import core.crypto.base64;
 import http.sfv;
@@ -84,7 +84,7 @@ fn sf_parse_boolean<Item>(src: const u8[:], pos: i64, out_item: Item&, out_next:
     return true;
 }
 
-abortfree fn sf_check_escape(src: const u8[:], p: i64) -> bool {
+checkfree fn sf_check_escape(src: const u8[:], p: i64) -> bool {
     guard p >= 0 && src.len >= 2 && p <= src.len - 2 else { return false; }
     let ch = src[p + 1];
     return ch == '\\' || ch == '"';
@@ -333,7 +333,7 @@ fn sf_parse_date<Item>(src: const u8[:], pos: i64, out_item: Item&, out_next: i6
     return true;
 }
 
-abortfree fn sf_decode_pct_hex(hi: u8, lo: u8) -> i32 {
+checkfree fn sf_decode_pct_hex(hi: u8, lo: u8) -> i32 {
     let v1 = http::SF_LC_HEX_LUT[hi];
     let v2 = http::SF_LC_HEX_LUT[lo];
     if v1 == 255 || v2 == 255 { return -1; }

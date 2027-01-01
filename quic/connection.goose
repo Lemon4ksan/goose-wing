@@ -18,7 +18,7 @@
 namespace wing_quic;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .packet;
 import .AckFrame;
@@ -607,6 +607,9 @@ fn install_zero_rtt_keys(
     cipher_suite: u16 = 0x1301,
 ) -> bool {
     guard conn.role == QuicRole.Server else { return false; }
+    guard !conn.use_system_crypto || quic_internal::is_system_quic_cipher_suite(cipher_suite) else {
+        return false;
+    }
     guard is_valid_quic_cipher_key_lens(cipher_suite, hp_key.len, aead_key.len, aead_iv.len) else {
         return false;
     }

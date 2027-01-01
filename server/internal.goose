@@ -14,7 +14,7 @@
 // ============================================================================
 namespace wing_server_internal;
 
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import rfc.http;
 import http.headers;
@@ -390,7 +390,7 @@ inline fn build_elapsed_wheel_mask(wheel: const core::TickTimerWheel&) -> u64[4]
     return mask;
 }
 
-abortfree inline fn collect_wheel_bucket_expired(
+checkfree inline fn collect_wheel_bucket_expired(
     table: const server::SoAConnTable&, bucket: i64, out_expired: i64[:], expired_n: i64) -> i64 {
     guard bucket >= 0 && bucket < 240 && expired_n >= 0 else { return expired_n; }
     let links = table.timer_links[..];

@@ -16,7 +16,7 @@
 namespace wing_http2;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs_base;
 import .frames_internal;
 
@@ -40,7 +40,7 @@ struct FrameHeader {
 // Example:
 //   buf = [0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01]
 //   returns: FrameHeader { length: 4, frame_type: 0, flags: 1, stream_id: 1 }, ERR_NO_ERROR
-abortfree fn parse_frame_header(buf: const u8[:], max_frame_size: u32 = 16384) -> FrameHeader, u32 {
+checkfree fn parse_frame_header(buf: const u8[:], max_frame_size: u32 = 16384) -> FrameHeader, u32 {
     var hdr = FrameHeader { .. };
     guard buf.len >= 9 else {
         return hdr, rfc::H2_ERR_FRAME_SIZE_ERROR;
@@ -64,7 +64,7 @@ abortfree fn parse_frame_header(buf: const u8[:], max_frame_size: u32 = 16384) -
 }
 
 // Serializes a 9-byte HTTP/2 binary frame header in big-endian wire format.
-abortfree fn encode_frame_header(hdr: const FrameHeader&, out: u8[9]&) {
+checkfree fn encode_frame_header(hdr: const FrameHeader&, out: u8[9]&) {
     let len_val = hdr.length & 0x00FFFFFF;
     let sid = hdr.stream_id & 0x7FFFFFFF;
     out[0] = ((len_val >> 16) & 0xFF) as u8;
@@ -106,7 +106,7 @@ fn validate_frame_header_rules(hdr: const FrameHeader&, max_frame_size: u32 = 16
 // Example:
 //   hdr = FrameHeader { flags: FLAG_PADDED, length: 6 }, payload = [0x02, 'd', 'a', 't', 0x00, 0x00]
 //   returns: "dat", ERR_NO_ERROR
-abortfree fn extract_padded_frame_payload(hdr: const FrameHeader&, payload: const u8[:]) -> const u8[:], u32 {
+checkfree fn extract_padded_frame_payload(hdr: const FrameHeader&, payload: const u8[:]) -> const u8[:], u32 {
     if (hdr.flags & rfc::H2_FLAG_PADDED) == 0 {
         return payload, rfc::H2_ERR_NO_ERROR;
     }
@@ -130,7 +130,7 @@ abortfree fn extract_padded_frame_payload(hdr: const FrameHeader&, payload: cons
 // Example:
 //   hdr = FrameHeader { flags: 0, length: 4 }, payload = [0x82, 0x86, 0x84, 0x41]
 //   returns: [0x82, 0x86, 0x84, 0x41], ERR_NO_ERROR
-abortfree fn extract_headers_frame_payload(
+checkfree fn extract_headers_frame_payload(
     hdr:                   const FrameHeader&,
     payload:               const u8[:],
     no_rfc7540_priorities: bool = true,
@@ -179,7 +179,7 @@ abortfree fn extract_headers_frame_payload(
 // ---- settings parameter validation --------------------------------------
 
 // Validates an HTTP/2 SETTINGS parameter bounds (RFC 9113 Section 6.5.2 & RFC 9218 Section 5.1).
-abortfree fn validate_settings_parameter(param_id: u16, val: u32, receiver_is_client: bool = false) -> u32 {
+checkfree fn validate_settings_parameter(param_id: u16, val: u32, receiver_is_client: bool = false) -> u32 {
     if param_id == rfc::H2_SETTING_ENABLE_PUSH {
         if val != 0 && val != 1 {
             return rfc::H2_ERR_PROTOCOL_ERROR;

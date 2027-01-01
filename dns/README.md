@@ -17,7 +17,7 @@ Standalone `wing_dns` depends only on `goose_core` (1 C shim:
 `wing_base` + `import wing_base.dns;`:
 
 ```goose
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import wing_dns from "Lemon4ksan/goose-wing@v0.9.0";
 
 namespace dns = wing_dns;

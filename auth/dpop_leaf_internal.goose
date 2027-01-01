@@ -18,7 +18,7 @@ namespace wing_auth_internal;
 
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import crypto.bignum.ec;
 import json;
 import core;

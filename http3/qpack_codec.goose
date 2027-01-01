@@ -16,7 +16,7 @@
 namespace wing_http3;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import rfc.h3_quic;
 import rfc.huffman;
@@ -30,7 +30,7 @@ namespace rfc = wing_rfc;
 // ---- Static Table Lookup (RFC 9204 Appendix A) -----------------------------
 
 // Returns static table entry at 0-based index (0..98).
-abortfree fn get_qpack_static_field(idx: u64) -> QpackStaticEntry, bool {
+checkfree fn get_qpack_static_field(idx: u64) -> QpackStaticEntry, bool {
     let idx_i = idx as i64;
     guard idx < rfc::QPACK_STATIC_TABLE_SIZE && idx_i >= 0 && idx_i < 99 else {
         return QpackStaticEntry { .. }, false;
@@ -86,7 +86,7 @@ const QPACK_STATIC_SAFE_REG: u8[99] = [
 ];
 
 // Resolves exact value match among all RFC 9204 static rows sharing `first`'s header name.
-abortfree fn match_qpack_static_val(first: i64, val: const u8[:]) -> u64, bool {
+checkfree fn match_qpack_static_val(first: i64, val: const u8[:]) -> u64, bool {
     guard first >= 0 && first < 99 else { return 0, false; }
     if first == 15 {
         if val == "GET" { return 17, true; }
@@ -123,7 +123,7 @@ abortfree fn match_qpack_static_val(first: i64, val: const u8[:]) -> u64, bool {
 
 // Searches RFC 9204 static table in O(1) via 128-slot Minimal Perfect Hash.
 // Returns `(0-based index, exact_value_match, name_found)`.
-abortfree fn find_qpack_static_field_info(name: const u8[:], val: const u8[:]) -> u64, bool, bool {
+checkfree fn find_qpack_static_field_info(name: const u8[:], val: const u8[:]) -> u64, bool, bool {
     let nlen = name.len;
     guard nlen >= 3 && nlen <= 32 else { return 0, false, false; }
     let key = (((nlen as u32) << 24)
@@ -147,7 +147,7 @@ abortfree fn find_qpack_static_field_info(name: const u8[:], val: const u8[:]) -
 
 // Searches static table for matching name and optional value via O(1) 128-slot MPH dispatch.
 // Returns (0-based index, exact_value_match).
-abortfree fn find_qpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
+checkfree fn find_qpack_static_field(name: const u8[:], val: const u8[:]) -> u64, bool {
     let idx, exact, _ = find_qpack_static_field_info(name, val);
     return idx, exact;
 }
@@ -161,7 +161,7 @@ abortfree fn find_qpack_static_field(name: const u8[:], val: const u8[:]) -> u64
 // Example:
 //   src = [0x0A], offset = 0, prefix_bits = 5
 //   returns: 10, 1, true
-abortfree fn qpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) -> u64, u64, bool {
+checkfree fn qpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) -> u64, u64, bool {
     let off_i = offset as i64;
     guard off_i >= 0 && off_i < src.len else { return 0, offset, false; }
     guard prefix_bits >= 1 && prefix_bits <= 8 else { return 0, offset, false; }
@@ -203,7 +203,7 @@ abortfree fn qpack_decode_int(src: const u8[:], offset: u64, prefix_bits: u8) ->
 // Example:
 //   enc_ric = 0, total_inserts = 0, max_cap = 4096
 //   returns: 0, QpackError.None
-abortfree fn decode_ric(enc_ric: u64, total_inserts: u64, max_cap: u64) -> u64, QpackError {
+checkfree fn decode_ric(enc_ric: u64, total_inserts: u64, max_cap: u64) -> u64, QpackError {
     if enc_ric == 0 {
         return 0, QpackError.None;
     }
@@ -235,7 +235,7 @@ abortfree fn decode_ric(enc_ric: u64, total_inserts: u64, max_cap: u64) -> u64, 
 }
 
 // Encodes Required Insert Count per RFC 9204 Section 4.5.1.1.
-abortfree fn encode_ric(ric: u64, max_cap: u64) -> u64 {
+checkfree fn encode_ric(ric: u64, max_cap: u64) -> u64 {
     if ric == 0 {
         return 0;
     }
@@ -256,7 +256,7 @@ abortfree fn encode_ric(ric: u64, max_cap: u64) -> u64 {
 //   returns: 0, QpackError.None
 // Defense(qpack-ric-base): Rejects RIC=0 with sign=1 and derives FullRange from
 // max_capacity_bytes rather than shrunk capacity_bytes (RFC 9204 Section 4.5.1).
-abortfree fn decode_base(sign_bit: u8, delta_base: u64, ric: u64) -> u64, QpackError {
+checkfree fn decode_base(sign_bit: u8, delta_base: u64, ric: u64) -> u64, QpackError {
     guard sign_bit == 0 || sign_bit == 1 else {
         return 0, QpackError.DecompressionFailed;
     }
@@ -286,7 +286,7 @@ abortfree fn decode_base(sign_bit: u8, delta_base: u64, ric: u64) -> u64, QpackE
 }
 
 // Encodes Base index relative to RIC into sign bit and DeltaBase.
-abortfree fn encode_base(base: u64, ric: u64) -> u8, u64 {
+checkfree fn encode_base(base: u64, ric: u64) -> u8, u64 {
     if ric == 0 {
         return 0, 0;
     }
@@ -337,7 +337,7 @@ fn decode_qpack_string<B>(src: const u8[:], offset: u64, prefix_bits: u8, out: B
 
 // RFC 9110/9114: Single-pass 8-byte SWAR field value validator rejecting leading/trailing OWS,
 // 0x7F (DEL), and 0x00..0x1F except HTAB (0x09).
-abortfree fn validate_qpack_field_val(val: const u8[:]) -> bool {
+checkfree fn validate_qpack_field_val(val: const u8[:]) -> bool {
     let n = val.len;
     guard n > 0 else { return true; }
     let first = val[0];
@@ -373,7 +373,7 @@ abortfree fn validate_qpack_field_val(val: const u8[:]) -> bool {
 
 // RFC 9114 Section 4.2: 8-byte SWAR fast-accept for lowercase ASCII letters ('a'..'z') and '-',
 // falling back to `is_qpack_token_char` on digits/special token bytes.
-abortfree fn validate_qpack_field_name(name: const u8[:]) -> bool {
+checkfree fn validate_qpack_field_name(name: const u8[:]) -> bool {
     let n = name.len;
     guard n > 0 && (n > 1 || name[0] != ':') else { return false; }
     var i: i64 = if name[0] == ':' { 1 } else { 0 };
@@ -410,7 +410,7 @@ abortfree fn validate_qpack_field_name(name: const u8[:]) -> bool {
 }
 
 // Looks up an entry by absolute index in dynamic table in O(1), returning zero-copy slices into `tbl.arena`.
-abortfree fn qpack_lookup_absolute(tbl: const QpackTable&, abs_idx: u64) -> const u8[:], const u8[:], bool {
+checkfree fn qpack_lookup_absolute(tbl: const QpackTable&, abs_idx: u64) -> const u8[:], const u8[:], bool {
     let n = tbl.entries.len;
     guard n > 0 else { return "", "", false; }
     let first_abs = tbl.entries[0].abs_index;

@@ -53,7 +53,7 @@ if ! command -v python >/dev/null 2>&1; then
     PYTHON_BIN="python3"
 fi
 
-GOOSE_DEV_SPEC="git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0"
+GOOSE_DEV_SPEC="git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.1"
 run_goose_dev() {
     if command -v goose-dev >/dev/null 2>&1; then
         goose-dev "$@"

@@ -29,7 +29,7 @@ rules:
 - Goose compiler `v2026.8+` on `PATH`.
 - GCC 14+ (MinGW-w64 on Windows, native GCC on Linux) or Clang 18+.
 - Python 3.12+ for `tools/test_runner.py` and E2E harnesses, plus `uvx` (or
-  `goose-dev` from `Lemon4ksan/goose-dev@v0.1.0`) for SPDX licensing, logbook,
+  `goose-dev` from `Lemon4ksan/goose-dev@v0.1.1`) for SPDX licensing, logbook,
   invariant lint, and zero-BCE checks.
 - `just` (optional) for running recipes from [`Justfile`](Justfile).
 
@@ -115,7 +115,7 @@ just license-check
 ```
 
 `just license-check` runs
-`uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.0 goose-dev licensing --check --check-license-files`.
+`uvx --from git+https://github.com/Lemon4ksan/goose-dev.git@v0.1.1 goose-dev licensing --check --check-license-files`.
 If new files are missing SPDX headers, run `just license-fix`.
 
 ## Coding standards

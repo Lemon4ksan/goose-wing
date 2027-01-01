@@ -15,7 +15,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.math;
 import core.crypto.ct;
 
@@ -66,7 +66,7 @@ struct Blake3Hasher {
     flags:        u32              = 0,
 }
 
-abortfree inline fn blake3_g(
+checkfree inline fn blake3_g(
     s:  u32[16]&,
     a:  i64,
     b:  i64,
@@ -85,7 +85,7 @@ abortfree inline fn blake3_g(
     s[b] = goose_core::rotr32(s[b] ^ s[c], 7);
 }
 
-abortfree fn blake3_round(s: u32[16]&, m: const u32[16]&) {
+checkfree fn blake3_round(s: u32[16]&, m: const u32[16]&) {
     blake3_g(s, 0, 4, 8, 12, m[0], m[1]);
     blake3_g(s, 1, 5, 9, 13, m[2], m[3]);
     blake3_g(s, 2, 6, 10, 14, m[4], m[5]);
@@ -96,7 +96,7 @@ abortfree fn blake3_round(s: u32[16]&, m: const u32[16]&) {
     blake3_g(s, 3, 4, 9, 14, m[14], m[15]);
 }
 
-abortfree fn blake3_permute(m: u32[16]&) {
+checkfree fn blake3_permute(m: u32[16]&) {
     let p: u32[16] = [
         m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
         m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
@@ -104,7 +104,7 @@ abortfree fn blake3_permute(m: u32[16]&) {
     for i in 16 { m[i] = p[i]; }
 }
 
-abortfree fn blake3_compress(
+checkfree fn blake3_compress(
     cv:          const u32[8]&,
     block_words: const u32[16]&,
     counter:     u64,
@@ -134,19 +134,19 @@ abortfree fn blake3_compress(
     return s;
 }
 
-abortfree fn blake3_first_8(out: const u32[16]&) -> u32[8] {
+checkfree fn blake3_first_8(out: const u32[16]&) -> u32[8] {
     var cv: u32[8] = [0; 8];
     for i in 8 { cv[i] = out[i]; }
     return cv;
 }
 
-abortfree fn blake3_words16_from_le(src: const u8[64]&, dst: u32[16]&) {
+checkfree fn blake3_words16_from_le(src: const u8[64]&, dst: u32[16]&) {
     for i in 16 {
         dst[i] = goose_core::read_le_u32(src[..], i * 4);
     }
 }
 
-abortfree fn blake3_words8_from_le(src: const u8[32]&, dst: u32[8]&) {
+checkfree fn blake3_words8_from_le(src: const u8[32]&, dst: u32[8]&) {
     for i in 8 {
         dst[i] = goose_core::read_le_u32(src[..], i * 4);
     }
@@ -389,8 +389,8 @@ inline fn blake3_rollover_chunk(
     h.chunk = blake3_new_chunk_state(h.key_words, total_chunks, h.flags);
 }
 
-// 8-lane SoA BLAKE3 G quarter-round for `abortfree simd fn` multi-chunk compression.
-abortfree inline fn blake3_g8(
+// 8-lane SoA BLAKE3 G quarter-round for `checkfree simd fn` multi-chunk compression.
+checkfree inline fn blake3_g8(
     s:  u32[8][16]&,
     a:  i64,
     b:  i64,
@@ -415,7 +415,7 @@ abortfree inline fn blake3_g8(
     }
 }
 
-abortfree inline fn blake3_round8(s: u32[8][16]&, m: const u32[8][16]&) {
+checkfree inline fn blake3_round8(s: u32[8][16]&, m: const u32[8][16]&) {
     blake3_g8(s, 0, 4, 8, 12, m[0], m[1]);
     blake3_g8(s, 1, 5, 9, 13, m[2], m[3]);
     blake3_g8(s, 2, 6, 10, 14, m[4], m[5]);
@@ -426,7 +426,7 @@ abortfree inline fn blake3_round8(s: u32[8][16]&, m: const u32[8][16]&) {
     blake3_g8(s, 3, 4, 9, 14, m[14], m[15]);
 }
 
-abortfree inline fn blake3_permute8(m: u32[8][16]&) {
+checkfree inline fn blake3_permute8(m: u32[8][16]&) {
     let p: u32[8][16] = [
         m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
         m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
@@ -438,7 +438,7 @@ abortfree inline fn blake3_permute8(m: u32[8][16]&) {
 
 // 8-way parallel BLAKE3 chunk compression (8192 bytes -> 8 chaining values).
 // Uses local state arrays (no aliasing `&` parameters) and a compact 7-round loop.
-abortfree simd fn blake3_compress_8chunks_simd(
+checkfree simd fn blake3_compress_8chunks_simd(
     data:         const u8[:],
     key_words:    const u32[8]&,
     base_counter: u64,

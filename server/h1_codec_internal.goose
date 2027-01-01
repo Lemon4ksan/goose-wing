@@ -15,7 +15,7 @@
 namespace wing_server_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.http;
@@ -56,7 +56,7 @@ fn append_te_header_value<B>(te_buf: B&, val: const u8[:]) -> bool {
 // Example:
 //   s = "/index.html HTTP/1.1", start = 0
 //   returns: 11
-abortfree fn swar_find_space(s: const u8[:], start: i64) -> i64 {
+checkfree fn swar_find_space(s: const u8[:], start: i64) -> i64 {
     var i: i64 = start;
     if i < 0 { return -1; }
     let limit = s.len - 8;
@@ -77,7 +77,7 @@ abortfree fn swar_find_space(s: const u8[:], start: i64) -> i64 {
 }
 
 // RFC 9112 Section 3.2: Request Target - visible ASCII excluding '#', '\', and malformed '%XX'
-abortfree fn validate_request_target_chars(path_slice: const u8[:]) -> bool {
+checkfree fn validate_request_target_chars(path_slice: const u8[:]) -> bool {
     let n = path_slice.len;
     var i: i64 = 0;
     while i < n {
@@ -119,7 +119,7 @@ const HOST_REGNAME_CLASS: u8[256] = [
 
 // Defense(host-port-bounds): Enforces port 1..65535 and ASCII reg-name/bracket rules; removing
 // accepts :0, obs-text >= 0x80, and delimiter smuggling (RFC 3986 Section 3.2.2).
-abortfree inline fn validate_optional_host_port(port_slice: const u8[:]) -> bool {
+checkfree inline fn validate_optional_host_port(port_slice: const u8[:]) -> bool {
     if port_slice.len == 0 {
         return true;
     }
@@ -134,7 +134,7 @@ abortfree inline fn validate_optional_host_port(port_slice: const u8[:]) -> bool
 }
 
 // Single-pass RFC 3986 Section 3.2.2 reg-name Host + optional port validator.
-abortfree fn validate_host_regname_fast(host_val: const u8[:]) -> bool {
+checkfree fn validate_host_regname_fast(host_val: const u8[:]) -> bool {
     guard host_val.len > 0 else { return false; }
     for i in host_val.len {
         let cls = HOST_REGNAME_CLASS[host_val[i]];
@@ -162,7 +162,7 @@ inline fn validate_host_fast(host_val: const u8[:]) -> bool {
 }
 
 // RFC 3986 Section 3.2.2: Host - reg-name characters and valid pct-encoded triplets
-abortfree fn validate_host_header_chars(host_val: const u8[:]) -> bool {
+checkfree fn validate_host_header_chars(host_val: const u8[:]) -> bool {
     for i in host_val.len {
         let b = host_val[i];
         guard b > 0x20 && b < 0x7F else { return false; }
@@ -183,7 +183,7 @@ abortfree fn validate_host_header_chars(host_val: const u8[:]) -> bool {
     return true;
 }
 
-abortfree fn trim_header_value_bounds(slice: const u8[:]) -> i64, i64 {
+checkfree fn trim_header_value_bounds(slice: const u8[:]) -> i64, i64 {
     let n = slice.len;
     guard n > 0 else { return 0, 0; }
     // Fast path for the common " value" shape (single leading SP, no trailing OWS).
@@ -240,14 +240,14 @@ fn validate_span_te_header(
     return validate_decodeable_chunked_te(te_val);
 }
 
-abortfree inline fn clear_request_headers_state<Req>(req: Req&) {
+checkfree inline fn clear_request_headers_state<Req>(req: Req&) {
     if req.headers.entries.len > 0 || req.headers.raw_buf.len > 0 || !req.headers.valid {
         req.headers.clear();
     }
     req.presence_mask = 0;
 }
 
-abortfree inline fn has_smuggling_conflict(mask: u32) -> bool {
+checkfree inline fn has_smuggling_conflict(mask: u32) -> bool {
     let both = http::HDR_PRESENCE_TRANSFER_ENCODING | http::HDR_PRESENCE_CONTENT_LENGTH;
     return (mask & both) == both;
 }
@@ -364,11 +364,11 @@ fn parse_http1_wire_header_line<Req>(
     return true;
 }
 
-abortfree inline fn verify_headers_terminator_consumed(cursor: i64, total_len: i64) -> bool {
+checkfree inline fn verify_headers_terminator_consumed(cursor: i64, total_len: i64) -> bool {
     return cursor + 2 == total_len;
 }
 
-abortfree inline fn is_headers_cache_already_loaded<Req>(out_req: const Req&) -> bool {
+checkfree inline fn is_headers_cache_already_loaded<Req>(out_req: const Req&) -> bool {
     guard out_req.headers.valid
         && out_req.headers.entries.len == server::g_h1_parse_cache.entries.len
         && out_req.headers.raw_buf.len == server::g_h1_parse_cache.raw_buf.len
@@ -780,7 +780,7 @@ inline fn purge_conflicting_cl_from_response<Res>(out_res: Res&) {
 // Example:
 //   status_line = "HTTP/1.1 200 OK"
 //   returns: true, out_res.status_code = 200
-abortfree fn parse_http1_wire_status_line<Res>(status_line: const u8[:], out_res: Res&) -> bool {
+checkfree fn parse_http1_wire_status_line<Res>(status_line: const u8[:], out_res: Res&) -> bool {
     guard status_line.len >= 12 &&
           status_line[..7] == "HTTP/1." &&
           (status_line[7] == '0' || status_line[7] == '1') &&
@@ -804,12 +804,12 @@ abortfree fn parse_http1_wire_status_line<Res>(status_line: const u8[:], out_res
     let c2 = status_line[11] - '0';
     out_res.status_code = c0 as i32 * 100 + c1 as i32 * 10 + c2;
     out_res.protocol.clear();
-    let proto = status_line[..8];
-    guard out_res.protocol.try_append(proto) else { return false; }
+    guard out_res.protocol.cap >= 8 else { return false; }
+    out_res.protocol.append(status_line[..8]);
     return true;
 }
 
-abortfree inline fn clear_parsed_wire_response<Res>(out_res: Res&) {
+checkfree inline fn clear_parsed_wire_response<Res>(out_res: Res&) {
     out_res.status_code = 0;
     out_res.protocol.clear();
     if out_res.headers.entries.len > 0 || out_res.headers.raw_buf.len > 0 || !out_res.headers.valid {

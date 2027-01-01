@@ -19,7 +19,7 @@ application data, and close the session cleanly:
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing;
 
@@ -455,6 +455,29 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `native_tls_backend_shutdown` | `tls/backend_native_internal.goose` | FFI `wing_tls_backend_shutdown`: queues close_notify alert |
 | `native_tls_backend_step_handshake` | `tls/backend_native_internal.goose` | FFI `wing_tls_backend_step_handshake`: advances native handshake |
 | `native_tls_backend_write_app` | `tls/backend_native_internal.goose` | FFI `wing_tls_backend_write_app`: encrypts app plaintext |
+| `native_quic_crypto_available` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_available`: reports EVP QUIC crypto availability |
+| `native_quic_crypto_fips_active` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_fips_active`: reports FIPS mode status |
+| `native_quic_crypto_hkdf_expand_label` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_hkdf_expand_label`: derives labeled HKDF output |
+| `native_quic_crypto_hkdf_extract` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_hkdf_extract`: extracts HKDF/HMAC output |
+| `native_quic_crypto_aead_open` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_aead_open`: opens AES-GCM packet payloads |
+| `native_quic_crypto_aead_seal` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_aead_seal`: seals AES-GCM packet payloads |
+| `native_quic_crypto_hp_mask` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_hp_mask`: computes AES-ECB HP mask |
+| `native_quic_crypto_hp_mask_batch` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_hp_mask_batch`: computes batch HP masks |
+| `native_quic_crypto_rand_bytes` | `tls/backend_native_internal.goose` | FFI `wing_quic_crypto_rand_bytes`: fills bytes from system RNG |
+| `native_quic_tls_available` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_available`: reports QUIC TLS backend availability |
+| `native_quic_tls_client_sni` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_client_sni`: copies offered/negotiated SNI |
+| `native_quic_tls_close` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_close`: releases a native QUIC-TLS slot |
+| `native_quic_tls_drain_crypto` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_drain_crypto`: drains outbound CRYPTO bytes |
+| `native_quic_tls_last_alert` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_last_alert`: returns last fatal TLS alert |
+| `native_quic_tls_negotiated_alpn` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_negotiated_alpn`: copies negotiated ALPN |
+| `native_quic_tls_open_client` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_open_client`: opens native QUIC-TLS client |
+| `native_quic_tls_open_server` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_open_server`: opens native QUIC-TLS server |
+| `native_quic_tls_peer_tp` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_peer_tp`: copies peer transport parameters |
+| `native_quic_tls_provide_crypto` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_provide_crypto`: feeds inbound CRYPTO bytes |
+| `native_quic_tls_selected_group` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_selected_group`: returns negotiated group ID |
+| `native_quic_tls_set_credentials_pem` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_set_credentials_pem`: installs deferred credentials |
+| `native_quic_tls_start` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_start`: drives client QUIC-TLS handshake |
+| `native_quic_tls_take_secret` | `tls/backend_native_internal.goose` | FFI `wing_quic_tls_take_secret`: pops next derived traffic secret |
 | `native_tls_client_ctx_add_ca_pem` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_add_ca_pem`: loads CA PEM into client ctx |
 | `native_tls_client_ctx_close` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_close`: releases a native client context |
 | `native_tls_client_ctx_create` | `tls/backend_native_internal.goose` | FFI `wing_tls_client_ctx_create`: allocates a native client context |
@@ -672,6 +695,7 @@ Cross-file helpers shared inside `tls/` across `wing_tls` and
 | `is_valid_rsa_pubkey_min_bits` | `tls/internal.goose` | Checks an RSA SPKI modulus meets minimum bit strength |
 | `native_tls_state_lock` | `tls/internal.goose` | FFI `wing_tls_state_lock`: acquires a process-wide TLS mutex |
 | `native_tls_state_unlock` | `tls/internal.goose` | FFI `wing_tls_state_unlock`: releases a process-wide TLS mutex |
+| `u8_to_alert` | `tls/record.goose` | Maps a wire alert byte to `Alert` enum |
 | `pack_sct_timestamp_ms` | `tls/internal.goose` | Combines high and low 32-bit halves into a 64-bit SCT timestamp |
 | `parse_2digit` | `tls/internal.goose` | Parses two ASCII decimal digits at `buf[off..off+2]` |
 | `pem_decode_body` | `tls/internal.goose` | Base64-decodes PEM armor body bytes into `out_der` |

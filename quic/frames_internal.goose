@@ -27,7 +27,7 @@ namespace rfc = wing_rfc;
 // ---- Helper Invariant Checkers (RFC 9000 Range Validation) ---------------
 
 // Validates that offset and length are valid 62-bit VarInts and sum <= 2^62 - 1.
-abortfree inline fn quic_valid_offset_len(offset: u64, len: u64) -> bool {
+checkfree inline fn quic_valid_offset_len(offset: u64, len: u64) -> bool {
     if offset > rfc::QUIC_VARINT_MAX { return false; }
     if len > rfc::QUIC_VARINT_MAX { return false; }
     let rem = rfc::QUIC_VARINT_MAX - offset;
@@ -39,7 +39,7 @@ abortfree inline fn quic_valid_offset_len(offset: u64, len: u64) -> bool {
 // Example:
 //   flags = QuicStreamFlags { fin: false, with_len: true, with_offset: true }
 //   returns: 0x0E (QUIC_FRAME_STREAM_BASE | LEN | OFF)
-abortfree inline fn build_stream_frame_type(flags: quic::QuicStreamFlags) -> u64 {
+checkfree inline fn build_stream_frame_type(flags: quic::QuicStreamFlags) -> u64 {
     return rfc::QUIC_FRAME_STREAM_BASE
         | (if flags.with_offset { rfc::QUIC_STREAM_FLAG_OFF } else { 0 })
         | (if flags.with_len { rfc::QUIC_STREAM_FLAG_LEN } else { 0 })
@@ -85,7 +85,7 @@ fn encode_stream_frame_explicit<B>(
 // Example:
 //   src = [gap=0, rlen=2], idx = 0, range_cnt = 1, largest_acked = 10, first_range = 2
 //   returns: ok = true, idx = 2
-abortfree inline fn decode_ack_ranges(
+checkfree inline fn decode_ack_ranges(
     src:           const u8[:],
     idx:           i64&,
     range_cnt:     u64,
@@ -117,7 +117,7 @@ abortfree inline fn decode_ack_ranges(
 // Example:
 //   src = [ect0=0, ect1=0, ce=0], idx = 0
 //   returns: ok = true, idx = 3
-abortfree inline fn decode_ack_ecn_counts(src: const u8[:], idx: i64&) -> bool {
+checkfree inline fn decode_ack_ecn_counts(src: const u8[:], idx: i64&) -> bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -137,7 +137,7 @@ abortfree inline fn decode_ack_ecn_counts(src: const u8[:], idx: i64&) -> bool {
 // Example:
 //   src = [largest_acked=10, delay=0, range_count=0, first_range=5], idx = 0, is_ecn = false
 //   returns: QuicFrame { frame_type: Ack, offset: 10, length: 5 }, ok = true
-abortfree fn decode_ack_frame_cursor(
+checkfree fn decode_ack_frame_cursor(
     src:         const u8[:],
     idx:         i64&,
     is_ecn:      bool,
@@ -191,7 +191,7 @@ abortfree fn decode_ack_frame_cursor(
 // Example:
 //   src = [0x04, 't', 'o', 'k', 'n'], idx = 0
 //   returns: QuicFrame { frame_type: NewToken, length: 4, payload: "tokn" }, ok = true, idx = 5
-abortfree fn decode_new_token_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
+checkfree fn decode_new_token_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -218,7 +218,7 @@ abortfree fn decode_new_token_frame(src: const u8[:], idx: i64&) -> quic::QuicFr
 // Example:
 //   src = [stream_id=4, error_code=0x10c, final_size=1024], idx = 0
 //   returns: QuicResetStreamFrame { stream_id: 4, error_code: 0x10c, final_size: 1024 }, ok = true
-abortfree fn decode_reset_stream_frame(src: const u8[:], idx: i64&) -> quic::QuicResetStreamFrame, bool {
+checkfree fn decode_reset_stream_frame(src: const u8[:], idx: i64&) -> quic::QuicResetStreamFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -245,7 +245,7 @@ abortfree fn decode_reset_stream_frame(src: const u8[:], idx: i64&) -> quic::Qui
 // Example:
 //   src = [stream_id=4, error_code=0x10c], idx = 0
 //   returns: QuicStopSendingFrame { stream_id: 4, error_code: 0x10c }, ok = true
-abortfree fn decode_stop_sending_frame(src: const u8[:], idx: i64&) -> quic::QuicStopSendingFrame, bool {
+checkfree fn decode_stop_sending_frame(src: const u8[:], idx: i64&) -> quic::QuicStopSendingFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -270,7 +270,7 @@ abortfree fn decode_stop_sending_frame(src: const u8[:], idx: i64&) -> quic::Qui
 //   returns: QuicCryptoFrame { offset: 0, data: "test" }, ok = true, idx = 6
 // crap:trusted
 // crap:trusted-bounds
-abortfree fn decode_crypto_frame(src: const u8[:], idx: i64&) -> quic::QuicCryptoFrame, bool {
+checkfree fn decode_crypto_frame(src: const u8[:], idx: i64&) -> quic::QuicCryptoFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -309,7 +309,7 @@ abortfree fn decode_crypto_frame(src: const u8[:], idx: i64&) -> quic::QuicCrypt
 //   returns: QuicStreamFrame { stream_id: 4, offset: 0, fin: true, data: "ok" }, ok = true, idx = 5
 //
 // crap:trusted-bounds
-abortfree fn decode_stream_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicStreamFrame, bool {
+checkfree fn decode_stream_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicStreamFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -369,7 +369,7 @@ abortfree fn decode_stream_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
 // Example:
 //   src = [0x50, 0x00], idx = 0 (varint 4096)
 //   returns: QuicMaxDataFrame { max_data: 4096 }, ok = true, idx = 2
-abortfree fn decode_max_data_frame(src: const u8[:], idx: i64&) -> quic::QuicMaxDataFrame, bool {
+checkfree fn decode_max_data_frame(src: const u8[:], idx: i64&) -> quic::QuicMaxDataFrame, bool {
     let saved_idx = idx;
     let max_data, ok = rfc::decode_varint_cursor(src, idx);
     guard ok && max_data <= rfc::QUIC_VARINT_MAX else {
@@ -385,7 +385,7 @@ abortfree fn decode_max_data_frame(src: const u8[:], idx: i64&) -> quic::QuicMax
 // Example:
 //   src = [0x04, 0x50, 0x00], idx = 0 (stream_id = 4, max_stream_data = 4096)
 //   returns: QuicMaxStreamDataFrame { stream_id: 4, max_stream_data: 4096 }, ok = true, idx = 3
-abortfree fn decode_max_stream_data_frame(src: const u8[:], idx: i64&) -> quic::QuicMaxStreamDataFrame, bool {
+checkfree fn decode_max_stream_data_frame(src: const u8[:], idx: i64&) -> quic::QuicMaxStreamDataFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -412,7 +412,7 @@ abortfree fn decode_max_stream_data_frame(src: const u8[:], idx: i64&) -> quic::
 //   returns: QuicFrame { frame_type: NewConnectionId, stream_id: 1, offset: 0, length: 4 }, ok = true
 //
 // crap:trusted-bounds
-abortfree fn decode_new_conn_id_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
+checkfree fn decode_new_conn_id_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -449,7 +449,7 @@ abortfree fn decode_new_conn_id_frame(src: const u8[:], idx: i64&) -> quic::Quic
 // Example:
 //   src = [seq=2], idx = 0
 //   returns: QuicFrame { frame_type: RetireConnectionId, stream_id: 2 }, ok = true
-abortfree fn decode_retire_conn_id_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
+checkfree fn decode_retire_conn_id_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     let seq, ok_seq = rfc::decode_varint_cursor(src, idx);
     guard ok_seq else {
@@ -471,7 +471,7 @@ abortfree fn decode_retire_conn_id_frame(src: const u8[:], idx: i64&) -> quic::Q
 //   returns: QuicFrame { frame_type: Datagram, length: 4, payload: "test" }, ok = true, idx = 5
 //
 // crap:trusted-bounds
-abortfree fn demux_datagram_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_datagram_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -517,7 +517,7 @@ abortfree fn demux_datagram_frame(src: const u8[:], idx: i64&, ftype: u64) -> qu
 //   returns: QuicPathFrame { data: [1, 2, 3, 4, 5, 6, 7, 8] }, ok = true, idx = 8
 //
 // crap:trusted-bounds
-abortfree fn decode_path_challenge_frame(src: const u8[:], idx: i64&) -> quic::QuicPathFrame, bool {
+checkfree fn decode_path_challenge_frame(src: const u8[:], idx: i64&) -> quic::QuicPathFrame, bool {
     let pos = idx;
     guard pos >= 0 && pos <= src.len else { return quic::QuicPathFrame { .. }, false; }
     let tail = src[pos..];
@@ -538,7 +538,7 @@ abortfree fn decode_path_challenge_frame(src: const u8[:], idx: i64&) -> quic::Q
 //   returns: QuicPathFrame { data: [1, 2, 3, 4, 5, 6, 7, 8] }, ok = true, idx = 8
 //
 // crap:trusted-bounds
-abortfree fn decode_path_response_frame(src: const u8[:], idx: i64&) -> quic::QuicPathFrame, bool {
+checkfree fn decode_path_response_frame(src: const u8[:], idx: i64&) -> quic::QuicPathFrame, bool {
     let pos = idx;
     guard pos >= 0 && pos <= src.len else { return quic::QuicPathFrame { .. }, false; }
     let tail = src[pos..];
@@ -557,7 +557,7 @@ abortfree fn decode_path_response_frame(src: const u8[:], idx: i64&) -> quic::Qu
 // Example:
 //   src = [0x01, 0x02, 0x40, 0x64, 0x03], idx = 0
 //   returns: QuicFrame { frame_type: AckFrequency, stream_id: 1, length: 2, max_data: 100, offset: 3 }, ok = true
-abortfree fn demux_ack_frequency_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
+checkfree fn demux_ack_frequency_frame(src: const u8[:], idx: i64&) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };

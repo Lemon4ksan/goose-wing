@@ -13,7 +13,7 @@
 namespace wing_quic;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 import rfc.h3_quic;
@@ -1667,8 +1667,9 @@ fn seal_ep_zero_rtt_bytes(
         return false;
     }
     var z_space = PnSpaceState {
-        cipher_suite:   cslot.tx_zero_rtt_keys.cipher_suite,
-        keys_installed: true,
+        cipher_suite:      cslot.tx_zero_rtt_keys.cipher_suite,
+        keys_installed:    true,
+        use_system_crypto: cslot.conn.use_system_crypto,
         ..
     };
     defer clear_space_keys(z_space);

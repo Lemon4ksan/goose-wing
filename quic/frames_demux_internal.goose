@@ -15,7 +15,7 @@
 namespace wing_quic_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .packet;
 import .frames;
@@ -32,7 +32,7 @@ namespace rfc = wing_rfc;
 // Example:
 //   src = [max_data=1048576], idx = 0, ftype = 0x10
 //   returns: QuicFrame { frame_type: MaxData, max_data: 1048576 }, ok = true
-abortfree fn demux_flow_limit_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_flow_limit_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     if ftype == rfc::QUIC_FRAME_MAX_DATA {
         let md, ok = decode_max_data_frame(src, idx);
         guard ok else { return quic::QuicFrame { .. }, false; }
@@ -57,7 +57,7 @@ abortfree fn demux_flow_limit_frame(src: const u8[:], idx: i64&, ftype: u64) -> 
 // Example:
 //   src = [stream_id=4, error_code=0x10c, final_size=1024], idx = 0, ftype = 0x04
 //   returns: QuicFrame { frame_type: ResetStream, stream_id: 4, final_size: 1024 }, ok = true
-abortfree fn demux_stream_control_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_stream_control_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     if ftype == rfc::QUIC_FRAME_RESET_STREAM {
         let rst, ok = decode_reset_stream_frame(src, idx);
         guard ok else { return quic::QuicFrame { .. }, false; }
@@ -84,7 +84,7 @@ abortfree fn demux_stream_control_frame(src: const u8[:], idx: i64&, ftype: u64)
 // Example:
 //   src = [0x00, ...], idx = 0, ftype = QUIC_FRAME_PING (0x01)
 //   returns: QuicFrame { frame_type: Ping, raw_type: 0x01 }, ok = true
-abortfree fn demux_core_frame(
+checkfree fn demux_core_frame(
     src:         const u8[:],
     idx:         i64&,
     ftype:       u64,
@@ -148,7 +148,7 @@ abortfree fn demux_core_frame(
 // Example:
 //   src = [varint(100)], idx = 0, ftype = QUIC_FRAME_MAX_STREAMS_BIDI (0x12)
 //   returns: QuicFrame { frame_type: MaxStreamsBidi, max_data: 100 }, ok = true
-abortfree fn demux_streams_limit_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_streams_limit_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -183,7 +183,7 @@ abortfree fn demux_streams_limit_frame(src: const u8[:], idx: i64&, ftype: u64) 
 // Example:
 //   src = [varint(5000)], idx = 0, ftype = QUIC_FRAME_DATA_BLOCKED (0x14)
 //   returns: QuicFrame { frame_type: DataBlocked, max_data: 5000 }, ok = true
-abortfree fn demux_blocked_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_blocked_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -216,7 +216,7 @@ abortfree fn demux_blocked_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
 //   returns: QuicFrame { frame_type: ConnectionClose, error_code: 0, payload: "bye" }, ok = true
 //
 // crap:trusted-bounds
-abortfree fn decode_connection_close_frame(
+checkfree fn decode_connection_close_frame(
     src:   const u8[:],
     idx:   i64&,
     ftype: u64,
@@ -265,7 +265,7 @@ abortfree fn decode_connection_close_frame(
 // Example:
 //   src = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08], idx = 0, ftype = 0x1A
 //   returns: QuicFrame { length: 8 }, ok = true, idx = 8
-abortfree fn demux_path_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_path_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     let cur = idx;
     guard cur >= 0 && cur <= src.len else { return quic::QuicFrame { .. }, false; }
     let tail = src[cur..];
@@ -289,7 +289,7 @@ abortfree fn demux_path_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::
 // Example:
 //   src = [], idx = 0, ftype = QUIC_FRAME_HANDSHAKE_DONE (0x1E)
 //   returns: QuicFrame { frame_type: HandshakeDone, raw_type: 0x1E }, ok = true
-abortfree fn demux_session_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_session_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     if ftype == rfc::QUIC_FRAME_HANDSHAKE_DONE {
         return quic::QuicFrame { frame_type: quic::QuicFrameType.HandshakeDone, raw_type: ftype }, true;
     }
@@ -312,13 +312,13 @@ abortfree fn demux_session_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
 }
 
 // Returns `true` when `ftype` is a QAD `OBSERVED_ADDRESS` or n0 NAT traversal frame codepoint.
-abortfree inline fn is_nat_discovery_frame_type(ftype: u64) -> bool {
+checkfree inline fn is_nat_discovery_frame_type(ftype: u64) -> bool {
     return ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V4
         || ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V6
         || (ftype >= rfc::QUIC_FRAME_ADD_ADDRESS_V4 && ftype <= rfc::QUIC_FRAME_REMOVE_ADDRESS);
 }
 
-abortfree fn nat_discovery_frame_spec(ftype: u64) -> quic::QuicFrameType, i64, bool {
+checkfree fn nat_discovery_frame_spec(ftype: u64) -> quic::QuicFrameType, i64, bool {
     if ftype == rfc::QUIC_FRAME_OBSERVED_ADDRESS_V4 {
         return quic::QuicFrameType.ObservedAddress, 4, true;
     }
@@ -349,7 +349,7 @@ abortfree fn nat_discovery_frame_spec(ftype: u64) -> quic::QuicFrameType, i64, b
 // Example:
 //   src = [0x01, 198, 51, 100, 1, 0x11, 0x51], idx = 0, ftype = 0x9F81A6
 //   returns: QuicFrame { frame_type: ObservedAddress, stream_id: 1, max_data: 4433, .. }, true
-abortfree fn decode_nat_discovery_frame_cursor(
+checkfree fn decode_nat_discovery_frame_cursor(
     src:   const u8[:],
     idx:   i64&,
     ftype: u64,
@@ -394,7 +394,7 @@ abortfree fn decode_nat_discovery_frame_cursor(
 }
 
 // Returns `true` when `ftype` is a draft-ietf-quic-multipath-21 frame codepoint.
-abortfree inline fn is_multipath_frame_type(ftype: u64) -> bool {
+checkfree inline fn is_multipath_frame_type(ftype: u64) -> bool {
     return ftype == rfc::QUIC_FRAME_PATH_ACK
         || ftype == rfc::QUIC_FRAME_PATH_ACK_ECN
         || (ftype >= rfc::QUIC_FRAME_PATH_ABANDON && ftype <= rfc::QUIC_FRAME_PATH_CIDS_BLOCKED);
@@ -406,7 +406,7 @@ abortfree inline fn is_multipath_frame_type(ftype: u64) -> bool {
 // Example:
 //   src = [0x01, 0x00], idx = 0, ftype = 0x3e75
 //   returns: QuicFrame { frame_type: PathAbandon, path_id: 1, error_code: 0 }, true
-abortfree fn demux_mp_ctrl_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_mp_ctrl_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -448,7 +448,7 @@ abortfree fn demux_mp_ctrl_frame(src: const u8[:], idx: i64&, ftype: u64) -> qui
 // Example:
 //   src = [0x01, 0x05, 0x00, 0x00, 0x00], idx = 0, ftype = 0x3e
 //   returns: QuicFrame { frame_type: PathAck, path_id: 1 }, true
-abortfree fn demux_path_ack_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_path_ack_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     let saved_idx = idx;
     var committed = false;
     defer if !committed { idx = saved_idx; };
@@ -470,7 +470,7 @@ abortfree fn demux_path_ack_frame(src: const u8[:], idx: i64&, ftype: u64) -> qu
 // Example:
 //   src = [0x01, 0x05, 0x00, 0x00, 0x00], idx = 0, ftype = 0x3e
 //   returns: QuicFrame { frame_type: PathAck, path_id: 1, offset: 5 }, true
-abortfree fn demux_multipath_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
+checkfree fn demux_multipath_frame(src: const u8[:], idx: i64&, ftype: u64) -> quic::QuicFrame, bool {
     if ftype == rfc::QUIC_FRAME_PATH_ACK || ftype == rfc::QUIC_FRAME_PATH_ACK_ECN {
         return demux_path_ack_frame(src, idx, ftype);
     }

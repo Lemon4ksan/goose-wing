@@ -17,7 +17,7 @@
 namespace wing_http_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs_base;
 import http.headers.chunked;
 import http.headers.lexical;
@@ -80,7 +80,7 @@ struct ChunkFsmDecoder {
     trailer_name:       u8[..64] = [],
 }
 
-abortfree fn new_chunk_fsm_decoder() -> ChunkFsmDecoder {
+checkfree fn new_chunk_fsm_decoder() -> ChunkFsmDecoder {
     return ChunkFsmDecoder {
         state:              0,
         ext_bytes:          0,
@@ -92,7 +92,7 @@ abortfree fn new_chunk_fsm_decoder() -> ChunkFsmDecoder {
     };
 }
 
-abortfree fn chunk_fsm_reset(dec: ChunkFsmDecoder&) {
+checkfree fn chunk_fsm_reset(dec: ChunkFsmDecoder&) {
     dec.state = 0;
     dec.ext_bytes = 0;
     dec.trailer_bytes = 0;
@@ -120,15 +120,15 @@ inline fn record_chunk_fsm_overhead(
     return st;
 }
 
-abortfree inline fn chunk_fsm_size(state: u64) -> u64 {
+checkfree inline fn chunk_fsm_size(state: u64) -> u64 {
     return state & CHUNK_STATE_SIZE_MASK;
 }
 
-abortfree inline fn chunk_fsm_has_size(state: u64) -> bool {
+checkfree inline fn chunk_fsm_has_size(state: u64) -> bool {
     return (state & CHUNK_STATE_HAS_SIZE) != 0;
 }
 
-abortfree inline fn fail_chunk_trailer(dec: ChunkFsmDecoder&) -> ChunkFsmStatus {
+checkfree inline fn fail_chunk_trailer(dec: ChunkFsmDecoder&) -> ChunkFsmStatus {
     dec.state = CHUNK_STATE_IS_ERROR;
     return ChunkFsmStatus.Error;
 }
@@ -195,7 +195,7 @@ fn feed_chunk_trailer(
 // Consumes a single character of chunk hex size or delimiter (RFC 9112 §7.1.1).
 // Defense(chunked-ext-te-strict): Counts every chunk-size/BWS byte against ext_bytes, allows BWS
 // before '=' in chunk-ext, and validates Transfer-Encoding params during tracking.
-abortfree fn feed_chunk_hex_char(dec: ChunkFsmDecoder&, c: u8) -> bool {
+checkfree fn feed_chunk_hex_char(dec: ChunkFsmDecoder&, c: u8) -> bool {
     dec.ext_bytes++;
     if dec.ext_bytes > 1024 {
         dec.state = CHUNK_STATE_IS_ERROR;
@@ -260,7 +260,7 @@ abortfree fn feed_chunk_hex_char(dec: ChunkFsmDecoder&, c: u8) -> bool {
     return true;
 }
 
-abortfree inline fn finish_chunk_ext_lf(dec: ChunkFsmDecoder&, done: bool&) -> bool {
+checkfree inline fn finish_chunk_ext_lf(dec: ChunkFsmDecoder&, done: bool&) -> bool {
     let cur_sz = dec.state & CHUNK_STATE_SIZE_MASK;
     guard cur_sz <= CHUNK_STATE_SIZE_MASK - 2 else {
         dec.state = CHUNK_STATE_IS_ERROR;
@@ -273,7 +273,7 @@ abortfree inline fn finish_chunk_ext_lf(dec: ChunkFsmDecoder&, done: bool&) -> b
 }
 
 // Consumes a single character of chunk extensions (RFC 9112 §7.1.1).
-abortfree fn feed_chunk_ext_char(dec: ChunkFsmDecoder&, c: u8, done: bool&) -> bool {
+checkfree fn feed_chunk_ext_char(dec: ChunkFsmDecoder&, c: u8, done: bool&) -> bool {
     dec.ext_bytes++;
     if dec.ext_bytes > 1024 {
         dec.state = CHUNK_STATE_IS_ERROR;
@@ -384,7 +384,7 @@ abortfree fn feed_chunk_ext_char(dec: ChunkFsmDecoder&, c: u8, done: bool&) -> b
 // Example:
 //   data = "1A;ext=val\r\n", offset = 0
 //   returns: NeedMore (header ready), offset = 12
-abortfree fn feed_chunk_header(
+checkfree fn feed_chunk_header(
     dec:    ChunkFsmDecoder&,
     data:   const u8[:],
     offset: i64&,
@@ -434,7 +434,7 @@ abortfree fn feed_chunk_header(
 // Example:
 //   data = "hello\r\n", offset = 0, size = 7
 //   returns: YieldChunk, chunk = "hello"
-abortfree fn feed_chunk_body_full(
+checkfree fn feed_chunk_body_full(
     dec:    ChunkFsmDecoder&,
     data:   const u8[:],
     offset: i64&,
@@ -489,7 +489,7 @@ abortfree fn feed_chunk_body_full(
 // Example:
 //   data = "hel", offset = 0, size = 7, rem_data = 3
 //   returns: YieldChunk, chunk = "hel"
-abortfree fn feed_chunk_body_partial(
+checkfree fn feed_chunk_body_partial(
     dec:      ChunkFsmDecoder&,
     data:     const u8[:],
     offset:   i64&,
@@ -537,7 +537,7 @@ abortfree fn feed_chunk_body_partial(
 // Example:
 //   data = "hello\r\n", offset = 0, size = 7 (5 + 2)
 //   returns: YieldChunk, chunk = "hello", offset = 7
-abortfree fn feed_chunk_body(
+checkfree fn feed_chunk_body(
     dec:    ChunkFsmDecoder&,
     data:   const u8[:],
     offset: i64&,
