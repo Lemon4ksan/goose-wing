@@ -612,7 +612,7 @@ manually.
 
 ## ossl-set-groups-pre-publish
 
-- [tls/backend.goose:534](../../tls/backend.goose#L534):
+- [tls/backend.goose:555](../../tls/backend.goose#L555):
   Configure groups before any endpoint publishes `sctx`.
 
 ## overflow-arena-reset
@@ -690,28 +690,28 @@ manually.
 
 ## quic-close-latch
 
-- [quic/endpoint_conn.goose:178](../../quic/endpoint_conn.goose#L178) (`close_ep_conn_with_error`):
+- [quic/endpoint_conn.goose:180](../../quic/endpoint_conn.goose#L180) (`close_ep_conn_with_error`):
   close_initiated and close_event_emitted are one-way latches so repeated errors
   do not overwrite close_reason or emit duplicate ConnectionClosed events.
   Entering from Draining or Closed suppresses pending_close_tx.
 
 ## quic-hs-done-latch
 
-- [quic/endpoint_conn.goose:462](../../quic/endpoint_conn.goose#L462) (`on_ep_tls_handshake_established`):
+- [quic/endpoint_conn.goose:466](../../quic/endpoint_conn.goose#L466) (`on_ep_tls_handshake_established`):
   Servers set handshake_confirmed immediately and latch
   handshake_done_sent_or_queued so HANDSHAKE_DONE queues once. Clients keep
   handshake_confirmed false until HANDSHAKE_DONE arrives.
 
 ## quic-hs-key-discard
 
-- [quic/endpoint_conn.goose:567](../../quic/endpoint_conn.goose#L567) (`discard_ep_handshake_keys_if_confirmed`):
+- [quic/endpoint_conn.goose:573](../../quic/endpoint_conn.goose#L573) (`discard_ep_handshake_keys_if_confirmed`):
   One-way latch (hs_keys_discarded) requires handshake_confirmed &&
   !needs_ack_hs && tx_hs_crypto_sent >= tx_hs_crypto.len so Handshake keys drop
   only after pending ACKs and CRYPTO bytes flush (RFC 9001 §4.9.2).
 
 ## quic-key-discard-latch
 
-- [quic/endpoint_conn.goose:550](../../quic/endpoint_conn.goose#L550) (`discard_ep_initial_keys`):
+- [quic/endpoint_conn.goose:556](../../quic/endpoint_conn.goose#L556) (`discard_ep_initial_keys`):
   One-way latch (init_keys_discarded) wipes Initial keys and tx_init_crypto,
   latches vn_processed = true, clears needs_ack_initial, and retires Initial
   chunks. Clients trigger on first Handshake TX; servers on first Handshake RX
@@ -739,7 +739,7 @@ manually.
 
 ## quic-vn-oneshot
 
-- [quic/endpoint_rx.goose:1437](../../quic/endpoint_rx.goose#L1437) (`handle_ep_client_vn`):
+- [quic/endpoint_rx.goose:1453](../../quic/endpoint_rx.goose#L1453) (`handle_ep_client_vn`):
   Accepts Version Negotiation only when role == Client, !vn_processed,
   packets_rx == 0, and hdr.scid matches conn.dcid; then latches vn_processed =
   true and resets Initial TX state (RFC 9000 Section 6.2).

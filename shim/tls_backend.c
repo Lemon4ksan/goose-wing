@@ -343,6 +343,7 @@ typedef struct {
     uint64_t (*SSL_CTX_clear_options)(void *, uint64_t);
     int (*SSL_CTX_set_cipher_list)(void *, const char *);
     int (*SSL_CTX_set_strict_cipher_list)(void *, const char *);
+    int (*SSL_CTX_set1_tls13_ciphers)(void *, const uint16_t *, const uint32_t *, size_t);
     int (*SSL_CTX_set_num_tickets)(void *, size_t);
     int (*SSL_CTX_set_session_id_context)(void *, const unsigned char *, unsigned int);
     int (*SSL_CTX_set_tlsext_ticket_key_evp_cb)(void *, ossl_ticket_key_evp_cb_t);
@@ -714,6 +715,7 @@ static void ossl_probe_impl(void) {
     (void)load_fn_sym(&g_ossl.SSL_CTX_clear_options, dyn_sym(slib, "SSL_CTX_clear_options"));
     ok &= load_fn_sym(&g_ossl.SSL_CTX_set_cipher_list, dyn_sym(slib, "SSL_CTX_set_cipher_list"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_strict_cipher_list, dyn_sym(slib, "SSL_CTX_set_strict_cipher_list"));
+    (void)load_fn_sym(&g_ossl.SSL_CTX_set1_tls13_ciphers, dyn_sym(slib, "SSL_CTX_set1_tls13_ciphers"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_num_tickets, dyn_sym(slib, "SSL_CTX_set_num_tickets"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_session_id_context, dyn_sym(slib, "SSL_CTX_set_session_id_context"));
     (void)load_fn_sym(&g_ossl.SSL_CTX_set_tlsext_ticket_key_evp_cb,
@@ -2252,7 +2254,7 @@ static int ossl_ssl_set_cert_key_pem(void *ssl, wing_tls_ro cert_pem, wing_tls_r
     if (ok) {
         ok = (g_ossl.SSL_use_certificate(ssl, leaf) == 1) && (g_ossl.SSL_use_PrivateKey(ssl, pkey) == 1);
     }
-    if (ok && chain_n > 0) {
+    if (ok) {
         if (g_ossl.SSL_clear_chain_certs != NULL) (void)g_ossl.SSL_clear_chain_certs(ssl);
         for (int i = 0; i < chain_n; i++) {
             int added = 0;
@@ -6692,16 +6694,15 @@ static int quic_tls_drive_locked(wing_quic_tls_slot_t *s) {
 
 static int quic_tls_configure_fips_ctx(void *ctx) {
     static const char aead_suites[] = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384";
+    static const uint16_t tls13_ids[2] = {0x1301, 0x1302};
     if (!ossl_ctx_set_min_proto(ctx, OSSL_TLS1_3_VERSION)) return 0;
     if (g_ossl.SSL_CTX_set_ciphersuites != NULL) {
         return g_ossl.SSL_CTX_set_ciphersuites(ctx, aead_suites) == 1 ? 1 : 0;
     }
-    if (g_ossl.SSL_CTX_set_strict_cipher_list != NULL) {
-        return g_ossl.SSL_CTX_set_strict_cipher_list(ctx, aead_suites) == 1 ? 1 : 0;
+    if (g_ossl.SSL_CTX_set1_tls13_ciphers != NULL) {
+        return g_ossl.SSL_CTX_set1_tls13_ciphers(ctx, tls13_ids, NULL, 2) == 1 ? 1 : 0;
     }
-    if (g_ossl.SSL_CTX_set_cipher_list != NULL) {
-        return g_ossl.SSL_CTX_set_cipher_list(ctx, aead_suites) == 1 ? 1 : 0;
-    }
+    /* Fail closed when TLS 1.3 cipher restriction is unavailable. */
     return 0;
 }
 
