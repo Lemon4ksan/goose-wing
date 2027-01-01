@@ -1661,11 +1661,11 @@ inline fn encode_srv_close_payload(
     return encode_connection_close_frame(err, 0, reason, plain, is_app);
 }
 
-fn try_emit_close_packet(
+fn try_emit_close_packet<B>(
     cslot:   QuicSrvConnSlot&,
     now_ns:  u64,
     now_us:  u64,
-    out_pkt: u8[..1500]&,
+    out_pkt: B&,
 ) -> bool {
     let space_id, htype, pn, has_keys = select_close_space_and_pn(cslot);
     guard has_keys else {
@@ -1730,7 +1730,7 @@ inline fn restore_crypto_needs_ack(cslot: QuicSrvConnSlot&, space_id: PnSpaceId,
     }
 }
 
-fn seal_crypto_space_packet(
+fn seal_crypto_space_packet<B>(
     cslot:          QuicSrvConnSlot&,
     is_initial:     bool,
     pn:             u64,
@@ -1740,7 +1740,7 @@ fn seal_crypto_space_packet(
     now_us:         u64,
     plain:          u8[..1500]&,
     out_ack_el:     bool,
-    out_pkt:        u8[..1500]&,
+    out_pkt:        B&,
 ) -> bool {
     let total_est = goose_core::add_sat_u64(hdr_overhead, plain.len as u64);
     let pad_required = out_ack_el || !is_initial;
@@ -1785,12 +1785,12 @@ fn populate_crypto_space_frames(
     );
 }
 
-fn emit_crypto_space_packet(
+fn emit_crypto_space_packet<B>(
     cslot:          QuicSrvConnSlot&,
     is_initial:     bool,
     budget:         u64,
     now_us:         u64,
-    out_pkt:        u8[..1500]&,
+    out_pkt:        B&,
     pad_target_len: u64,
     out_ack_el:     bool&,
 ) -> bool {
@@ -2139,11 +2139,11 @@ inline fn try_pad_srv_probe_packet(
     return did_pmtu;
 }
 
-fn try_emit_srv_unvalidated_path_resp_packet(
+fn try_emit_srv_unvalidated_path_resp_packet<B>(
     cslot:      QuicSrvConnSlot&,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     guard out_pkt.len == 0 else { return false; }
@@ -2202,11 +2202,11 @@ fn try_emit_srv_unvalidated_path_resp_packet(
     return true;
 }
 
-fn try_emit_srv_probe_packet(
+fn try_emit_srv_probe_packet<B>(
     cslot:      QuicSrvConnSlot&,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     guard out_pkt.len == 0 else { return false; }
@@ -2269,12 +2269,12 @@ fn try_emit_srv_probe_packet(
     return true;
 }
 
-fn try_emit_app_packet(
+fn try_emit_app_packet<B>(
     cslot:      QuicSrvConnSlot&,
     c_idx:      i64,
     budget:     u64,
     now_us:     u64,
-    out_pkt:    u8[..1500]&,
+    out_pkt:    B&,
     out_ack_el: bool&,
 ) -> bool {
     out_ack_el = false;
@@ -2409,7 +2409,7 @@ fn calc_initial_pad_target(cslot: const QuicSrvConnSlot&, rem_budget: u64) -> u6
     return 0;
 }
 
-fn emit_conn_closing_datagram(cslot: QuicSrvConnSlot&, now_ns: u64, now_us: u64, out_pkt: u8[..1500]&) -> bool {
+fn emit_conn_closing_datagram<B>(cslot: QuicSrvConnSlot&, now_ns: u64, now_us: u64, out_pkt: B&) -> bool {
     guard cslot.pending_close_tx else { return false; }
     guard cslot.conn.validated_address || can_send(cslot.conn, 128) else {
         cslot.pending_close_tx = false;
@@ -2423,7 +2423,7 @@ fn emit_conn_closing_datagram(cslot: QuicSrvConnSlot&, now_ns: u64, now_us: u64,
     return try_emit_close_packet(cslot, now_ns, now_us, out_pkt);
 }
 
-fn try_build_conn_datagram(c_idx: i64, now_ns: u64, out_pkt: u8[..1500]&) -> bool {
+fn try_build_conn_datagram<B>(c_idx: i64, now_ns: u64, out_pkt: B&) -> bool {
     guard c_idx >= 0 && c_idx < g_quic_srv_conns.len else { return false; }
     let cslot .= g_quic_srv_conns[c_idx].value;
     let now_us, _ = goose_core::div_rem_u64(now_ns, 1000);
@@ -2740,9 +2740,9 @@ fn handle_unsupported_version_datagram(
     return true;
 }
 
-fn poll_stateless_tx(
+fn poll_stateless_tx<B>(
     eslot:         QuicSrvEndpointSlot&,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     out_peer_ip:   u8[..64]&,
     out_peer_port: u16&,
 ) -> bool {
@@ -2863,6 +2863,31 @@ fn quic_server_feed_datagram(
     return feed_long_datagram(eslot, ep_idx, pkt, peer_ip, peer_port, now_ns);
 }
 
+// Feeds an inbound UDP datagram using a binary `QuicWireAddr` instead of an ASCII IP string.
+fn quic_server_feed_datagram_addr(
+    ep:     QuicServerEndpoint&,
+    pkt:    const u8[:],
+    peer:   const QuicWireAddr&,
+    now_ns: u64,
+) -> bool {
+    var ip_text: u8[..64] = [];
+    guard wire_addr_to_text(peer, ip_text) else { return false; }
+    return quic_server_feed_datagram(ep, pkt, ip_text[..], peer.port, now_ns);
+}
+
+// Feeds an inbound UDP datagram using 4/16 raw IP octets and a port.
+fn quic_server_feed_datagram_bin(
+    ep:        QuicServerEndpoint&,
+    pkt:       const u8[:],
+    ip_bytes:  const u8[:],
+    peer_port: u16,
+    now_ns:    u64,
+) -> bool {
+    let peer, ok = new_wire_addr(ip_bytes, peer_port);
+    guard ok else { return false; }
+    return quic_server_feed_datagram_addr(ep, pkt, peer, now_ns);
+}
+
 fn complete_stream_reset_on_poll(
     eslot:  const QuicSrvEndpointSlot&,
     ep_idx: i64,
@@ -2923,12 +2948,12 @@ fn quic_server_set_credentials_pem(
     return apply_tls_status(eslot, cslot, st, 0);
 }
 
-fn try_poll_conn_slot_transmit(
+fn try_poll_conn_slot_transmit<B>(
     eslot:         const QuicSrvEndpointSlot&,
     ep_idx:        i64,
     c_idx:         i64,
     now_ns:        u64,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     out_peer_ip:   u8[..64]&,
     out_peer_port: u16&,
 ) -> bool {
@@ -2961,10 +2986,10 @@ fn try_poll_conn_slot_transmit(
 }
 
 // Serializes the next ready encrypted UDP datagram (Initial, Handshake, and/or 1-RTT) for any connection.
-fn quic_server_poll_transmit(
+fn quic_server_poll_transmit<B>(
     ep:            QuicServerEndpoint&,
     now_ns:        u64,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     out_peer_ip:   u8[..64]&,
     out_peer_port: u16&,
 ) -> bool {
@@ -3000,6 +3025,85 @@ fn quic_server_poll_transmit(
         c_idx = wrapped_next;
     }
     return false;
+}
+
+// Emits the next ready encrypted UDP datagram into the caller-owned slot `out_pkt`.
+// Returns datagram bytes written (0 when no datagram is ready).
+fn quic_server_poll_transmit_into(
+    ep:            QuicServerEndpoint&,
+    now_ns:        u64,
+    out_pkt:       u8[:],
+    out_peer_ip:   u8[..64]&,
+    out_peer_port: u16&,
+) -> i64 {
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_server_poll_transmit(ep, now_ns, sink, out_peer_ip, out_peer_port) else { return 0; }
+    return sink.len;
+}
+
+// Slice-output variant reporting datagram bytes through `out_len`.
+fn quic_server_poll_transmit_into(
+    ep:            QuicServerEndpoint&,
+    now_ns:        u64,
+    out_pkt:       u8[:],
+    out_len:       i64&,
+    out_peer_ip:   u8[..64]&,
+    out_peer_port: u16&,
+) -> bool {
+    out_len = 0;
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_server_poll_transmit(ep, now_ns, sink, out_peer_ip, out_peer_port) else {
+        return false;
+    }
+    out_len = sink.len;
+    return true;
+}
+
+// Emits the next encrypted datagram and reports the peer as a binary address.
+fn quic_server_poll_transmit_addr<B>(
+    ep:       QuicServerEndpoint&,
+    now_ns:   u64,
+    out_pkt:  B&,
+    out_peer: QuicWireAddr&,
+) -> bool {
+    var ip_text:   u8[..64] = [];
+    var peer_port: u16      = 0;
+    guard quic_server_poll_transmit(ep, now_ns, out_pkt, ip_text, peer_port) else { return false; }
+    let addr, ok = wire_addr_from_text(ip_text[..], peer_port);
+    guard ok else { return false; }
+    out_peer = addr;
+    return true;
+}
+
+// Writes the next encrypted datagram into `out_pkt` and reports the peer as a binary address.
+fn quic_server_poll_transmit_addr_into(
+    ep:       QuicServerEndpoint&,
+    now_ns:   u64,
+    out_pkt:  u8[:],
+    out_peer: QuicWireAddr&,
+) -> i64 {
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_server_poll_transmit_addr(ep, now_ns, sink, out_peer) else { return 0; }
+    return sink.len;
+}
+
+// Slice-output binary-address variant reporting datagram bytes through `out_len`.
+fn quic_server_poll_transmit_addr_into(
+    ep:       QuicServerEndpoint&,
+    now_ns:   u64,
+    out_pkt:  u8[:],
+    out_len:  i64&,
+    out_peer: QuicWireAddr&,
+) -> bool {
+    out_len = 0;
+    var sink = core::new_slice_sink(out_pkt);
+    if sink.cap > 1500 { sink.cap = 1500; }
+    guard quic_server_poll_transmit_addr(ep, now_ns, sink, out_peer) else { return false; }
+    out_len = sink.len;
+    return true;
 }
 
 inline fn calc_single_conn_deadline_ns(cslot: const QuicSrvConnSlot&) -> u64 {
@@ -3059,11 +3163,11 @@ fn quic_server_on_timeout(ep: QuicServerEndpoint&, now_ns: u64) {
 }
 
 // Reads contiguous received bytes from `stream_id` into `out`, setting `out_fin` on stream EOF.
-fn quic_server_stream_read(
+fn quic_server_stream_read<B>(
     ep:        QuicServerEndpoint&,
     conn_id:   u64,
     stream_id: u64,
-    out:       u8[>..]&,
+    out:       B&,
     out_fin:   bool&,
 ) -> i64 {
     out_fin = false;
@@ -3086,6 +3190,19 @@ fn quic_server_stream_read(
     }
     try_reclaim_single_stream(cslot, c_idx, stream_id);
     return n_read;
+}
+
+// Reads contiguous received bytes directly into the caller-owned slice `out`.
+fn quic_server_stream_read_into(
+    ep:        QuicServerEndpoint&,
+    conn_id:   u64,
+    stream_id: u64,
+    out:       u8[:],
+    out_fin:   bool&,
+) -> i64 {
+    var sink = core::new_slice_sink(out);
+    let n_read = quic_server_stream_read(ep, conn_id, stream_id, sink, out_fin);
+    return if n_read >= 0 { sink.len } else { -1 };
 }
 
 // Enqueues stream data (and optional FIN) for flow-controlled transmission on `stream_id`.

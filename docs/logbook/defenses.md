@@ -102,7 +102,7 @@ manually.
 
 ## Error-Then-Close
 
-- [spar/effect.goose:119](../../spar/effect.goose#L119) (`Effect`):
+- [spar/effect.goose:122](../../spar/effect.goose#L122) (`Effect`):
   Codecs never drop a connection before emitting their diagnostic reply. Store
   `pending_close` + `pending_wire_code`, return `Effect.Send`, and emit
   `Effect.Close` via `effect_close_pending()` next.
@@ -2124,7 +2124,7 @@ manually.
 
 ## mp-max-path-id-bound
 
-- [quic/endpoint_api.goose:57](../../quic/endpoint_api.goose#L57):
+- [quic/endpoint_api.goose:58](../../quic/endpoint_api.goose#L58):
   Caps advertised initial_max_path_id at 63 so peers cannot exhaust the 32-entry
   sparse abandoned_ranges table and trigger false PROTOCOL_VIOLATION.
 

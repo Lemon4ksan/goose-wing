@@ -11,6 +11,81 @@ import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 
 namespace core = wing_core;
 
+// Fixed-capacity writer over a caller-owned `u8[:]` slice.
+struct SliceSink {
+    buf: u8[:] = [],
+    len: i64   = 0,
+    cap: i64   = 0,
+}
+
+// Wraps a caller-owned byte slice as a bounded writer starting at offset 0.
+fn new_slice_sink(buf: u8[:]) -> core::SliceSink {
+    let n = if buf.len > 0 { buf.len } else { 0 };
+    return core::SliceSink { buf: buf, len: 0, cap: n };
+}
+
+fn push(s: core::SliceSink&, val: u8) {
+    let _ = s.try_push(val);
+}
+
+fn append(s: core::SliceSink&, data: const u8[:]) {
+    let _ = s.try_append(data);
+}
+
+checkfree fn resize(s: core::SliceSink&, n: i64) {
+    guard n >= 0 && n <= s.cap && n <= s.buf.len else { return; }
+    s.len = n;
+}
+
+checkfree fn clear(s: core::SliceSink&) {
+    s.len = 0;
+}
+
+checkfree fn ::try_push(s: core::SliceSink&, item: u8) -> bool {
+    let n = s.len;
+    guard n >= 0 && n < s.cap && n < s.buf.len else { return false; }
+    let dst = s.buf[n..n + 1];
+    var one: u8[1] = [item];
+    dst.copy_from(one[..]);
+    s.len = n + 1;
+    return true;
+}
+
+checkfree fn ::try_append(s: core::SliceSink&, data: const u8[:]) -> bool {
+    let n = s.len;
+    let m = data.len;
+    guard n >= 0 && n <= s.buf.len && m >= 0 && m <= s.cap - n && n + m <= s.buf.len else { return false; }
+    let tail = s.buf[n..];
+    guard m <= tail.len else { return false; }
+    let src = data[..m];
+    let dst = tail[..m];
+    var i: i64 = 0;
+    while i >= 0 && i < m {
+        guard i < dst.len && i < src.len else { break; }
+        dst[i] = src[i];
+        i += 1;
+    }
+    if i != m { return false; }
+    s.len = n + m;
+    return true;
+}
+
+checkfree fn ::try_set(s: core::SliceSink&, data: const u8[:]) -> bool {
+    let m = data.len;
+    guard m >= 0 && m <= s.cap && m <= s.buf.len else { return false; }
+    let src = data[..m];
+    let dst = s.buf[..m];
+    var i: i64 = 0;
+    while i >= 0 && i < m {
+        guard i < dst.len && i < src.len else { break; }
+        dst[i] = src[i];
+        i += 1;
+    }
+    if i != m { return false; }
+    s.len = m;
+    return true;
+}
+
 // ---- bytes & stringview ufcs bridges (const u8[:]) -------------------------
 
 fn ::eq_ascii_fold(a: const u8[:], b: const u8[:]) -> bool { return goose_core::eq_ascii_fold(a, b); }

@@ -322,6 +322,55 @@ tables. Drop counters track every bounded-queue drop (`16` addr, `32` dgram,
 `*_trim_arenas()` helpers shrink trailing free slots while preserving ABA
 generation counters and clearing empty index maps.
 
+### Binary Addresses and Slice-Output Endpoint I/O (`migration.goose`, `endpoint_api.goose`, `server_endpoint.goose`)
+
+```goose
+struct QuicWireAddr {
+    bytes: u8[16] = [0; 16],
+    len:   u8     = 0,
+    port:  u16    = 0,
+}
+
+fn new_wire_addr(ip_bytes: const u8[:], port: u16) -> QuicWireAddr, bool
+fn wire_addr_from_text(ip_text: const u8[:], port: u16) -> QuicWireAddr, bool
+fn wire_addr_to_text(addr: const QuicWireAddr&, out: u8[..64]&) -> bool
+fn wire_addr_eq(a: const QuicWireAddr&, b: const QuicWireAddr&) -> bool
+
+fn quic_endpoint_feed_datagram_addr(ep: QuicEndpoint&, pkt: const u8[:], peer: const QuicWireAddr&, now_ns: u64) -> bool
+fn quic_endpoint_feed_datagram_bin(ep: QuicEndpoint&, pkt: const u8[:], ip_bytes: const u8[:], peer_port: u16, now_ns: u64) -> bool
+fn quic_endpoint_dial_addr(ep: QuicEndpoint&, peer: const QuicWireAddr&, alpn_wire: const u8[:], tls_cfg: const tls::ClientHandshakeConfig&, now_ns: u64) -> u64, bool
+fn quic_endpoint_dial_bin(ep: QuicEndpoint&, ip_bytes: const u8[:], peer_port: u16, alpn_wire: const u8[:], tls_cfg: const tls::ClientHandshakeConfig&, now_ns: u64) -> u64, bool
+fn quic_endpoint_poll_transmit_into(ep: QuicEndpoint&, now_ns: u64, out_pkt: u8[:], out_peer_ip: u8[..64]&, out_peer_port: u16&) -> i64
+fn quic_endpoint_poll_transmit_into(ep: QuicEndpoint&, now_ns: u64, out_pkt: u8[:], out_len: i64&, out_peer_ip: u8[..64]&, out_peer_port: u16&) -> bool
+fn quic_endpoint_poll_transmit_addr<B>(ep: QuicEndpoint&, now_ns: u64, out_pkt: B&, out_peer: QuicWireAddr&) -> bool
+fn quic_endpoint_poll_transmit_addr_into(ep: QuicEndpoint&, now_ns: u64, out_pkt: u8[:], out_peer: QuicWireAddr&) -> i64
+fn quic_endpoint_poll_transmit_addr_into(ep: QuicEndpoint&, now_ns: u64, out_pkt: u8[:], out_len: i64&, out_peer: QuicWireAddr&) -> bool
+fn quic_endpoint_stream_read_into(ep: QuicEndpoint&, conn_id: u64, stream_id: u64, out: u8[:], out_fin: bool&) -> i64
+
+fn quic_server_feed_datagram_addr(ep: QuicServerEndpoint&, pkt: const u8[:], peer: const QuicWireAddr&, now_ns: u64) -> bool
+fn quic_server_feed_datagram_bin(ep: QuicServerEndpoint&, pkt: const u8[:], ip_bytes: const u8[:], peer_port: u16, now_ns: u64) -> bool
+fn quic_server_poll_transmit_into(ep: QuicServerEndpoint&, now_ns: u64, out_pkt: u8[:], out_peer_ip: u8[..64]&, out_peer_port: u16&) -> i64
+fn quic_server_poll_transmit_into(ep: QuicServerEndpoint&, now_ns: u64, out_pkt: u8[:], out_len: i64&, out_peer_ip: u8[..64]&, out_peer_port: u16&) -> bool
+fn quic_server_poll_transmit_addr<B>(ep: QuicServerEndpoint&, now_ns: u64, out_pkt: B&, out_peer: QuicWireAddr&) -> bool
+fn quic_server_poll_transmit_addr_into(ep: QuicServerEndpoint&, now_ns: u64, out_pkt: u8[:], out_peer: QuicWireAddr&) -> i64
+fn quic_server_poll_transmit_addr_into(ep: QuicServerEndpoint&, now_ns: u64, out_pkt: u8[:], out_len: i64&, out_peer: QuicWireAddr&) -> bool
+fn quic_server_stream_read_into(ep: QuicServerEndpoint&, conn_id: u64, stream_id: u64, out: u8[:], out_fin: bool&) -> i64
+```
+
+`QuicWireAddr` carries 4 raw IPv4 or 16 raw IPv6 octets in network order plus a
+port, avoiding ASCII address strings at the datagram boundary. `new_wire_addr`
+accepts 4 or 16 octets and a non-zero port; IPv4-mapped IPv6 input normalizes to
+IPv4. `wire_addr_from_text` and `wire_addr_to_text` convert to and from
+canonical IP literals.
+
+The `_addr` and `_bin` feed, dial, and poll variants accept or return
+`QuicWireAddr` instead of an IP string. The `*_into` poll variants write one
+encrypted datagram of at most 1500 bytes into the caller-owned slice and either
+return bytes written (`0` when no datagram is ready) or report the length and
+success through `out_len: i64&`. `quic_endpoint_stream_read_into` and
+`quic_server_stream_read_into` read contiguous received stream bytes directly
+into `out`, returning bytes written, `0` for no data, or `-1` on error.
+
 ### Internal cross-file contracts
 
 Cross-file helpers shared inside `quic/` (public `wing_quic` helpers not listed

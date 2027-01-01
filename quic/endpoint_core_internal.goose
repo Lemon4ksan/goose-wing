@@ -1064,7 +1064,7 @@ fn ep_advance_rx_after_consume(
     return need_md, new_md;
 }
 
-fn ep_read_stream_bytes(
+fn ep_read_stream_bytes<B>(
     conn:       quic::QuicConnection&,
     arena:      QuicEpStreamArena&,
     pool_slabs: QuicEpSlab[>..]&,
@@ -1072,7 +1072,7 @@ fn ep_read_stream_bytes(
     c_idx:      i64,
     conn_id:    u64,
     stream_id:  u64,
-    out:        u8[>..]&,
+    out:        B&,
     out_fin:    bool&,
 ) -> i64, bool, u64 {
     out_fin = false;
@@ -1298,14 +1298,14 @@ inline fn ep_calc_pn_len(
     return 4;
 }
 
-fn ep_seal_and_track_packet(
+fn ep_seal_and_track_packet<B>(
     conn:          quic::QuicConnection&,
     space_id:      quic::PnSpaceId,
     hdr:           const quic::QuicHeader&,
     plain:         u8[..1500]&,
     ack_eliciting: bool,
     now_us:        u64,
-    out_pkt:       u8[..1500]&,
+    out_pkt:       B&,
     path_id:       u64 = 0,
 ) -> bool {
     let pn_len = ep_calc_pn_len(conn, space_id, hdr.packet_number, path_id);

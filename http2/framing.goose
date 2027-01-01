@@ -17,6 +17,7 @@ namespace wing_http2;
 
 import std;
 import goose_core from "Lemon4ksan/goose-core@v0.1.3";
+import core.io.vec;
 import core.ufcs_base;
 import .frames_internal;
 
@@ -83,6 +84,63 @@ fn encode_frame_header_to<B>(hdr: const FrameHeader&, out: B&) {
     var raw: u8[9] = [0; 9];
     encode_frame_header(hdr, raw);
     let _ = out.try_append(raw[..]);
+}
+
+// Serializes a 9-byte DATA frame header (RFC 9113 Section 6.1) into `out`.
+fn encode_data_frame_header(
+    stream_id:   u32,
+    payload_len: u32,
+    end_stream:  bool,
+    out:         u8[9]&,
+) -> bool {
+    guard stream_id > 0 && stream_id <= 0x7FFFFFFF && payload_len <= rfc::H2_MAX_FRAME_SIZE_LIMIT else {
+        return false;
+    }
+    let hdr = FrameHeader {
+        length:     payload_len,
+        frame_type: rfc::H2_FRAME_DATA,
+        flags:      if end_stream { rfc::H2_FLAG_END_STREAM } else { 0 },
+        stream_id:  stream_id,
+    };
+    encode_frame_header(hdr, out);
+    return true;
+}
+
+// Serializes a 9-byte DATA frame header into the caller-owned slice `out`; returns 9 or 0.
+fn encode_data_frame_header_into(
+    out:         u8[:],
+    stream_id:   u32,
+    payload_len: u32,
+    end_stream:  bool,
+) -> i64 {
+    var hdr_buf: u8[9] = [0; 9];
+    guard out.len >= 9 && encode_data_frame_header(stream_id, payload_len, end_stream, hdr_buf) else {
+        return 0;
+    }
+    var sink = core::new_slice_sink(out);
+    guard sink.try_append(hdr_buf[..]) else { return 0; }
+    return sink.len;
+}
+
+// Builds a two-entry scatter/gather vector [header, payload] for zero-copy DATA sends.
+fn encode_data_frame_iov(
+    stream_id:  u32,
+    payload:    const u8[:],
+    end_stream: bool,
+    header_buf: u8[9]&,
+    out_iov:    core::IoVecArray&,
+) -> bool {
+    guard payload.len <= rfc::H2_MAX_FRAME_SIZE_LIMIT &&
+        encode_data_frame_header(stream_id, payload.len as u32, end_stream, header_buf) else {
+        return false;
+    }
+    var iov = core::new_iovec_array();
+    guard iov.iovec_push(header_buf[..]) else { return false; }
+    if payload.len > 0 {
+        guard iov.iovec_push(payload) else { return false; }
+    }
+    out_iov = iov;
+    return true;
 }
 
 // Validates frame header invariants against stream 0 / non-zero stream rules and lengths.

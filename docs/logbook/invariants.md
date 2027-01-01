@@ -32,7 +32,7 @@ manually.
   `Bytes.data`, `SendData.data`, and `SendHead.view` must remain valid for the
   duration of a single `step()` call. `out: u8[:]` is caller-owned scratch
   written only up to `Effect.Send.data.len`.
-- [spar/effect.goose:102](../../spar/effect.goose#L102) (`HttpEvent`):
+- [spar/effect.goose:105](../../spar/effect.goose#L105) (`HttpEvent`):
   Slices inside `HttpEvent` (`head`, `chunk`, `trailers`) borrow `input.data` or
   codec-internal `quill.entries`/`scratch` and expire on the next `step()` call
   on that codec; consume or transcode immediately.
@@ -461,7 +461,7 @@ manually.
   Kept pure without FFI barriers so hiss v0.7.0 translates and proves
   `lean/WingProofs/Gen/CoreCryptoCt.lean` and `CoreCryptoCtProps.lean`. Secret
   callers must wrap the return value in `ct_barrier_u8` or `ct_declassify_u8`.
-- [quic/migration.goose:190](../../quic/migration.goose#L190) (`verify_path_response_token`):
+- [quic/migration.goose:285](../../quic/migration.goose#L285) (`verify_path_response_token`):
   Single-word 64-bit XOR has no loop or byte-by-byte short-circuit and keeps
   `WingProofs.Gen.QuicMigration` free of extern FFI barriers for hiss v0.7.0.
 - [tls/handshake.goose:116](../../tls/handshake.goose#L116) (`is_hello_retry_request`):

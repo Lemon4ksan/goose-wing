@@ -21,6 +21,9 @@ struct FrameHeader {
 fn parse_frame_header(buf: const u8[:], max_frame_size: u32 = 16384) -> FrameHeader, u32
 fn encode_frame_header(hdr: const FrameHeader&, out: u8[9]&)
 fn encode_frame_header_to<B>(hdr: const FrameHeader&, out: B&)
+fn encode_data_frame_header(stream_id: u32, payload_len: u32, end_stream: bool, out: u8[9]&) -> bool
+fn encode_data_frame_header_into(out: u8[:], stream_id: u32, payload_len: u32, end_stream: bool) -> i64
+fn encode_data_frame_iov(stream_id: u32, payload: const u8[:], end_stream: bool, header_buf: u8[9]&, out_iov: core::IoVecArray&) -> bool
 fn validate_frame_header_rules(hdr: const FrameHeader&, max_frame_size: u32 = 16384) -> u32
 fn extract_padded_frame_payload(hdr: const FrameHeader&, payload: const u8[:]) -> const u8[:], u32
 fn extract_headers_frame_payload(hdr: const FrameHeader&, payload: const u8[:], no_rfc7540_priorities: bool = true) -> const u8[:], u32
@@ -33,10 +36,14 @@ fn encode_priority_update_payload<B>(prioritized_stream_id: u32, prio: const win
 `parse_frame_header` and `validate_frame_header_rules` mask the reserved stream
 ID bit, check `max_frame_size`, and enforce per-frame stream association rules
 per RFC 9113 §6, returning `rfc::H2_ERR_NO_ERROR` (`0x00`) or an HTTP/2 error
-code. `extract_padded_frame_payload` strips optional `rfc::H2_FLAG_PADDED` bytes
-from `DATA`, `HEADERS`, or `PUSH_PROMISE` frames, and
-`extract_headers_frame_payload` strips legacy RFC 7540 priority fields while
-rejecting self-dependent stream IDs (RFC 9113 §5.3.1).
+code. `encode_data_frame_header`, `encode_data_frame_header_into`, and
+`encode_data_frame_iov` expose the DATA frame prefix without copying payload
+bytes; callers pair the header slice and payload slab for zero-copy sends
+through `net::tcp_sendv` or another scatter/gather transport.
+`extract_padded_frame_payload` strips optional `rfc::H2_FLAG_PADDED` bytes from
+`DATA`, `HEADERS`, or `PUSH_PROMISE` frames, and `extract_headers_frame_payload`
+strips legacy RFC 7540 priority fields while rejecting self-dependent stream IDs
+(RFC 9113 §5.3.1).
 
 | Category | Constants |
 | :--- | :--- |

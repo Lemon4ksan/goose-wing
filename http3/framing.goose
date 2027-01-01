@@ -63,6 +63,13 @@ fn encode_frame_header<B>(out: B&, frame_type: u64, payload_len: u64) -> bool {
     return h3_internal::append_h3_frame_parts(out, hdr[..], empty[..]);
 }
 
+// Encodes an HTTP/3 frame header into the caller-owned slice `out` and returns bytes written (0 on failure).
+fn encode_frame_header_into(out: u8[:], frame_type: u64, payload_len: u64) -> i64 {
+    var sink = core::new_slice_sink(out);
+    guard encode_frame_header(sink, frame_type, payload_len) else { return 0; }
+    return sink.len;
+}
+
 // ---- DATA & HEADERS Frames (RFC 9114 Sections 7.2.1 and 7.2.2) --------------
 
 // Encodes a DATA frame (Type 0x00).
@@ -70,6 +77,13 @@ fn encode_data_frame<B>(out: B&, data: const u8[:]) -> bool {
     var hdr: u8[..16] = [];
     guard encode_frame_header(hdr, rfc::H3_FRAME_DATA, data.len as u64) else { return false; }
     return h3_internal::append_h3_frame_parts(out, hdr[..], data);
+}
+
+// Encodes a header + DATA frame into the caller-owned slice `out`; returns bytes written (0 on failure).
+fn encode_data_frame_into(out: u8[:], data: const u8[:]) -> i64 {
+    var sink = core::new_slice_sink(out);
+    guard encode_data_frame(sink, data) else { return 0; }
+    return sink.len;
 }
 
 // Encodes a HEADERS frame (Type 0x01).

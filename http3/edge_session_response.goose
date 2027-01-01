@@ -149,14 +149,14 @@ fn mark_edge_connect_tunnel_open(slot_idx: i64, stream_id: u64, status_code: i32
     }
 }
 
-fn h3_edge_encode_resp_headers_body(
+fn h3_edge_encode_resp_headers_body<B>(
     slot_idx:      i64,
     slot:          H3EdgeSlot&,
     status_code:   i32,
     headers:       const http::HeaderMap&,
     spill_entries: const http::HeaderEntry[:],
     spill_raw:     const u8[:],
-    out_wire:      u8[>..]&,
+    out_wire:      B&,
     stream_id:     u64,
     use_dyn:       bool,
 ) -> bool {
@@ -203,14 +203,14 @@ fn h3_edge_encode_resp_headers_body(
     return true;
 }
 
-fn h3_edge_encode_resp_headers_dyn_snap(
+fn h3_edge_encode_resp_headers_dyn_snap<B>(
     slot_idx:      i64,
     slot:          H3EdgeSlot&,
     status_code:   i32,
     headers:       const http::HeaderMap&,
     spill_entries: const http::HeaderEntry[:],
     spill_raw:     const u8[:],
-    out_wire:      u8[>..]&,
+    out_wire:      B&,
     stream_id:     u64,
 ) -> bool {
     let saved_len = out_wire.len;
@@ -235,13 +235,13 @@ fn h3_edge_encode_resp_headers_dyn_snap(
     return false;
 }
 
-fn h3_edge_encode_response_headers_slices(
+fn h3_edge_encode_response_headers_slices<B>(
     sess:          H3EdgeSession&,
     status_code:   i32,
     headers:       const http::HeaderMap&,
     spill_entries: const http::HeaderEntry[:],
     spill_raw:     const u8[:],
-    out_wire:      u8[>..]&,
+    out_wire:      B&,
     stream_id:     u64  = 0,
     allow_dynamic: bool = true,
 ) -> bool {
@@ -294,6 +294,35 @@ fn h3_edge_encode_response_headers(
     );
 }
 
+// Writes a response HEADERS frame into the caller-owned slice `out`; returns bytes written (0 on failure).
+fn h3_edge_encode_response_headers_into(
+    sess:        H3EdgeSession&,
+    status_code: i32,
+    headers:     const http::HeaderMap&,
+    out_wire:    u8[:],
+) -> i64 {
+    var sink = core::new_slice_sink(out_wire);
+    guard h3_edge_encode_response_headers_slices(
+        sess, status_code, headers, headers.entries[..0], "", sink, 0, false,
+    ) else { return 0; }
+    return sink.len;
+}
+
+// Writes a stream-bound response HEADERS frame into `out`; returns bytes written (0 on failure).
+fn h3_edge_encode_response_headers_into(
+    sess:        H3EdgeSession&,
+    status_code: i32,
+    headers:     const http::HeaderMap&,
+    out_wire:    u8[:],
+    stream_id:   u64,
+) -> i64 {
+    var sink = core::new_slice_sink(out_wire);
+    guard h3_edge_encode_response_headers_slices(
+        sess, status_code, headers, headers.entries[..0], "", sink, stream_id, true,
+    ) else { return 0; }
+    return sink.len;
+}
+
 // Encodes an HTTP/3 response HEADERS frame supporting up to 64 KiB `OverflowArena` headers (static/literal).
 fn h3_edge_encode_response_headers_spill(
     sess:        H3EdgeSession&,
@@ -305,6 +334,21 @@ fn h3_edge_encode_response_headers_spill(
     return h3_edge_encode_response_headers_slices(
         sess, status_code, headers, arena.spill_entries[..], arena.spill_raw[..], out_wire, 0, false,
     );
+}
+
+// Writes a response HEADERS frame with overflow-arena headers into `out`; returns bytes written (0 on failure).
+fn h3_edge_encode_response_headers_spill_into(
+    sess:        H3EdgeSession&,
+    status_code: i32,
+    headers:     const http::HeaderMap&,
+    arena:       const http::OverflowArena&,
+    out_wire:    u8[:],
+) -> i64 {
+    var sink = core::new_slice_sink(out_wire);
+    guard h3_edge_encode_response_headers_slices(
+        sess, status_code, headers, arena.spill_entries[..], arena.spill_raw[..], sink, 0, false,
+    ) else { return 0; }
+    return sink.len;
 }
 
 // Encodes an HTTP/3 response HEADERS frame supporting up to 64 KiB `OverflowArena` headers on explicit `stream_id`.
@@ -319,6 +363,22 @@ fn h3_edge_encode_response_headers_spill(
     return h3_edge_encode_response_headers_slices(
         sess, status_code, headers, arena.spill_entries[..], arena.spill_raw[..], out_wire, stream_id, true,
     );
+}
+
+// Writes a stream-bound response HEADERS frame with overflow-arena headers into `out`.
+fn h3_edge_encode_response_headers_spill_into(
+    sess:        H3EdgeSession&,
+    status_code: i32,
+    headers:     const http::HeaderMap&,
+    arena:       const http::OverflowArena&,
+    out_wire:    u8[:],
+    stream_id:   u64,
+) -> i64 {
+    var sink = core::new_slice_sink(out_wire);
+    guard h3_edge_encode_response_headers_slices(
+        sess, status_code, headers, arena.spill_entries[..], arena.spill_raw[..], sink, stream_id, true,
+    ) else { return 0; }
+    return sink.len;
 }
 
 inline fn maybe_activate_edge_qpack_enc(slot: H3EdgeSlot&) {
@@ -375,6 +435,24 @@ fn h3_edge_encode_uni_preambles(
     out_qenc.append(e_buf[..]);
     out_qdec.append(d_buf[..]);
     return true;
+}
+
+// Writes server HTTP/3 unidirectional stream preambles into caller-owned slices.
+// Returns `(control_len, qpack_encoder_len, qpack_decoder_len, ok)`.
+fn h3_edge_encode_uni_preambles_into(
+    sess:     const H3EdgeSession&,
+    out_ctrl: u8[:],
+    out_qenc: u8[:],
+    out_qdec: u8[:],
+) -> i64, i64, i64, bool {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0, 0, 0, false; }
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    var c_sink = core::new_slice_sink(out_ctrl);
+    var e_sink = core::new_slice_sink(out_qenc);
+    var d_sink = core::new_slice_sink(out_qdec);
+    let written = encode_h3_preambles_with_settings(slot.local_settings, c_sink, e_sink, d_sink);
+    return c_sink.len, e_sink.len, d_sink.len, written;
 }
 
 // Encodes an HTTP/3 response trailers HEADERS frame on `sess`, validating RFC 9114 §4.1 rules.
@@ -610,6 +688,42 @@ fn h3_edge_encode_data_frame(data: const u8[:], out_wire: u8[>..]&) -> bool {
     guard encode_data_frame(out_wire, data) else { return false; };
     committed = true;
     return true;
+}
+
+// Writes a DATA frame header for `payload_len` into `out`; returns bytes written and success.
+fn h3_edge_encode_data_frame_header(payload_len: u64, out: u8[:]) -> i64, bool {
+    guard payload_len <= rfc::QUIC_VARINT_MAX else { return 0, false; }
+    let n = encode_frame_header_into(out, rfc::H3_FRAME_DATA, payload_len);
+    return n, n > 0;
+}
+
+// Drains queued outbound QPACK Decoder Stream instructions into the caller-owned slice `out`.
+// Leaves queued bytes intact when `out` is too small.
+fn h3_edge_drain_qpack_decoder_into(sess: H3EdgeSession&, out: u8[:]) -> i64 {
+    let slot_idx, ok = resolve_h3_edge_slot(sess);
+    guard ok && slot_idx >= 0 && slot_idx < g_h3_edge_slots.len else { return 0; }
+    let slot .= g_h3_edge_slots[slot_idx].value;
+    flush_pending_edge_qdec_tx(slot);
+    let ub_idx = core::nest_lookup(g_h3_edge_uni_bufs[..], slot.uni_bufs_h);
+    guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return 0; }
+    let buf .= g_h3_edge_uni_bufs[ub_idx].value.qdec_tx_buf;
+    let n = buf.len;
+    guard n > 0 && n <= out.len else { return 0; }
+    for i in n {
+        out[i] = buf[i];
+    }
+    core::secure_zeroize_slice(buf[..]);
+    buf.clear();
+    flush_pending_edge_qdec_tx(slot);
+    return n;
+}
+
+// Writes a complete DATA frame into the caller-owned slice `out`; returns bytes written (0 on failure).
+fn h3_edge_encode_data_frame_into(data: const u8[:], out_wire: u8[:]) -> i64 {
+    guard (data.len as u64) <= rfc::QUIC_VARINT_MAX else { return 0; }
+    var sink = core::new_slice_sink(out_wire);
+    guard encode_data_frame(sink, data) else { return 0; }
+    return sink.len;
 }
 
 // Encodes a server-to-client HTTP/3 GOAWAY frame for `last_stream_id`.

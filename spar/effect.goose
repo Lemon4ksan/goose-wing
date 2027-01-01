@@ -87,6 +87,9 @@ enum Input {
     SendHead { stream_id: u32, view: QuillView, end_stream: bool },
     // Outbound body bytes for `stream_id`; set `end_stream = true` to finish the message/stream.
     SendData { stream_id: u32, data: const u8[:], end_stream: bool },
+    // Header-only DATA step: debits flow-control windows and emits the 9-byte DATA frame header.
+    // Callers send the permitted payload (reported via `consumed`) separately as a DMA/iov slab.
+    SendDataHeader { stream_id: u32, payload_len: u32, end_stream: bool },
     // Requests stream reset with an HTTP/2 error code (`wire_code`). H1 closes the connection
     // immediately with `ProtoError.PeerClosed`.
     ResetStream { stream_id: u32, code: u32 },

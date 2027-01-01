@@ -5,7 +5,7 @@
 // Module map:
 //   Input.Bytes -> parse_h2_frame_header -> h2_handle_* -> H2Conn.streams
 //               -> Effect.{NeedBytes, Send, Deliver, Timer, Close}
-//   Input.{SendHead, SendData, ResetStream, GoAway, Flush}
+//   Input.{SendHead, SendData, SendDataHeader, ResetStream, GoAway, Flush}
 //               -> hpack_encode_block / frame writer -> Effect.Send
 //
 // State diagram:
@@ -1107,6 +1107,73 @@ fn h2_send_data(
     return Effect.Send { data: out[..total] };
 }
 
+fn h2_emit_data_header(
+    s:           H2Conn&,
+    sid:         u32,
+    payload_len: u32,
+    end_s:       bool,
+    out:         u8[:],
+    out_take:    i64&,
+) -> Effect {
+    out_take = 0;
+    if s.preface == H2PrefaceState.GoAwaySent || s.preface == H2PrefaceState.Closed {
+        return Effect.Close { err: ProtoError.PeerClosed, wire_code: H2_ERR_NO_ERROR };
+    }
+    let slot = h2_find_stream(s, sid);
+    guard slot >= 0 && slot < MAX_H2_STREAMS else {
+        return Effect.Close { err: ProtoError.ProtocolError, wire_code: H2_ERR_PROTOCOL_ERROR };
+    }
+    let st .= s.streams[slot];
+    guard st.state == H2StreamState.Open || st.state == H2StreamState.HalfClosedRemote else {
+        return Effect.Close { err: ProtoError.ProtocolError, wire_code: H2_ERR_PROTOCOL_ERROR };
+    }
+    let win = min(s.conn_send_win, st.send_win);
+    if payload_len > 0 && win <= 0 { return Effect.NeedBytes { min_bytes: H2_FRAME_HEADER_LEN }; }
+    let want = payload_len as i64;
+    let take = if want == 0 { 0 } else { min(want, min(s.peer_max_frame as i64, win)) };
+    guard take >= 0 && take <= want && out.len >= H2_FRAME_HEADER_LEN else {
+        return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
+    }
+    let send_end = end_s && take == want;
+    let flags = if send_end { H2_FLAG_END_STREAM } else { H2_FLAG_NONE };
+    guard h2_write_frame_hdr(out, 0, take as u32, H2_FRAME_DATA, flags, sid) else {
+        return Effect.Close { err: ProtoError.OutputFull, wire_code: H2_ERR_INTERNAL_ERROR };
+    }
+    s.conn_send_win = goose_core::sub_sat_i64(s.conn_send_win, take);
+    st.send_win = goose_core::sub_sat_i64(st.send_win, take);
+    if send_end { h2_mark_end(st, true); }
+    out_take = take;
+    return Effect.Send { data: out[..H2_FRAME_HEADER_LEN] };
+}
+
+// Header-only DATA step for scatter-gather sends: debits stream and connection windows,
+// writes the 9-byte DATA frame header into `out`, and returns the permitted payload length.
+fn h2_prepare_data_frame(
+    s:           H2Conn&,
+    stream_id:   u32,
+    payload_len: u32,
+    end_stream:  bool,
+    out:         u8[:],
+) -> i64, Effect {
+    var take: i64 = 0;
+    let eff = h2_emit_data_header(s, stream_id, payload_len, end_stream, out, take);
+    return take, eff;
+}
+
+fn h2_send_data_header(
+    s:           H2Conn&,
+    sid:         u32,
+    payload_len: u32,
+    end_s:       bool,
+    consumed:    i64&,
+    out:         u8[:],
+) -> Effect {
+    var take: i64 = 0;
+    let eff = h2_emit_data_header(s, sid, payload_len, end_s, out, take);
+    consumed = take;
+    return eff;
+}
+
 fn h2_flush_pending(s: H2Conn&, out: u8[:]) -> Effect {
     if s.role == Role.Client && !s.preface_sent {
         var pos: i64 = 0;
@@ -1159,7 +1226,8 @@ fn h2_handle_tick(s: H2Conn&, now_ns: u64, out: u8[:]) -> Effect {
 
 // Advances the HTTP/2 Sans-IO state machine by one `Input` and emits one `Effect`.
 // Client emits its 24-byte preface and initial SETTINGS on the first `Flush` or `SendHead`.
-// `consumed` advances strictly by decoded wire bytes (or framed `SendData` bytes).
+// `consumed` advances strictly by decoded wire bytes (or framed `SendData` bytes; for
+// `SendDataHeader`, `consumed` is the permitted payload length accepted by flow control).
 //
 // Example:
 //   input = Input.Flush (fresh Role.Client H2Conn)
@@ -1177,6 +1245,9 @@ fn h2_step(s: H2Conn&, input: Input, consumed: i64&, out: u8[:], now_ns: u64) ->
         Tick t => h2_handle_tick(s, t.now_ns, out),
         SendHead h => h2_send_head(s, h.stream_id, h.view, h.end_stream, out),
         SendData d => h2_send_data(s, d.stream_id, d.data, d.end_stream, consumed, out),
+        SendDataHeader h => h2_send_data_header(
+            s, h.stream_id, h.payload_len, h.end_stream, consumed, out,
+        ),
         ResetStream r => h2_send_rst(s, r.stream_id, r.code, out),
         GoAway g => h2_send_goaway(s, g.last_stream_id, g.code, out),
         Flush => h2_flush_pending(s, out),

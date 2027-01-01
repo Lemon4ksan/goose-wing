@@ -1851,6 +1851,7 @@ inline fn h1_step(
         },
         SendHead h => { return h1_on_send_head(s, h.view, h.end_stream, out); },
         SendData d => { return h1_on_send_data(s, d.data, d.end_stream, out); },
+        SendDataHeader _ => { return Effect.Close { err: ProtoError.ProtocolError, wire_code: 0 }; },
         ResetStream _ => {
             s.keep_alive = false;
             s.phase = H1Phase.Failed;
