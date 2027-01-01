@@ -335,6 +335,7 @@ fn new_wire_addr(ip_bytes: const u8[:], port: u16) -> QuicWireAddr, bool
 fn wire_addr_from_text(ip_text: const u8[:], port: u16) -> QuicWireAddr, bool
 fn wire_addr_to_text(addr: const QuicWireAddr&, out: u8[..64]&) -> bool
 fn wire_addr_eq(a: const QuicWireAddr&, b: const QuicWireAddr&) -> bool
+fn wire_addr_text_eq(a_ip: const u8[:], a_port: u16, b_ip: const u8[:], b_port: u16) -> bool
 
 fn quic_endpoint_feed_datagram_addr(ep: QuicEndpoint&, pkt: const u8[:], peer: const QuicWireAddr&, now_ns: u64) -> bool
 fn quic_endpoint_feed_datagram_bin(ep: QuicEndpoint&, pkt: const u8[:], ip_bytes: const u8[:], peer_port: u16, now_ns: u64) -> bool

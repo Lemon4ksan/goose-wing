@@ -1135,9 +1135,11 @@ fn try_emit_ep_probe_packet<B>(
     );
     let paddr .= cslot.conn.migration.probing_path.remote_addr;
     if cslot.has_path_resp && cslot.path_resp_port == paddr.port
-        && core::ct_eq_bytes(cslot.path_resp_ip[..], paddr.ip[..]) {
-        cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
-    }
+        && wire_addr_text_eq(
+            cslot.path_resp_ip[..], cslot.path_resp_port, paddr.ip[..], paddr.port,
+        ) {
+            cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+        }
     cslot.path_probe_state = QuicEpPathProbeState.OverrideProbing;
     out_ack_el = true;
     let _, _ = cslot.conn.pacer.can_send(now_us, tx_bytes);
@@ -1751,20 +1753,35 @@ fn try_build_ep_conn_datagram<B>(c_idx: i64, now_ns: u64, out_pkt: B&) -> bool {
     }
     guard !ep_creds_pending(cslot.creds_state) else { return false; }
 
+    let out_cap = out_pkt.cap as u64;
+    let _, _, has_init_tx = has_ep_crypto_space_tx_work(cslot, true);
     let dgram_cap = min(
-        max(quic_internal::QUIC_EP_MAX_DGRAM_OUT, cslot.conn.dplpmtud.current_pmtu),
-        cslot.peer_max_udp_payload,
+        min(
+            max(quic_internal::QUIC_EP_MAX_DGRAM_OUT, cslot.conn.dplpmtud.current_pmtu),
+            cslot.peer_max_udp_payload,
+        ),
+        out_cap,
     );
     let probe_cap = min(
         max(dgram_cap, cslot.conn.dplpmtud.probed_size),
-        min(cslot.peer_max_udp_payload, out_pkt.cap as u64),
+        min(cslot.peer_max_udp_payload, out_cap),
     );
     var rem_budget = quic_internal::ep_calc_remaining_aa_budget(cslot.conn, dgram_cap);
     guard rem_budget > 32 else { return false; }
+    guard !has_init_tx || (out_cap >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN
+        && dgram_cap >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN
+        && rem_budget >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN) else {
+        return false;
+    }
 
     var init_ack_el = false;
     let init_pad = calc_ep_initial_pad_target(cslot, rem_budget);
-    let sent_init = emit_ep_crypto_space_packet(cslot, true, rem_budget, now_us, out_pkt, init_pad, init_ack_el);
+    let init_budget = if has_init_tx && init_pad == 0 && rem_budget > 128 {
+        rem_budget - 128
+    } else {
+        rem_budget
+    };
+    let sent_init = emit_ep_crypto_space_packet(cslot, true, init_budget, now_us, out_pkt, init_pad, init_ack_el);
     rem_budget = quic_internal::ep_calc_remaining_aa_budget(
         cslot.conn, goose_core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
     );

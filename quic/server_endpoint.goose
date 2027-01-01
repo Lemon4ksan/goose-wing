@@ -1090,7 +1090,7 @@ fn dispatch_srv_plain_frame(
         return SrvPlainFrameAction.Continue;
     }
     if frame.frame_type == QuicFrameType.PathChallenge && frame.payload.len == 8 {
-        if cslot.path_resp_port != peer_port || !core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip) {
+        if !wire_addr_text_eq(cslot.path_resp_ip[..], cslot.path_resp_port, peer_ip, peer_port) {
             cslot.path_resp_bytes_rx = 0;
             cslot.path_resp_bytes_tx = 0;
         }
@@ -1489,7 +1489,7 @@ fn step_coalesced_srv_packet(
 }
 
 inline fn peer_addr_matches_conn(cslot: const QuicSrvConnSlot&, peer_ip: const u8[:], peer_port: u16) -> bool {
-    return peer_port == cslot.peer_port && core::ct_eq_bytes(peer_ip, cslot.peer_ip[..]);
+    return wire_addr_text_eq(peer_ip, peer_port, cslot.peer_ip[..], cslot.peer_port);
 }
 
 inline fn matches_srv_unvalidated_probing(
@@ -1499,8 +1499,12 @@ inline fn matches_srv_unvalidated_probing(
 ) -> bool {
     return cslot.conn.migration.has_probing_path
         && cslot.conn.migration.probing_path.state != PathValidationState.Validated
-        && cslot.conn.migration.probing_path.remote_addr.port == port
-        && core::ct_eq_bytes(cslot.conn.migration.probing_path.remote_addr.ip[..], ip);
+        && wire_addr_text_eq(
+            cslot.conn.migration.probing_path.remote_addr.ip[..],
+            cslot.conn.migration.probing_path.remote_addr.port,
+            ip,
+            port,
+        );
 }
 
 fn update_authenticated_peer_addr(
@@ -1529,8 +1533,8 @@ fn update_authenticated_peer_addr(
     start_probing(cslot.conn.migration, new_addr, tok);
     // Defense(quic-anti-amplification): Share one 3x byte budget across PATH_RESPONSE and
     // PATH_CHALLENGE probes targeting the same unvalidated address.
-    let match_resp = cslot.has_path_resp && cslot.path_resp_port == peer_port
-        && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip);
+    let match_resp = cslot.has_path_resp
+        && wire_addr_text_eq(cslot.path_resp_ip[..], cslot.path_resp_port, peer_ip, peer_port);
     if match_resp {
         cslot.conn.migration.probing_path.bytes_received = cslot.path_resp_bytes_rx;
         cslot.conn.migration.probing_path.bytes_sent = cslot.path_resp_bytes_tx;
@@ -1599,8 +1603,8 @@ fn process_conn_datagram_packets(
     }
     if rx_st.any_handled {
         let same_peer = peer_addr_matches_conn(cslot, peer_ip, peer_port);
-        let match_path_resp = cslot.has_path_resp && cslot.path_resp_port == peer_port
-            && core::ct_eq_bytes(cslot.path_resp_ip[..], peer_ip);
+        let match_path_resp = cslot.has_path_resp
+            && wire_addr_text_eq(cslot.path_resp_ip[..], cslot.path_resp_port, peer_ip, peer_port);
         if match_path_resp {
             cslot.path_resp_bytes_rx = goose_core::add_sat_u64(cslot.path_resp_bytes_rx, pkt.len as u64);
         }
@@ -2257,9 +2261,11 @@ fn try_emit_srv_probe_packet<B>(
     );
     let paddr .= cslot.conn.migration.probing_path.remote_addr;
     if cslot.has_path_resp && cslot.path_resp_port == paddr.port
-        && core::ct_eq_bytes(cslot.path_resp_ip[..], paddr.ip[..]) {
-        cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
-    }
+        && wire_addr_text_eq(
+            cslot.path_resp_ip[..], cslot.path_resp_port, paddr.ip[..], paddr.port,
+        ) {
+            cslot.path_resp_bytes_tx = goose_core::add_sat_u64(cslot.path_resp_bytes_tx, tx_bytes);
+        }
     cslot.has_path_challenge = false;
     cslot.probe_uses_probing_addr = false;
     cslot.tx_override_probing = true;
@@ -2435,13 +2441,28 @@ fn try_build_conn_datagram<B>(c_idx: i64, now_ns: u64, out_pkt: B&) -> bool {
     }
     guard !cslot.need_sni_creds else { return false; }
 
-    let dgram_cap = min(max(QUIC_SRV_MAX_DGRAM_OUT, cslot.conn.dplpmtud.current_pmtu), cslot.peer_max_udp_payload);
+    let out_cap = out_pkt.cap as u64;
+    let _, _, has_init_tx = has_crypto_space_tx_work(cslot, true);
+    let dgram_cap = min(
+        min(max(QUIC_SRV_MAX_DGRAM_OUT, cslot.conn.dplpmtud.current_pmtu), cslot.peer_max_udp_payload),
+        out_cap,
+    );
     var rem_budget = quic_internal::ep_calc_remaining_aa_budget(cslot.conn, dgram_cap);
     guard rem_budget > 32 else { return false; }
+    guard !has_init_tx || (out_cap >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN
+        && dgram_cap >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN
+        && rem_budget >= rfc::QUIC_MIN_INITIAL_DATAGRAM_LEN) else {
+        return false;
+    }
 
     var init_ack_el = false;
     let init_pad = calc_initial_pad_target(cslot, rem_budget);
-    let sent_init = emit_crypto_space_packet(cslot, true, rem_budget, now_us, out_pkt, init_pad, init_ack_el);
+    let init_budget = if has_init_tx && init_pad == 0 && rem_budget > 128 {
+        rem_budget - 128
+    } else {
+        rem_budget
+    };
+    let sent_init = emit_crypto_space_packet(cslot, true, init_budget, now_us, out_pkt, init_pad, init_ack_el);
     rem_budget = quic_internal::ep_calc_remaining_aa_budget(
         cslot.conn, goose_core::sub_sat_u64(dgram_cap, out_pkt.len as u64),
     );
@@ -2748,11 +2769,11 @@ fn poll_stateless_tx<B>(
 ) -> bool {
     guard eslot.stateless_tx.len > 0 else { return false; }
     let front = eslot.stateless_tx[0];
-    quic_internal::quic_shift_remove_at(eslot.stateless_tx, 0);
     guard out_pkt.try_set(front.pkt[..]) && out_peer_ip.try_set(front.peer_ip[..]) else {
         return false;
     }
     out_peer_port = front.peer_port;
+    quic_internal::quic_shift_remove_at(eslot.stateless_tx, 0);
     return true;
 }
 
@@ -3169,6 +3190,7 @@ fn quic_server_stream_read<B>(
     stream_id: u64,
     out:       B&,
     out_fin:   bool&,
+    max_bytes: u64 = 0xFFFFFFFFFFFFFFFF,
 ) -> i64 {
     out_fin = false;
     let ep_idx = lookup_live_ep_idx(ep);
@@ -3181,7 +3203,7 @@ fn quic_server_stream_read<B>(
 
     let n_read, need_md, new_md = quic_internal::ep_read_stream_bytes(
         cslot.conn, g_quic_srv_streams, g_quic_srv_slabs, g_quic_srv_free_slab,
-        c_idx, conn_id, stream_id, out, out_fin,
+        c_idx, conn_id, stream_id, out, out_fin, max_bytes,
     );
     guard n_read >= 0 else { return -1; }
     if need_md {
@@ -3201,7 +3223,9 @@ fn quic_server_stream_read_into(
     out_fin:   bool&,
 ) -> i64 {
     var sink = core::new_slice_sink(out);
-    let n_read = quic_server_stream_read(ep, conn_id, stream_id, sink, out_fin);
+    let n_read = quic_server_stream_read(
+        ep, conn_id, stream_id, sink, out_fin, out.len as u64,
+    );
     return if n_read >= 0 { sink.len } else { -1 };
 }
 

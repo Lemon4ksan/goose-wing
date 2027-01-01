@@ -236,9 +236,8 @@ fn test_concurrent_mutual_dial_and_parity() {
     var now_ns: u64 = 1000000000;
     let tls_ab = make_rpk_tls_cfg(seed_a, spki_a, spki_b);
     let tls_ba = make_rpk_tls_cfg(seed_b, spki_b, spki_a);
-    let mapped_loopback: const u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, 1];
-    let cid_a_cli, ok_da = quic::quic_endpoint_dial_bin(
-        ep_a, mapped_loopback[..], 4002, ALPN_IROH_P2P, tls_ab, now_ns,
+    let cid_a_cli, ok_da = quic::quic_endpoint_dial(
+        ep_a, "::ffff:127.0.0.1", 4002, ALPN_IROH_P2P, tls_ab, now_ns,
     );
     let peer_b, ok_peer_b = quic::wire_addr_from_text("127.0.0.1", 4001);
     let cid_b_cli, ok_db = quic::quic_endpoint_dial_addr(
@@ -731,6 +730,77 @@ fn test_stop_sending_flow_control_and_reclaim() {
     );
 }
 
+fn test_partial_stream_read_into() {
+    let seed_a: u8[32] = [0x91; 32];
+    let seed_b: u8[32] = [0x92; 32];
+    var spki_a: u8[44] = [0; 44];
+    var spki_b: u8[44] = [0; 44];
+    make_ed25519_spki(seed_a, spki_a);
+    make_ed25519_spki(seed_b, spki_b);
+    let cfg_a = make_rpk_ep_config(seed_a, spki_a);
+    let cfg_b = make_rpk_ep_config(seed_b, spki_b);
+    var ep_a, ok_a = quic::quic_endpoint_open(cfg_a);
+    var ep_b, ok_b = quic::quic_endpoint_open(cfg_b);
+    assert(ok_a && ok_b);
+    defer quic::quic_endpoint_close(ep_a);
+    defer quic::quic_endpoint_close(ep_b);
+
+    var now_ns: u64 = 9000000000;
+    let tls_ab = make_rpk_tls_cfg(seed_a, spki_a, spki_b);
+    let tls_ba = make_rpk_tls_cfg(seed_b, spki_b, spki_a);
+    var mapped: u8[16] = [0; 16];
+    mapped[10] = 0xFF;
+    mapped[11] = 0xFF;
+    mapped[12] = 127;
+    mapped[15] = 1;
+    let cid_a_cli, ok_da = quic::quic_endpoint_dial_bin(
+        ep_a, mapped[..], 9502, ALPN_IROH_P2P, tls_ab, now_ns,
+    );
+    let peer_b, ok_peer_b = quic::wire_addr_from_text("127.0.0.1", 9501);
+    let cid_b_cli, ok_db = quic::quic_endpoint_dial_addr(
+        ep_b, peer_b, ALPN_IROH_P2P, tls_ba, now_ns,
+    );
+    assert(ok_peer_b && ok_da && ok_db && cid_a_cli > 0 && cid_b_cli > 0);
+
+    var st_a = EpTestStats { .. };
+    var st_b = EpTestStats { .. };
+    pump_sansio_pair(ep_a, st_a, "127.0.0.1", 9501, ep_b, st_b, "127.0.0.1", 9502, now_ns);
+    assert(st_a.cli_hs && st_b.srv_hs);
+
+    let sid, ok_sid = quic::quic_endpoint_open_bidi_stream(ep_a, st_a.cli_cid);
+    assert(ok_sid);
+    var payload: u8[130] = [0; 130];
+    for i in 130 { payload[i] = (i & 0xFF) as u8; }
+    let wr, ok_wr = quic::quic_endpoint_stream_write(
+        ep_a, st_a.cli_cid, sid, payload[..], true,
+    );
+    assert(ok_wr && wr == 130);
+    st_b.rx_buf.clear();
+    st_b.rx_stream = 0;
+    st_b.rx_fin = false;
+    pump_sansio_pair(ep_a, st_a, "127.0.0.1", 9501, ep_b, st_b, "127.0.0.1", 9502, now_ns);
+    assert(st_b.rx_stream == sid && !st_b.rx_fin && st_b.rx_buf.len == 64);
+    assert(core::ct_eq_bytes(st_b.rx_buf[..], payload[..64]));
+
+    var acc: u8[130] = [0; 130];
+    for i in 64 { acc[i] = st_b.rx_buf[i]; }
+    var pos: i64    = 64;
+    var tmp: u8[64] = [0; 64];
+    var fin = false;
+    var zero_out: u8[0] = []; // zero-length slice must not consume or fail
+    let n0 = quic::quic_endpoint_stream_read_into(ep_b, st_b.srv_cid, sid, zero_out[..], fin);
+    assert(n0 == 0 && !fin);
+    let n1 = quic::quic_endpoint_stream_read_into(ep_b, st_b.srv_cid, sid, tmp[..], fin);
+    assert(n1 == 64 && !fin);
+    for i in 64 { acc[pos + i] = tmp[i]; }
+    pos += 64;
+    let n2 = quic::quic_endpoint_stream_read_into(ep_b, st_b.srv_cid, sid, tmp[..], fin);
+    assert(n2 == 2 && fin);
+    for i in 2 { acc[pos + i] = tmp[i]; }
+    pos += 2;
+    assert(pos == 130 && core::ct_eq_bytes(acc[..], payload[..]));
+}
+
 fn main() {
     test_concurrent_mutual_dial_and_parity();
     test_deferred_rpk_timeout_and_close();
@@ -741,5 +811,6 @@ fn main() {
     test_stateless_reset_and_dcid_bounds();
     test_stream_reset_and_stop_sending();
     test_stop_sending_flow_control_and_reclaim();
+    test_partial_stream_read_into();
     print("CHECK_QUIC_ENDPOINT_OK\n");
 }

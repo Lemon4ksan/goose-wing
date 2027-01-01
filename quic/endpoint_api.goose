@@ -448,11 +448,11 @@ fn poll_ep_stateless_tx<B>(
 ) -> bool {
     guard eslot.stateless_tx.len > 0 else { return false; }
     let item = eslot.stateless_tx[0];
-    quic_internal::quic_shift_remove_at(eslot.stateless_tx, 0);
     guard out_pkt.try_set(item.pkt[..]) && out_peer_ip.try_set(item.peer_ip[..]) else {
         return false;
     }
     out_peer_port = item.peer_port;
+    quic_internal::quic_shift_remove_at(eslot.stateless_tx, 0);
     return true;
 }
 
@@ -770,6 +770,7 @@ fn quic_endpoint_stream_read<B>(
     stream_id: u64,
     out:       B&,
     out_fin:   bool&,
+    max_bytes: u64 = 0xFFFFFFFFFFFFFFFF,
 ) -> i64 {
     out_fin = false;
     let c_idx = find_live_ep_conn(ep, conn_id);
@@ -779,7 +780,7 @@ fn quic_endpoint_stream_read<B>(
 
     let n_read, need_md, new_md = quic_internal::ep_read_stream_bytes(
         cslot.conn, g_quic_ep_streams, g_quic_ep_slabs, g_quic_ep_free_slab,
-        c_idx, conn_id, stream_id, out, out_fin,
+        c_idx, conn_id, stream_id, out, out_fin, max_bytes,
     );
     guard n_read >= 0 else { return -1; }
     if need_md {
@@ -799,7 +800,9 @@ fn quic_endpoint_stream_read_into(
     out_fin:   bool&,
 ) -> i64 {
     var sink = core::new_slice_sink(out);
-    let n_read = quic_endpoint_stream_read(ep, conn_id, stream_id, sink, out_fin);
+    let n_read = quic_endpoint_stream_read(
+        ep, conn_id, stream_id, sink, out_fin, out.len as u64,
+    );
     return if n_read >= 0 { sink.len } else { -1 };
 }
 

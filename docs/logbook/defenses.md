@@ -2464,17 +2464,17 @@ manually.
 
 ## quic-anti-amplification
 
-- [quic/endpoint_rx.goose:1074](../../quic/endpoint_rx.goose#L1074):
+- [quic/endpoint_rx.goose:1079](../../quic/endpoint_rx.goose#L1079):
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
 - [quic/endpoint_tx.goose:1101](../../quic/endpoint_tx.goose#L1101):
   Enforce 3x budget on server probes even before the first byte is sent, and
   clear pending probe flags when the unvalidated AA budget is exhausted.
-- [quic/endpoint_tx.goose:1148](../../quic/endpoint_tx.goose#L1148) (`try_emit_ep_unvalidated_path_resp_packet`):
+- [quic/endpoint_tx.goose:1150](../../quic/endpoint_tx.goose#L1150) (`try_emit_ep_unvalidated_path_resp_packet`):
   Clamps PATH_RESPONSE datagrams to calc_amplification_limit(path_resp_bytes_rx)
   - path_resp_bytes_tx and skips padding to 1200 B when the remaining 3x budget
   is smaller.
-- [quic/server_endpoint.goose:1530](../../quic/server_endpoint.goose#L1530):
+- [quic/server_endpoint.goose:1534](../../quic/server_endpoint.goose#L1534):
   Share one 3x byte budget across PATH_RESPONSE and PATH_CHALLENGE probes
   targeting the same unvalidated address.
 
@@ -2488,13 +2488,13 @@ manually.
 - [quic/endpoint_conn.goose:435](../../quic/endpoint_conn.goose#L435):
   Unindex replaced CID before inserting the new one so PathRetireConnectionId
   floods cannot exhaust QUIC_EP_INDEX_MAX_CAP across endpoints.
-- [quic/endpoint_tx.goose:1853](../../quic/endpoint_tx.goose#L1853):
+- [quic/endpoint_tx.goose:1870](../../quic/endpoint_tx.goose#L1870):
   Unindex and clear path > 0 local_cid on drain expiry so mp_ensure_path_slot
   cannot overwrite the inactive slot and leak its CID entry.
 
 ## quic-close-backoff
 
-- [quic/endpoint_rx.goose:1092](../../quic/endpoint_rx.goose#L1092) (`maybe_schedule_ep_closing_close_tx`):
+- [quic/endpoint_rx.goose:1097](../../quic/endpoint_rx.goose#L1097) (`maybe_schedule_ep_closing_close_tx`):
   Throttles Closing CONNECTION_CLOSE retransmits with exponential backoff
   starting at QUIC_EP_CLOSE_MIN_RETRY_NS (5 ms) up to shift 6 (320 ms).
 
@@ -2552,7 +2552,7 @@ manually.
 
 ## quic-token-replay
 
-- [quic/endpoint_rx.goose:1269](../../quic/endpoint_rx.goose#L1269) (`open_ep_retry_token`):
+- [quic/endpoint_rx.goose:1274](../../quic/endpoint_rx.goose#L1274) (`open_ep_retry_token`):
   Verifies AES-128-GCM tag (AAD (peer_ip, peer_port, hdr.dcid) with peer_ip-only
   fallback), enforces 10 s Retry / 24 h NEW_TOKEN TTL, bounds odcid_len, and
   inserts into the 64-entry single-use retry_seen_hashes ring buffer.
