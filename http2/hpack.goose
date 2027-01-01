@@ -7,7 +7,7 @@
 namespace wing_http2;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.io.nest;
 import core.io.molt;
 import core.crypto.ct;

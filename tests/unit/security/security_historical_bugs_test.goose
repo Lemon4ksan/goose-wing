@@ -16,7 +16,7 @@ import crypto from "SorinS/goose-crypto@v1.0.0";
 import crypto.bignum.ct;
 import wing from "../../..";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 
 namespace auth = wing_auth;

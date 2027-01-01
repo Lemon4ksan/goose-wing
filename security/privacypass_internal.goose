@@ -18,7 +18,7 @@ namespace wing_security_internal;
 import std;
 import core;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import crypto.bignum;
 import crypto.bignum.rsa;
 import crypto.bignum.mont;

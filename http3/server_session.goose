@@ -14,7 +14,7 @@
 
 namespace wing_http3;
 
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.io.molt;
 import core.io.nest;
 import core.math;

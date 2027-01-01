@@ -5,7 +5,7 @@
 namespace wing_async;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import slot_pool;
 import wing from "..";
 import .protocol;

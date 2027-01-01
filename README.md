@@ -29,7 +29,7 @@ or gRPC together:
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "Lemon4ksan/goose-wing@v0.9.0";
 ```
@@ -44,7 +44,7 @@ subsystems you need:
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing_base from "Lemon4ksan/goose-wing@v0.9.0";
 import wing_base.dns;
@@ -83,7 +83,7 @@ MiB `.c` / 1.66 s vs `wing`'s 2.42 MiB / 44.38 s on `gcc 14.2 -O2`):
 
 ```goose
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import wing_dns from "Lemon4ksan/goose-wing@v0.9.0";
 
 namespace dns = wing_dns;
@@ -123,7 +123,7 @@ Every root pairs with a `.build` file listing the C11 shims it compiles:
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "Lemon4ksan/goose-wing@v0.9.0";
 
@@ -153,7 +153,7 @@ fn main() {
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing from "Lemon4ksan/goose-wing@v0.9.0";
 

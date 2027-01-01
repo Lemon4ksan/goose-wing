@@ -21,7 +21,7 @@ scanned directory, and does four rewrites plus diagnostics:
 
 1. Updates `goose-wing@v0.7.x` import tags to `goose-wing@v0.8.0`.
 2. Rewrites `import core from "...goose-wing..."` to `import wing_core from
-   "...goose-wing..."` without touching `Lemon4ksan/goose-core@v0.1.2`.
+   "...goose-wing..."` without touching `Lemon4ksan/goose-core@v0.1.3`.
 3. Consolidates two or more sourced imports from the same `goose-wing`
    repository (`wing_tls`, `wing_http2`, `wing_dns`, `wing_auth`, `wing_h1`,
    `wing_spar`, `wing_core`) onto one `wing_base` anchor with dotted subsystem
@@ -74,7 +74,7 @@ root) and import only the subsystems you need with dotted module paths:
 ```goose
 import std;
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing_base from "github.com/Lemon4ksan/goose-wing@v0.8.0";
 import wing_base.dns;

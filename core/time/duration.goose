@@ -5,7 +5,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 
 const NANOSECOND:  i64 = 1;
 const MICROSECOND: i64 = 1000 * NANOSECOND;

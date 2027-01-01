@@ -9,14 +9,14 @@ bridges (`core/ufcs.goose`, `core/ufcs_base.goose`) export into `wing_core`.
 
 Namespace split: `core::` (`wing_core`) keeps I/O, compression, hashing, time,
 constant-time crypto (`ct_eq_bytes`, `ct_eq_tag*`, `secure_zeroize_*`), and UFCS
-bridges; `goose_core::` (`Lemon4ksan/goose-core@v0.1.2`) owns pure-Goose byte,
+bridges; `goose_core::` (`Lemon4ksan/goose-core@v0.1.3`) owns pure-Goose byte,
 math, SWAR, JSON, UTF-8, and Slice-by-8 CRC32 primitives; `url::`
 (`Lemon4ksan/goose-url@v0.1.0`) owns WHATWG URL, IDNA, NFC, PSL DAFSA, IP/CIDR,
 and 3-tier SSRF primitives.
 
 ```goose
 import crypto from "SorinS/goose-crypto@v1.0.0";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import core;
 
@@ -377,7 +377,7 @@ fn hash_combine_u64(seed: u64, val: u64) -> u64
 Includes FNV-1a and WyHash64 non-cryptographic hashes (`core/math/hash.goose`)
 and the SWAR flat hash index (`core/math/flat_index.goose`). Checked/saturating
 arithmetic, endian codecs, bit helpers, and `WyRand` live in
-`Lemon4ksan/goose-core@v0.1.2`.
+`Lemon4ksan/goose-core@v0.1.3`.
 
 ### `core/time/`: Clocks, Durations & RFC Date Formatting
 

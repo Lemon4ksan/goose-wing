@@ -24,7 +24,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.time.gcra;
 
 // Shared immutable flood-control policy referenced by `const AirbrakePolicy&` (0 B per conn).

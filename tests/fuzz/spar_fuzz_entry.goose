@@ -17,7 +17,7 @@ namespace wing_spar_fuzz;
 import std;
 import os;
 import wing_spar from "../..";
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 
 namespace core = wing_core;
 namespace spar = wing_spar;

@@ -5,5 +5,5 @@
 namespace wing_spar;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import wing_spar;

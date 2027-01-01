@@ -16,7 +16,7 @@
 namespace wing_server_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import slice_pool;
 import core;
 import rfc.http;

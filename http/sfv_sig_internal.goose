@@ -13,7 +13,7 @@
 namespace wing_http_internal;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs_base;
 import core.crypto.base64;
 import http.sfv;

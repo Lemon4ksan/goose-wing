@@ -17,7 +17,7 @@
 namespace wing_http;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core;
 import .request;
 import .response;

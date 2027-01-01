@@ -18,7 +18,7 @@ Windows/macOS). On Windows, the portable binder sets `SO_REUSEADDR` rather than
 
 ```goose
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import url from "Lemon4ksan/goose-url@v0.1.0";
 import wing_h1 from "Lemon4ksan/goose-wing@v0.9.0";
 

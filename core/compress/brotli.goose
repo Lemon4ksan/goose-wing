@@ -14,7 +14,7 @@
 namespace wing_core;
 
 import std;
-import goose_core from "Lemon4ksan/goose-core@v0.1.2";
+import goose_core from "Lemon4ksan/goose-core@v0.1.3";
 import core.ufcs;
 import core.compress.deflate;
 import core.compress.brotli_dict;
