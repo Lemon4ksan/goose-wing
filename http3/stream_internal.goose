@@ -790,11 +790,14 @@ fn append_wt_payload_and_fin(
 
 // RFC 9297 / WebTransport: a server-initiated stream must reference an established
 // 2xx extended-CONNECT WebTransport session on this connection.
+inline fn wt_session_accepts_stream(s: const http3::StreamEntry&) -> bool {
+    return s.connect_tunnel_open || !s.headers_sent || !s.headers_received;
+}
+
 fn is_active_wt_session(conn: const http3::Connection&, session_id: u64) -> bool {
     for &s in conn.streams {
-        if s.stream_id == session_id && s.is_webtransport && s.headers_sent &&
-           s.headers_received && s.status_code >= 200 && s.status_code < 300 &&
-           s.state != http3::StreamState.Closed {
+        if s.stream_id == session_id && s.is_webtransport &&
+           s.state != http3::StreamState.Closed && wt_session_accepts_stream(s) {
             return true;
         }
     }

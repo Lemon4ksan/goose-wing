@@ -1704,7 +1704,7 @@ manually.
 
 ## h3-wt-bidi-preamble
 
-- [http3/stream_internal.goose:820](../../http3/stream_internal.goose#L820) (`handle_webtransport_bidi_stream_data`):
+- [http3/stream_internal.goose:823](../../http3/stream_internal.goose#L823) (`handle_webtransport_bidi_stream_data`):
   Decodes the WebTransport bidi preamble (0x41 || session_id) incrementally and
   delivers remaining bytes as application data (RFC 9297 / WebTransport).
 

@@ -197,6 +197,15 @@ fn test_http3_webtransport_bidi_session_validation() {
         cli, sid, "https", "example.com", "/wt", "webtransport", empty_h, false, req_frame,
     ));
 
+    // A server stream may arrive before the CONNECT response; pending sessions stay valid.
+    var wt_pending: u8[..32] = [];
+    assert(http3::encode_wt_bidi_stream_header(wt_pending, 0));
+    assert(wt_pending.try_append("hi"));
+    assert(http3::handle_stream_data(cli, 1, true, wt_pending[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(cli.state != http3::ConnState.Closed);
+    let s1, found1 = http3::find_stream_idx(cli, 1);
+    assert(found1 && s1 >= 0 && cli.streams[s1].received_body[..] == "hi");
+
     var resp_qpack: u8[..64] = [0x00, 0x00];
     http3::encode_qpack_field(resp_qpack, ":status", "200");
     var resp_frame: u8[..128] = [];
@@ -205,15 +214,15 @@ fn test_http3_webtransport_bidi_session_validation() {
 
     var wt_ok: u8[..32] = [];
     assert(http3::encode_wt_bidi_stream_header(wt_ok, 0));
-    assert(wt_ok.try_append("hi"));
-    assert(http3::handle_stream_data(cli, 1, true, wt_ok[..], false) == rfc::H3_ERR_NO_ERROR);
-    let s1, found1 = http3::find_stream_idx(cli, 1);
-    assert(found1 && s1 >= 0 && cli.streams[s1].received_body[..] == "hi");
+    assert(wt_ok.try_append("ok"));
+    assert(http3::handle_stream_data(cli, 5, true, wt_ok[..], false) == rfc::H3_ERR_NO_ERROR);
+    let s5, found5 = http3::find_stream_idx(cli, 5);
+    assert(found5 && s5 >= 0 && cli.streams[s5].received_body[..] == "ok");
 
     var wt_bad: u8[..32] = [];
     assert(http3::encode_wt_bidi_stream_header(wt_bad, 24));
     assert(wt_bad.try_append("x"));
-    let err_bad = http3::handle_stream_data(cli, 5, true, wt_bad[..], false);
+    let err_bad = http3::handle_stream_data(cli, 9, true, wt_bad[..], false);
     assert(err_bad != rfc::H3_ERR_NO_ERROR);
     print("H3_WEBTRANSPORT_BIDI_SESSION: OK\n");
 }
