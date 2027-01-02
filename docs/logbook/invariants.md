@@ -39,7 +39,7 @@ manually.
 - [spar/h1.goose:83](../../spar/h1.goose#L83) (`H1SendMode`):
   Delivered QuillView slices borrow caller input.data and s.quill.entries; both
   expire on the next h1_step() call on the same H1Conn.
-- [spar/h2.goose:149](../../spar/h2.goose#L149) (`H2Conn`):
+- [spar/h2.goose:150](../../spar/h2.goose#L150) (`H2Conn`):
   `H2Conn` owns fixed-size stream slots, HPACK tables, `hdr_accum`, `quill`, and
   `scratch`. Delivered `QuillView` slices expire on the next `h2_step()` call on
   this connection.
@@ -70,7 +70,7 @@ manually.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:706](../../spar/h2.goose#L706):
+- [spar/h2.goose:711](../../spar/h2.goose#L711):
   Flow control counts full DATA payload incl. padding.
 
 ## antipa-strict-8l

@@ -40,7 +40,7 @@ manually.
 
 - [core/time/airbrake.goose:88](../../core/time/airbrake.goose#L88) (`airbrake_note_cont`):
   increments `cont_count`; returns false once `max_cont` is reached.
-- [spar/h2.goose:662](../../spar/h2.goose#L662):
+- [spar/h2.goose:667](../../spar/h2.goose#L667):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
@@ -52,7 +52,7 @@ manually.
 
 - [core/time/airbrake.goose:113](../../core/time/airbrake.goose#L113) (`airbrake_check_ping`):
   charges one inbound non-ACK PING against `pol.ping_rule`.
-- [spar/h2.goose:852](../../spar/h2.goose#L852):
+- [spar/h2.goose:857](../../spar/h2.goose#L857):
   GCRA rate/burst cap on inbound non-ACK PING frames.
 
 ## CVE-2019-9515 Settings Flood
@@ -60,7 +60,7 @@ manually.
 - [core/time/airbrake.goose:118](../../core/time/airbrake.goose#L118) (`airbrake_check_settings`):
   charges one inbound non-ACK SETTINGS against `pol.settings_rule`. Avoids
   monotonic pending-control counters that lock out long connections.
-- [spar/h2.goose:448](../../spar/h2.goose#L448):
+- [spar/h2.goose:449](../../spar/h2.goose#L449):
   GCRA cap on inbound non-ACK SETTINGS frames.
 
 ## CVE-2019-9518 Empty Frames
@@ -68,12 +68,12 @@ manually.
 - [core/time/airbrake.goose:95](../../core/time/airbrake.goose#L95) (`airbrake_note_empty`):
   caps consecutive empty non-FIN DATA frames; resets the streak on any non-empty
   frame.
-- [spar/h2.goose:724](../../spar/h2.goose#L724):
+- [spar/h2.goose:729](../../spar/h2.goose#L729):
   cap consecutive empty non-FIN DATA frames.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/h2.goose:781](../../spar/h2.goose#L781):
+- [spar/h2.goose:786](../../spar/h2.goose#L786):
   continuous GCRA cap on inbound RST_STREAM frames.
 
 ## CVE-2023-44487 Rapid Reset / CVE-2025-8671 MadeYouReset
@@ -84,7 +84,7 @@ manually.
 
 ## CVE-2025-8671 MadeYouReset
 
-- [spar/h2.goose:341](../../spar/h2.goose#L341) (`h2_reject_stream`):
+- [spar/h2.goose:342](../../spar/h2.goose#L342) (`h2_reject_stream`):
   peer-triggered stream rejects share `rst_rule` with inbound RST_STREAM so
   forced server resets cannot bypass the Rapid Reset GCRA budget.
 
@@ -149,7 +149,7 @@ manually.
 
 - [core/time/airbrake.goose:142](../../core/time/airbrake.goose#L142) (`airbrake_check_prio_update`):
   charges one inbound PRIORITY or PRIORITY_UPDATE frame.
-- [spar/h2.goose:877](../../spar/h2.goose#L877):
+- [spar/h2.goose:882](../../spar/h2.goose#L882):
   GCRA rate/burst cap on inbound PRIORITY frames.
 
 ## PartialBatch
@@ -192,7 +192,7 @@ manually.
 
 - [core/time/airbrake.goose:128](../../core/time/airbrake.goose#L128) (`airbrake_check_tiny_data`):
   charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
-- [spar/h2.goose:730](../../spar/h2.goose#L730):
+- [spar/h2.goose:735](../../spar/h2.goose#L735):
   GCRA cap on non-FIN DATA frames smaller than threshold.
 
 ## WsUpgradeOrigin
@@ -1398,7 +1398,7 @@ manually.
 
 ## h2-head-no-body
 
-- [spar/h2.goose:486](../../spar/h2.goose#L486) (`h2_validate_headers_body_state`):
+- [spar/h2.goose:491](../../spar/h2.goose#L491) (`h2_validate_headers_body_state`):
   RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1 forbid a response body
   for HEAD/204/205/304/1xx; keep Content-Length metadata but expect zero bytes.
 
@@ -1704,7 +1704,7 @@ manually.
 
 ## h3-wt-bidi-preamble
 
-- [http3/stream_internal.goose:817](../../http3/stream_internal.goose#L817) (`handle_webtransport_bidi_stream_data`):
+- [http3/stream_internal.goose:820](../../http3/stream_internal.goose#L820) (`handle_webtransport_bidi_stream_data`):
   Decodes the WebTransport bidi preamble (0x41 || session_id) incrementally and
   delivers remaining bytes as application data (RFC 9297 / WebTransport).
 

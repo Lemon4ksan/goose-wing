@@ -7,6 +7,8 @@ def MAX_H2_STREAMS : Int64 := 16
 
 def H2_DEFAULT_WINDOW : Int64 := 65535
 
+def H2_SF_REQ_CONNECT : UInt8 := Hiss.shl 1 3
+
 def H2_SF_REQ_HEAD : UInt8 := Hiss.shl 1 2
 
 def H2_HF_TRAILER : UInt8 := 0x80
@@ -207,6 +209,8 @@ def h2_response_has_no_body (s : H2Conn) (st : H2Stream) (is_interim : Bool) : B
   if s.role != Role.Client then
     return false
   let sc := s.quill.status_code
+  if (((st.flags &&& H2_SF_REQ_CONNECT) != 0) && (sc >= 200)) && (sc < 300) then
+    return false
   return ((((st.flags &&& H2_SF_REQ_HEAD) != 0) || (sc == 204)) || (sc == 205)) || (sc == 304)
 
 def h2_validate_headers_body_state (s : H2Conn) (st : H2Stream) (hdr_flags : UInt8) : ProtoError × H2Stream := Id.run do
@@ -222,8 +226,7 @@ def h2_validate_headers_body_state (s : H2Conn) (st : H2Stream) (hdr_flags : UIn
   if bodyless then
     st := { st with cl_rem := 0 }
   else
-    if s.quill.cl_val >= 0 then
-      st := { st with cl_rem := s.quill.cl_val }
+    st := { st with cl_rem := s.quill.cl_val }
   if !(!(end_s && (st.cl_rem > 0))) then
     return (ProtoError.ProtocolError, st)
   if !is_interim then

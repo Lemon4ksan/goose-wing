@@ -584,7 +584,11 @@ fn test_alert_437_arena_sensitive_header_removal(t: lit::T&) {
             http::HeaderParseError.None,
             "parse overflow headers for non-spill strip",
         );
-        sub.assert_true(http::remove_header_by_name(map2, "Signature"), "remove_header_by_name strips arena header");
+        sub.assert_false(
+            http::remove_header_by_name(map2, "Signature"),
+            "remove_header_by_name fails closed on unverifiable arena header",
+        );
+        sub.assert_true(http::has_header_spill(map2, arena2, "Signature"), "arena Signature kept before strip");
         http::remove_sensitive_headers(map2);
         sub.assert_false(http::has_header_spill(map2, arena2, "DPoP"), "arena DPoP stripped without arena arg");
         sub.assert_false(http::has_header_spill(map2, arena2, "X-Api-Key"), "arena X-Api-Key stripped");

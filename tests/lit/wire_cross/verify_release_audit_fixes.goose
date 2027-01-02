@@ -114,6 +114,32 @@ fn test_http3_205_has_no_content() {
     print("H3_205_NO_CONTENT: OK\n");
 }
 
+fn test_http3_connect_205_tunnel_allows_data() {
+    let settings = rfc::H3Settings { .. };
+    var cli = http3::new_client_connection(settings);
+    defer http3::close_connection(cli);
+    let sid, ok = http3::open_request_stream(cli);
+    assert(ok);
+    var req_out: u8[..512] = [];
+    var empty_h = http::HeaderMap { .. };
+    assert(http3::send_extended_connect_request(
+        cli, sid, "https", "example.com", "/tunnel", "websocket", empty_h, false, req_out,
+    ));
+    var resp_qpack: u8[..64] = [0x00, 0x00];
+    http3::encode_qpack_field(resp_qpack, ":status", "205");
+    var resp_frame: u8[..128] = [];
+    assert(http3::encode_headers_frame(resp_frame, resp_qpack[..]));
+    assert(http3::handle_stream_data(cli, sid, true, resp_frame[..], false) == rfc::H3_ERR_NO_ERROR);
+    let s_idx, found = http3::find_stream_idx(cli, sid);
+    assert(found && s_idx >= 0 && cli.streams[s_idx].connect_tunnel_open);
+
+    var data_frame: u8[..32] = [];
+    assert(http3::encode_data_frame(data_frame, "tun"));
+    assert(http3::handle_stream_data(cli, sid, true, data_frame[..], false) == rfc::H3_ERR_NO_ERROR);
+    assert(cli.streams[s_idx].received_body[..] == "tun");
+    print("H3_CONNECT_205_TUNNEL: OK\n");
+}
+
 fn test_client_repr_digest_covers_encoded_bytes() {
     var gz: u8[>..] = [];
     assert(core::gzip_compress("repr-digest-payload", gz));
@@ -224,6 +250,7 @@ fn test_etag_altsvc_and_header_remove() {
 fn main() {
     test_http3_qpack_ric_peer_capacity();
     test_http3_205_has_no_content();
+    test_http3_connect_205_tunnel_allows_data();
     test_client_repr_digest_covers_encoded_bytes();
     test_http3_webtransport_bidi_session_validation();
     test_etag_altsvc_and_header_remove();

@@ -470,6 +470,8 @@ def is_valid_push_promise_id (conn : Connection) (push_id : UInt64) : Bool := Id
 def is_h3_data_allowed (stream : StreamEntry) : Res Bool := do
   if (!stream.headers_received) || stream.trailers_received then
     return false
+  if stream.connect_tunnel_open then
+    return true
   let sc := stream.status_code
   if (((sc == 204) || (sc == 205)) || (sc == 304)) || ((sc >= 100) && (sc < 200)) then
     return false

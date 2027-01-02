@@ -752,6 +752,9 @@ fn is_h3_data_allowed(stream: const http3::StreamEntry&) -> bool {
     if !stream.headers_received || stream.trailers_received {
         return false;
     }
+    if stream.connect_tunnel_open {
+        return true;
+    }
     let sc = stream.status_code;
     if sc == 204 || sc == 205 || sc == 304 || (sc >= 100 && sc < 200) {
         return false;

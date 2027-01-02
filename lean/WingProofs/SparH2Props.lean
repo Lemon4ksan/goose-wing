@@ -64,13 +64,15 @@ theorem h2_response_has_no_body_interim_true (s : H2Conn) (st : H2Stream) :
 
 theorem h2_response_has_no_body_client_304_or_head (s : H2Conn) (st : H2Stream)
     (hr : s.role = Role.Client)
+    (hconn : (st.flags &&& H2_SF_REQ_CONNECT) = 0)
     (h : (st.flags &&& H2_SF_REQ_HEAD) ≠ 0 ∨ s.quill.status_code = 304) :
     h2_response_has_no_body s st false = true := by
   unfold h2_response_has_no_body
+  have hc : ((st.flags &&& H2_SF_REQ_CONNECT) != 0) = false := by rw [hconn]; rfl
   rcases h with hhead | h304
   · have hb : ((st.flags &&& H2_SF_REQ_HEAD) != 0) = true := bne_iff_ne.mpr hhead
-    simp [hr, hb, Id.run, pure, Pure.pure]
-  · simp [hr, h304, Id.run, pure, Pure.pure]
+    simp [hr, hc, hb, Id.run, pure, Pure.pure]
+  · simp [hr, hc, h304, Id.run, pure, Pure.pure]
 
 theorem h2_validate_headers_body_state_trailer_cl_mismatch (s : H2Conn) (st : H2Stream)
     (hdr_flags : UInt8) (htr : (hdr_flags &&& H2_HF_TRAILER) ≠ 0) (hcl : st.cl_rem > 0) :

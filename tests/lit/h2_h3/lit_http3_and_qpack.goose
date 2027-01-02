@@ -279,12 +279,25 @@ fn test_server_initiated_bidi_stream_rejection(conn: http3::Connection&, setting
     let wt_settings = rfc::H3Settings { enable_webtransport: 1, .. };
     conn = http3::new_client_connection(wt_settings);
     conn.peer_settings = wt_settings;
+    let wt_sid, wt_ok = http3::open_request_stream(conn);
+    assert(wt_ok && wt_sid == 0);
+    var wt_req: u8[..512] = [];
+    var wt_empty_h = http::HeaderMap { .. };
+    assert(http3::send_extended_connect_request(
+        conn, wt_sid, "https", "example.com", "/wt", "webtransport", wt_empty_h, false, wt_req,
+    ));
+    var wt_resp_qpack: u8[..64] = [0x00, 0x00];
+    http3::encode_qpack_field(wt_resp_qpack, ":status", "200");
+    var wt_resp_frame: u8[..128] = [];
+    assert(http3::encode_headers_frame(wt_resp_frame, wt_resp_qpack[..]));
+    assert(http3::handle_stream_data(conn, wt_sid, true, wt_resp_frame[..], false) ==
+        rfc::H3_ERR_NO_ERROR);
     let err_wt = http3::handle_stream_data(conn, 1, true, "", false);
     assert(err_wt == rfc::H3_ERR_NO_ERROR);
-    assert(conn.streams.len == 1);
+    assert(conn.streams.len == 2);
     let wt_stream: u8[4] = [0x40, 0x41, 0x00, 0x00];
     assert(http3::handle_stream_data(conn, 1, true, wt_stream[..], true) == rfc::H3_ERR_NO_ERROR);
-    assert(conn.streams[0].received_body.len == 1 && conn.streams[0].wt_preamble_ready);
+    assert(conn.streams[1].received_body.len == 1 && conn.streams[1].wt_preamble_ready);
     http3::close_connection(conn);
 
     // RFC 9114 §6.2: Split unidirectional stream type varint is buffered across chunks.
