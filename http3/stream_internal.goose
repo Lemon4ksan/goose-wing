@@ -794,12 +794,18 @@ inline fn wt_session_accepts_stream(s: const http3::StreamEntry&) -> bool {
     return s.connect_tunnel_open || !s.headers_sent || !s.headers_received;
 }
 
+inline fn wt_session_stream_matches(s: const http3::StreamEntry&, session_id: u64) -> bool {
+    return s.stream_id == session_id && s.kind == http3::StreamKind.Request &&
+        s.req_method[..] == "CONNECT" && s.is_webtransport &&
+        s.state != http3::StreamState.Closed && wt_session_accepts_stream(s);
+}
+
 fn is_active_wt_session(conn: const http3::Connection&, session_id: u64) -> bool {
+    // Client-initiated bidirectional streams have low bits 0; server WT bidi streams
+    // cannot name themselves or another server stream as a session.
+    guard (session_id & 0x03) == 0 else { return false; }
     for &s in conn.streams {
-        if s.stream_id == session_id && s.is_webtransport &&
-           s.state != http3::StreamState.Closed && wt_session_accepts_stream(s) {
-            return true;
-        }
+        if wt_session_stream_matches(s, session_id) { return true; }
     }
     return false;
 }

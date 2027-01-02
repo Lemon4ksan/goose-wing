@@ -220,10 +220,25 @@ fn test_http3_webtransport_bidi_session_validation() {
     assert(found5 && s5 >= 0 && cli.streams[s5].received_body[..] == "ok");
 
     var wt_bad: u8[..32] = [];
-    assert(http3::encode_wt_bidi_stream_header(wt_bad, 24));
+    assert(http3::encode_wt_bidi_stream_header(wt_bad, 9));
     assert(wt_bad.try_append("x"));
     let err_bad = http3::handle_stream_data(cli, 9, true, wt_bad[..], false);
     assert(err_bad != rfc::H3_ERR_NO_ERROR);
+
+    var cli2 = http3::new_client_connection(settings);
+    defer http3::close_connection(cli2);
+    cli2.peer_settings = settings;
+    cli2.peer_settings_received = true;
+    let sid2, ok2 = http3::open_request_stream(cli2);
+    assert(ok2 && sid2 == 0);
+    var req2: u8[..512] = [];
+    assert(http3::send_extended_connect_request(
+        cli2, sid2, "https", "example.com", "/wt2", "webtransport", empty_h, false, req2,
+    ));
+    var wt_unknown: u8[..32] = [];
+    assert(http3::encode_wt_bidi_stream_header(wt_unknown, 24));
+    assert(wt_unknown.try_append("x"));
+    assert(http3::handle_stream_data(cli2, 5, true, wt_unknown[..], false) != rfc::H3_ERR_NO_ERROR);
     print("H3_WEBTRANSPORT_BIDI_SESSION: OK\n");
 }
 
