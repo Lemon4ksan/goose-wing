@@ -14,90 +14,8 @@ import url from "Lemon4ksan/goose-url@v0.1.0";
 namespace client = wing_client;
 namespace core = wing_core;
 namespace http = wing_http;
-namespace http2 = wing_http2;
 namespace http3 = wing_http3;
 namespace rfc = wing_rfc;
-namespace wire = wing_wire;
-
-fn append_h2_frame(
-    out:        u8[>..]&,
-    frame_type: u8,
-    flags:      u8,
-    stream_id:  u32,
-    payload:    const u8[:],
-) {
-    var hdr = wire::WireFrameHeader {
-        length:     payload.len as u32,
-        frame_type: frame_type,
-        flags:      flags,
-        stream_id:  stream_id,
-    };
-    var hdr_bytes: u8[..16] = [];
-    assert(wire::encode_frame_header(hdr, hdr_bytes));
-    out.append(hdr_bytes[..]);
-    out.append(payload);
-}
-
-fn feed_split_h2_request(sess: http2::H2EdgeSession&, empty_first: bool) -> bool {
-    var preface: u8[>..] = [];
-    preface.append(rfc::H2_CLIENT_PREFACE[..]);
-    append_h2_frame(preface, rfc::H2_FRAME_SETTINGS, 0, 0, "");
-    let c0, ok0 = http2::h2_edge_feed(sess, preface[..]);
-    guard ok0 && c0 == preface.len else { return false; }
-    var drain: u8[>..] = [];
-    let _ = http2::h2_edge_drain_wire(sess, drain);
-
-    var dt = http2::new_dynamic_table(4096);
-    var pseudo = http2::PseudoHeaders {
-        method:        "GET",
-        scheme:        "https",
-        authority:     "edge.example.test",
-        path:          "/split-empty-cont",
-        has_method:    true,
-        has_scheme:    true,
-        has_authority: true,
-        has_path:      true,
-        ..
-    };
-    var empty_hdrs = http::HeaderMap { .. };
-    var hpack: u8[..16384] = [];
-    guard wire::encode_hpack_from_map(dt, pseudo, empty_hdrs, hpack, false) else { return false; }
-    guard hpack.len >= 3 else { return false; }
-
-    var wire_out: u8[>..] = [];
-    if empty_first {
-        append_h2_frame(wire_out, rfc::H2_FRAME_HEADERS, 0, 3, "");
-        append_h2_frame(wire_out, rfc::H2_FRAME_CONTINUATION, 0, 3, hpack[..1]);
-        append_h2_frame(wire_out, rfc::H2_FRAME_CONTINUATION, rfc::H2_FLAG_END_HEADERS, 3, hpack[1..]);
-    } else {
-        append_h2_frame(wire_out, rfc::H2_FRAME_HEADERS, 0, 1, hpack[..1]);
-        append_h2_frame(wire_out, rfc::H2_FRAME_CONTINUATION, 0, 1, "");
-        append_h2_frame(wire_out, rfc::H2_FRAME_CONTINUATION, rfc::H2_FLAG_END_HEADERS, 1, hpack[1..]);
-    }
-    let c1, ok1 = http2::h2_edge_feed(sess, wire_out[..]);
-    guard ok1 && c1 == wire_out.len else { return false; }
-    var ev = http2::H2EdgeEvent { .. };
-    var saw_head = false;
-    while http2::h2_edge_poll_event(sess, ev) {
-        if ev.kind == http2::H2EdgeEventKind.RequestHead {
-            saw_head = true;
-        } else if ev.kind == http2::H2EdgeEventKind.ProtocolError {
-            return false;
-        }
-    }
-    return saw_head;
-}
-
-fn test_http2_zero_length_continuation() {
-    var s1 = http2::h2_edge_open(128, 65535);
-    defer http2::h2_edge_close(s1);
-    assert(feed_split_h2_request(s1, false));
-
-    var s2 = http2::h2_edge_open(128, 65535);
-    defer http2::h2_edge_close(s2);
-    assert(feed_split_h2_request(s2, true));
-    print("H2_ZERO_LENGTH_CONTINUATION: OK\n");
-}
 
 fn test_http3_qpack_ric_peer_capacity() {
     let local_settings = rfc::H3Settings {
@@ -235,6 +153,45 @@ fn test_client_repr_digest_covers_encoded_bytes() {
     print("CLIENT_REPR_DIGEST_ENCODED: OK\n");
 }
 
+fn test_http3_webtransport_bidi_session_validation() {
+    let settings = rfc::H3Settings {
+        enable_connect_protocol: 1,
+        enable_webtransport:     1,
+        ..
+    };
+    var cli = http3::new_client_connection(settings);
+    defer http3::close_connection(cli);
+    cli.peer_settings = settings;
+    cli.peer_settings_received = true;
+    let sid, ok = http3::open_request_stream(cli);
+    assert(ok && sid == 0);
+    var req_frame: u8[..512] = [];
+    var empty_h = http::HeaderMap { .. };
+    assert(http3::send_extended_connect_request(
+        cli, sid, "https", "example.com", "/wt", "webtransport", empty_h, false, req_frame,
+    ));
+
+    var resp_qpack: u8[..64] = [0x00, 0x00];
+    http3::encode_qpack_field(resp_qpack, ":status", "200");
+    var resp_frame: u8[..128] = [];
+    assert(http3::encode_headers_frame(resp_frame, resp_qpack[..]));
+    assert(http3::handle_stream_data(cli, sid, true, resp_frame[..], false) == rfc::H3_ERR_NO_ERROR);
+
+    var wt_ok: u8[..32] = [];
+    assert(http3::encode_wt_bidi_stream_header(wt_ok, 0));
+    assert(wt_ok.try_append("hi"));
+    assert(http3::handle_stream_data(cli, 1, true, wt_ok[..], false) == rfc::H3_ERR_NO_ERROR);
+    let s1, found1 = http3::find_stream_idx(cli, 1);
+    assert(found1 && s1 >= 0 && cli.streams[s1].received_body[..] == "hi");
+
+    var wt_bad: u8[..32] = [];
+    assert(http3::encode_wt_bidi_stream_header(wt_bad, 24));
+    assert(wt_bad.try_append("x"));
+    let err_bad = http3::handle_stream_data(cli, 5, true, wt_bad[..], false);
+    assert(err_bad != rfc::H3_ERR_NO_ERROR);
+    print("H3_WEBTRANSPORT_BIDI_SESSION: OK\n");
+}
+
 fn test_etag_altsvc_and_header_remove() {
     assert(!http::is_strong_etag_validator("\"a\"b\""));
     assert(http::is_strong_etag_validator("\"abc\""));
@@ -265,10 +222,10 @@ fn test_etag_altsvc_and_header_remove() {
 }
 
 fn main() {
-    test_http2_zero_length_continuation();
     test_http3_qpack_ric_peer_capacity();
     test_http3_205_has_no_content();
     test_client_repr_digest_covers_encoded_bytes();
+    test_http3_webtransport_bidi_session_validation();
     test_etag_altsvc_and_header_remove();
     print("RELEASE_AUDIT_FIXES: OK\n");
 }

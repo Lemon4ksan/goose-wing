@@ -785,6 +785,35 @@ fn append_wt_payload_and_fin(
     return rfc::H3_ERR_NO_ERROR;
 }
 
+// RFC 9297 / WebTransport: a server-initiated stream must reference an established
+// 2xx extended-CONNECT WebTransport session on this connection.
+fn is_active_wt_session(conn: const http3::Connection&, session_id: u64) -> bool {
+    for &s in conn.streams {
+        if s.stream_id == session_id && s.is_webtransport && s.headers_sent &&
+           s.headers_received && s.status_code >= 200 && s.status_code < 300 &&
+           s.state != http3::StreamState.Closed {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn validate_wt_bidi_stream_state(
+    conn:         http3::Connection&,
+    s_idx:        i32,
+    sid:          u64,
+    consumed_new: i64,
+    data_len:     i64,
+) -> u64 {
+    guard consumed_new >= 0 && consumed_new <= data_len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
+    }
+    guard is_active_wt_session(conn, sid) else {
+        return fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_STREAM_CREATION);
+    }
+    return rfc::H3_ERR_NO_ERROR;
+}
+
 // Defense(h3-wt-bidi-preamble): Decodes the WebTransport bidi preamble (0x41 || session_id)
 // incrementally and delivers remaining bytes as application data (RFC 9297 / WebTransport).
 fn handle_webtransport_bidi_stream_data(
@@ -817,13 +846,15 @@ fn handle_webtransport_bidi_stream_data(
         return rfc::H3_ERR_NO_ERROR;
     }
     let consumed_new = idx - old_len;
-    guard consumed_new >= 0 && consumed_new <= data.len else {
-        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
-    };
+    let state_err = validate_wt_bidi_stream_state(
+        conn, s_idx, sid, consumed_new, data.len,
+    );
+    guard state_err == rfc::H3_ERR_NO_ERROR else { return state_err; };
     st.wt_session_id = sid;
     st.wt_preamble_ready = true;
     st.rx_hdr_buf.clear();
-    return append_wt_payload_and_fin(conn, s_idx, data[consumed_new..], fin);
+    let rest_start = min(max(consumed_new, 0), data.len);
+    return append_wt_payload_and_fin(conn, s_idx, data[rest_start..], fin);
 }
 
 fn handle_server_wt_bidi_stream(

@@ -1364,7 +1364,7 @@ manually.
 
 ## h2-ctrl-flood
 
-- [http2/internal.goose:416](../../http2/internal.goose#L416) (`check_h2_control_frame_flood`):
+- [http2/internal.goose:424](../../http2/internal.goose#L424) (`check_h2_control_frame_flood`):
   Enforces both a millisecond TokenBucket and un-flushed pending ACK cap on
   non-ACK PING/SETTINGS frames so drained floods still emit
   GOAWAY(ENHANCE_YOUR_CALM) (CVE-2019-9512 / CVE-2019-9515).
@@ -1562,7 +1562,7 @@ manually.
 
 ## h2-tx-cleanup-o1
 
-- [http2/edge_session_ingress.goose:566](../../http2/edge_session_ingress.goose#L566) (`cleanup_inactive_stream_tx_queues`):
+- [http2/edge_session_ingress.goose:569](../../http2/edge_session_ingress.goose#L569) (`cleanup_inactive_stream_tx_queues`):
   Skips scanning all 128 stream TX queues when no stream closed during the
   frame; visits only newly cleared bits of active_stream_bitmap via ctz.
 
@@ -1704,7 +1704,7 @@ manually.
 
 ## h3-wt-bidi-preamble
 
-- [http3/stream_internal.goose:788](../../http3/stream_internal.goose#L788) (`handle_webtransport_bidi_stream_data`):
+- [http3/stream_internal.goose:817](../../http3/stream_internal.goose#L817) (`handle_webtransport_bidi_stream_data`):
   Decodes the WebTransport bidi preamble (0x41 || session_id) incrementally and
   delivers remaining bytes as application data (RFC 9297 / WebTransport).
 

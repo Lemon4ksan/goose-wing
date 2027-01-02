@@ -130,6 +130,10 @@ fn validate_h2_continuation_state(s: http2::Connection&, hdr: const http2::Frame
             return rfc::H2_ERR_PROTOCOL_ERROR, true;
         }
 
+        if hdr.length == 0 && (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0 {
+            return rfc::H2_ERR_PROTOCOL_ERROR, true;
+        }
+
         if now_ms > s.continuation_start_ms {
             let duration_ms = now_ms - s.continuation_start_ms;
             if duration_ms > s.max_header_block_duration_ms {
@@ -332,6 +336,10 @@ fn handle_h2_headers_frame_header(s: http2::Connection&, hdr: const http2::Frame
     guard rule_err == rfc::H2_ERR_NO_ERROR else { return rule_err; }
 
     guard hdr.stream_id != 0 else { return rfc::H2_ERR_PROTOCOL_ERROR; }
+
+    if hdr.length == 0 && (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0 {
+        return rfc::H2_ERR_PROTOCOL_ERROR;
+    }
 
     let hpack_len = calc_headers_hpack_len(hdr);
     if hpack_len > s.max_header_list_size || hpack_len > MAX_HEADER_BLOCK_SIZE_LIMIT {
