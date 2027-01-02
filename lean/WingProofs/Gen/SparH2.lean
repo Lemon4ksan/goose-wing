@@ -206,7 +206,8 @@ def h2_response_has_no_body (s : H2Conn) (st : H2Stream) (is_interim : Bool) : B
     return true
   if s.role != Role.Client then
     return false
-  return ((st.flags &&& H2_SF_REQ_HEAD) != 0) || (s.quill.status_code == 304)
+  let sc := s.quill.status_code
+  return ((((st.flags &&& H2_SF_REQ_HEAD) != 0) || (sc == 204)) || (sc == 205)) || (sc == 304)
 
 def h2_validate_headers_body_state (s : H2Conn) (st : H2Stream) (hdr_flags : UInt8) : ProtoError × H2Stream := Id.run do
   let mut st := st
@@ -218,8 +219,11 @@ def h2_validate_headers_body_state (s : H2Conn) (st : H2Stream) (hdr_flags : UIn
   if !(!(is_interim && end_s)) then
     return (ProtoError.ProtocolError, st)
   let bodyless := h2_response_has_no_body s st is_interim
-  if s.quill.cl_val >= 0 then
-    st := { st with cl_rem := (if bodyless then 0 else s.quill.cl_val) }
+  if bodyless then
+    st := { st with cl_rem := 0 }
+  else
+    if s.quill.cl_val >= 0 then
+      st := { st with cl_rem := s.quill.cl_val }
   if !(!(end_s && (st.cl_rem > 0))) then
     return (ProtoError.ProtocolError, st)
   if !is_interim then

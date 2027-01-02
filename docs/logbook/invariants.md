@@ -70,7 +70,7 @@ manually.
 
 ## RFC 9113 Section 6.9.1
 
-- [spar/h2.goose:703](../../spar/h2.goose#L703):
+- [spar/h2.goose:706](../../spar/h2.goose#L706):
   Flow control counts full DATA payload incl. padding.
 
 ## antipa-strict-8l
@@ -421,7 +421,7 @@ manually.
 
 ## header-304-merge-rollback
 
-- [http/headers.goose:2687](../../http/headers.goose#L2687) (`try_merge_with_headers_304`):
+- [http/headers.goose:2689](../../http/headers.goose#L2689) (`try_merge_with_headers_304`):
   Snapshots cached_headers and restores it if any replacement append fails
   capacity, so callers see the complete merged cache or the original. The first
   pass removes cached headers only for names supplied by mergeable 304 entries;

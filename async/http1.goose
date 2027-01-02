@@ -311,6 +311,26 @@ fn parse_h1_client_response_once(
     return body_st, total_consumed;
 }
 
+inline fn h1_status_is_interim(status: i32) -> bool {
+    return status >= rfc::STATUS_CONTINUE &&
+        status < rfc::STATUS_OK &&
+        status != rfc::STATUS_SWITCHING_PROTOCOLS;
+}
+
+inline fn h1_client_outcome_from_response(
+    res:      const http::Response&,
+    eof_seen: bool,
+) -> H1ClientRespOutcome {
+    let has_close = http::is_token_in_connection_header_map(res.headers, "close");
+    let h10_no_ka = res.protocol[..] == "HTTP/1.0" &&
+        !http::is_token_in_connection_header_map(res.headers, "keep-alive");
+    return H1ClientRespOutcome {
+        status:      H1ClientRespStatus.Complete,
+        ok_200:      res.status_code == HTTP_STATUS_OK,
+        close_after: eof_seen || has_close || h10_no_ka || res.status_code == rfc::STATUS_SWITCHING_PROTOCOLS,
+    };
+}
+
 // Consumes any leading interim `1xx` heads and one final HTTP/1.1 response from `c.rx`.
 // Distinguishes `Incomplete`, `Complete`, and `Malformed` without stalling on malformed bytes.
 fn try_consume_h1_client_response(
@@ -321,7 +341,7 @@ fn try_consume_h1_client_response(
     guard rx_b else { return H1ClientRespOutcome { status: H1ClientRespStatus.Malformed, .. }; }
     var out = H1ClientRespOutcome { status: H1ClientRespStatus.Malformed, .. };
     let eof_seen = c.eof;
-    for _ in MAX_H1_CLIENT_INTERIM_COUNT {
+    for _ in MAX_H1_CLIENT_INTERIM_COUNT + 1 {
         if rx_b.data.len == 0 {
             out.status = H1ClientRespStatus.Incomplete;
             break;
@@ -337,10 +357,7 @@ fn try_consume_h1_client_response(
             break;
         }
         rx_b.data.compact_wire_buffer(consumed);
-        let is_interim = res.status_code >= rfc::STATUS_CONTINUE &&
-            res.status_code < rfc::STATUS_OK &&
-            res.status_code != rfc::STATUS_SWITCHING_PROTOCOLS;
-        if is_interim {
+        if h1_status_is_interim(res.status_code) {
             interim_count = goose_core::add_sat_i64(interim_count, 1);
             guard interim_count <= MAX_H1_CLIENT_INTERIM_COUNT else {
                 out.status = H1ClientRespStatus.Malformed;
@@ -348,14 +365,7 @@ fn try_consume_h1_client_response(
             }
             continue;
         }
-        let has_close = http::is_token_in_connection_header_map(res.headers, "close");
-        let h10_no_ka = res.protocol[..] == "HTTP/1.0" &&
-            !http::is_token_in_connection_header_map(res.headers, "keep-alive");
-        out = H1ClientRespOutcome {
-            status:      H1ClientRespStatus.Complete,
-            ok_200:      res.status_code == HTTP_STATUS_OK,
-            close_after: eof_seen || has_close || h10_no_ka || res.status_code == rfc::STATUS_SWITCHING_PROTOCOLS,
-        };
+        out = h1_client_outcome_from_response(res, eof_seen);
         break;
     }
     if out.status == H1ClientRespStatus.Malformed {

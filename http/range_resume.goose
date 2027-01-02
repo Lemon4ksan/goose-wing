@@ -29,6 +29,11 @@ struct RangeResumeTracker {
     resumable:      bool      = false,
 }
 
+// RFC 9110 Section 8.8.3: etagc = %x21 / %x23-7E / obs-text (DQUOTE excluded).
+inline fn is_etagc(b: u8) -> bool {
+    return b == 0x21 || (b >= 0x23 && b <= 0x7E) || b >= 0x80;
+}
+
 // RFC 9110 Section 8.8.3: ETag - validates non-empty strong entity-tag (`"..."`),
 // rejecting weak `W/` validators prohibited in byte-range `If-Match` preconditions.
 //
@@ -41,7 +46,7 @@ fn is_strong_etag_validator(etag: const u8[:]) -> bool {
     guard !clean.starts_with_fold("w/") else { return false; }
     guard clean[0] == '"' && clean[clean.len - 1] == '"' else { return false; }
     for b in clean[1..^1] {
-        guard goose_core::is_ascii_vchar(b) || b >= 0x80 else { return false; }
+        guard is_etagc(b) else { return false; }
     }
     return true;
 }

@@ -23,6 +23,7 @@
 // CHECK: SPAR_DST_S12_H2_RESP_META_OK
 // CHECK: SPAR_DST_S13_H1_CHUNK_EXT_OK
 // CHECK: SPAR_DST_S14_H1_CONNECT_TUNNEL_OK
+// CHECK: SPAR_DST_S15_H2_BODYLESS_DATA_OK
 // CHECK: SPAR_DST_ALL_OK
 
 import std;
@@ -1634,6 +1635,81 @@ fn test_s14_h1_connect_tunnel() -> bool {
     return cli_c == r_eof.tx_len && ok_eof;
 }
 
+fn check_spar_h2_bodyless_data(
+    method: const u8[:],
+    path:   const u8[:],
+    status: const u8[:],
+) -> bool {
+    var cli = spar::H2Conn { role: spar::Role.Client, .. };
+    var srv = spar::H2Conn { role: spar::Role.Server, .. };
+    var out:  u8[20480] = [0; 20480];
+    var wire: u8[512]   = [0; 512];
+    guard h2_pair_handshake(cli, srv, out[..]) else { return false; }
+    let n1, ok1 = cli_encode_req(cli, 1, method, path, true, "", "", wire[..], out[..]);
+    guard ok1 && n1 > 0 else { return false; }
+    var c: i64 = 0;
+    let req_eff = spar::h2_step(
+        srv, spar::Input.Bytes { data: wire[..n1], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let got_req = match req_eff {
+        Deliver d => match d.ev {
+            Headers h => h.stream_id == 1 && h.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard got_req else { return false; }
+
+    var rq = spar::Quill { .. };
+    var rsc: u8[..16384] = [];
+    guard spar::tunnel_push_hdr(rq, rsc, ":status", status, true) else { return false; }
+    let rv = spar::quill_view(rq, "", rsc[..]);
+    let nr, okr = copy_send_eff(
+        spar::h2_step(
+            srv, spar::Input.SendHead { stream_id: 1, view: rv, end_stream: false },
+            c, out[..], DST_BASE_NS,
+        ),
+        wire[..],
+    );
+    guard okr && nr > 0 else { return false; }
+    let hdr_eff = spar::h2_step(
+        cli, spar::Input.Bytes { data: wire[..nr], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    let got_hdr = match hdr_eff {
+        Deliver d => match d.ev {
+            Headers h => h.stream_id == 1 && !h.end_stream,
+            _ => false,
+        },
+        _ => false,
+    };
+    guard got_hdr else { return false; }
+
+    var dwire: u8[64] = [0; 64];
+    let nd, okd = copy_send_eff(
+        spar::h2_step(
+            srv, spar::Input.SendData { stream_id: 1, data: "x", end_stream: false },
+            c, out[..], DST_BASE_NS,
+        ),
+        dwire[..],
+    );
+    guard okd && nd > 0 else { return false; }
+    let dat_eff = spar::h2_step(
+        cli, spar::Input.Bytes { data: dwire[..nd], eof: false }, c, out[..], DST_BASE_NS,
+    );
+    return match dat_eff {
+        Send s => s.data.len == 13 && s.data[3] == spar::H2_FRAME_RST_STREAM &&
+            s.data[12] == (spar::H2_ERR_PROTOCOL_ERROR as u8),
+        _ => false,
+    };
+}
+
+fn test_s15_h2_bodyless_data() -> bool {
+    return check_spar_h2_bodyless_data("HEAD", "/", "200") &&
+        check_spar_h2_bodyless_data("GET", "/x", "204") &&
+        check_spar_h2_bodyless_data("GET", "/y", "205") &&
+        check_spar_h2_bodyless_data("GET", "/z", "304");
+}
+
 fn main() {
     let ok = spar::run_spar_dst_suite(0x5A17C0FFEE123456);
     assert(ok);
@@ -1663,6 +1739,8 @@ fn main() {
     if ok13 { print("SPAR_DST_S13_H1_CHUNK_EXT_OK\n"); }
     let ok14 = test_s14_h1_connect_tunnel();
     if ok14 { print("SPAR_DST_S14_H1_CONNECT_TUNNEL_OK\n"); }
-    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10 && ok11 && ok12 && ok13 && ok14);
+    let ok15 = test_s15_h2_bodyless_data();
+    if ok15 { print("SPAR_DST_S15_H2_BODYLESS_DATA_OK\n"); }
+    assert(ok7 && ok8 && ok9 && ok9b && ok9c && ok9d && ok9e && ok9f && ok10 && ok11 && ok12 && ok13 && ok14 && ok15);
     print("SPAR_DST_ALL_OK\n");
 }

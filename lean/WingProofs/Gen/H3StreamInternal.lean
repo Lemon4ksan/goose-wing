@@ -471,7 +471,7 @@ def is_h3_data_allowed (stream : StreamEntry) : Res Bool := do
   if (!stream.headers_received) || stream.trailers_received then
     return false
   let sc := stream.status_code
-  if ((sc == 204) || (sc == 304)) || ((sc >= 100) && (sc < 200)) then
+  if (((sc == 204) || (sc == 205)) || (sc == 304)) || ((sc >= 100) && (sc < 200)) then
     return false
   let _h0 ← if sc > 0 then do
     let _h1 ← Hiss.slice (stream.req_method) (0) (Hiss.len (stream.req_method))

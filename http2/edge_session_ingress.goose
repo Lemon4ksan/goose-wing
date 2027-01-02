@@ -346,9 +346,6 @@ fn step_refused_continuation(
     if hdr.frame_type != rfc::H2_FRAME_CONTINUATION || hdr.stream_id != slot.refused_cont_stream_id {
         return fail_edge_connection(slot, rfc::H2_ERR_PROTOCOL_ERROR);
     }
-    if hdr.length == 0 && (hdr.flags & rfc::H2_FLAG_END_HEADERS) == 0 {
-        return fail_edge_connection(slot, rfc::H2_ERR_PROTOCOL_ERROR);
-    }
     if goose_core::sub_sat_u64(now_ms, slot.refused_cont_start_ms) > slot.conn.max_header_block_duration_ms {
         return fail_edge_connection(slot, rfc::H2_ERR_ENHANCE_YOUR_CALM);
     }

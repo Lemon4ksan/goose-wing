@@ -40,7 +40,7 @@ manually.
 
 - [core/time/airbrake.goose:88](../../core/time/airbrake.goose#L88) (`airbrake_note_cont`):
   increments `cont_count`; returns false once `max_cont` is reached.
-- [spar/h2.goose:659](../../spar/h2.goose#L659):
+- [spar/h2.goose:662](../../spar/h2.goose#L662):
   cap consecutive CONTINUATION frames per header block.
 
 ## CRIME/BREACH Compression Side Channel
@@ -52,7 +52,7 @@ manually.
 
 - [core/time/airbrake.goose:113](../../core/time/airbrake.goose#L113) (`airbrake_check_ping`):
   charges one inbound non-ACK PING against `pol.ping_rule`.
-- [spar/h2.goose:849](../../spar/h2.goose#L849):
+- [spar/h2.goose:852](../../spar/h2.goose#L852):
   GCRA rate/burst cap on inbound non-ACK PING frames.
 
 ## CVE-2019-9515 Settings Flood
@@ -68,12 +68,12 @@ manually.
 - [core/time/airbrake.goose:95](../../core/time/airbrake.goose#L95) (`airbrake_note_empty`):
   caps consecutive empty non-FIN DATA frames; resets the streak on any non-empty
   frame.
-- [spar/h2.goose:721](../../spar/h2.goose#L721):
+- [spar/h2.goose:724](../../spar/h2.goose#L724):
   cap consecutive empty non-FIN DATA frames.
 
 ## CVE-2023-44487 Rapid Reset
 
-- [spar/h2.goose:778](../../spar/h2.goose#L778):
+- [spar/h2.goose:781](../../spar/h2.goose#L781):
   continuous GCRA cap on inbound RST_STREAM frames.
 
 ## CVE-2023-44487 Rapid Reset / CVE-2025-8671 MadeYouReset
@@ -149,7 +149,7 @@ manually.
 
 - [core/time/airbrake.goose:142](../../core/time/airbrake.goose#L142) (`airbrake_check_prio_update`):
   charges one inbound PRIORITY or PRIORITY_UPDATE frame.
-- [spar/h2.goose:874](../../spar/h2.goose#L874):
+- [spar/h2.goose:877](../../spar/h2.goose#L877):
   GCRA rate/burst cap on inbound PRIORITY frames.
 
 ## PartialBatch
@@ -192,7 +192,7 @@ manually.
 
 - [core/time/airbrake.goose:128](../../core/time/airbrake.goose#L128) (`airbrake_check_tiny_data`):
   charges non-FIN DATA payloads smaller than `pol.tiny_data_threshold`.
-- [spar/h2.goose:727](../../spar/h2.goose#L727):
+- [spar/h2.goose:730](../../spar/h2.goose#L730):
   GCRA cap on non-FIN DATA frames smaller than threshold.
 
 ## WsUpgradeOrigin
@@ -1364,7 +1364,7 @@ manually.
 
 ## h2-ctrl-flood
 
-- [http2/internal.goose:424](../../http2/internal.goose#L424) (`check_h2_control_frame_flood`):
+- [http2/internal.goose:416](../../http2/internal.goose#L416) (`check_h2_control_frame_flood`):
   Enforces both a millisecond TokenBucket and un-flushed pending ACK cap on
   non-ACK PING/SETTINGS frames so drained floods still emit
   GOAWAY(ENHANCE_YOUR_CALM) (CVE-2019-9512 / CVE-2019-9515).
@@ -1398,9 +1398,9 @@ manually.
 
 ## h2-head-no-body
 
-- [spar/h2.goose:485](../../spar/h2.goose#L485) (`h2_validate_headers_body_state`):
+- [spar/h2.goose:486](../../spar/h2.goose#L486) (`h2_validate_headers_body_state`):
   RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1 forbid a response body
-  for HEAD/304/1xx; keep Content-Length metadata but expect zero bytes.
+  for HEAD/204/205/304/1xx; keep Content-Length metadata but expect zero bytes.
 
 ## h2-header-name-cap
 
@@ -1562,7 +1562,7 @@ manually.
 
 ## h2-tx-cleanup-o1
 
-- [http2/edge_session_ingress.goose:569](../../http2/edge_session_ingress.goose#L569) (`cleanup_inactive_stream_tx_queues`):
+- [http2/edge_session_ingress.goose:566](../../http2/edge_session_ingress.goose#L566) (`cleanup_inactive_stream_tx_queues`):
   Skips scanning all 128 stream TX queues when no stream closed during the
   frame; visits only newly cleared bits of active_stream_bitmap via ctz.
 
@@ -1710,7 +1710,7 @@ manually.
 
 ## h3-wt-server-bidi
 
-- [http3/connection.goose:573](../../http3/connection.goose#L573) (`get_or_create_bidi_stream`):
+- [http3/connection.goose:582](../../http3/connection.goose#L582) (`get_or_create_bidi_stream`):
   A client allocates peer-initiated WebTransport bidi streams only when both
   sides enabled WebTransport; other server bidi streams fail H3_STREAM_CREATION.
 
@@ -1733,6 +1733,12 @@ manually.
   Defers HEAD body suppression until after dispatch_egress_pipeline and
   PreSerialize; clearing res.body earlier breaks ETag, 304, and Content-Encoding
   (RFC 9110 Section 9.3.2).
+
+## header-arena-remove
+
+- [http/headers.goose:2036](../../http/headers.goose#L2036):
+  Without OverflowArena& the custom arena-backed name bytes cannot be verified;
+  do not remove on FNV-1a hash collision alone.
 
 ## header-arena-replace
 
@@ -2886,7 +2892,7 @@ manually.
 
 ## sensitive-header-strip
 
-- [http/headers.goose:2315](../../http/headers.goose#L2315) (`remove_sensitive_headers`):
+- [http/headers.goose:2317](../../http/headers.goose#L2317) (`remove_sensitive_headers`):
   Removes entries marked sensitive or matching the credential heuristic from
   stack entries, rewriting kept bytes through a zeroized scratch buffer. ARENA
   entries whose names live in spill_raw are checked by name_hash; skipping that
@@ -2894,7 +2900,7 @@ manually.
 
 ## sensitive-header-strip-arena
 
-- [http/headers.goose:2346](../../http/headers.goose#L2346) (`remove_sensitive_headers_spill`):
+- [http/headers.goose:2348](../../http/headers.goose#L2348) (`remove_sensitive_headers_spill`):
   Same strip across map.entries and arena.spill_entries, then compacts spill_raw
   and re-adds surviving spill names to bloom. Omitting bloom re-add hides kept
   spilled headers; failing to filter either table leaves credentials reachable.

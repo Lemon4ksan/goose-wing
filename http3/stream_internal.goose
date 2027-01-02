@@ -753,7 +753,7 @@ fn is_h3_data_allowed(stream: const http3::StreamEntry&) -> bool {
         return false;
     }
     let sc = stream.status_code;
-    if sc == 204 || sc == 304 || (sc >= 100 && sc < 200) {
+    if sc == 204 || sc == 205 || sc == 304 || (sc >= 100 && sc < 200) {
         return false;
     }
     if sc > 0 && stream.req_method[..] == "HEAD" {

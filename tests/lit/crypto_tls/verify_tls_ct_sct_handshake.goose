@@ -413,6 +413,37 @@ fn main() {
     assert(ok_emb);
     print("TLS_CT_EMBEDDED_PRECERT_PASS: OK");
 
+    // 7b. TLS-extension SCTs signed over a precertificate TBS (leaf contains an SCT extension
+    // whose embedded list is invalid) must verify like OCSP-delivered precert SCTs.
+    var emb_bad_list: u8[..1024] = [];
+    let fut_pair: const u8[:][2] = [sct_future[..], sct_future[..]];
+    assert(tls::encode_sct_list(fut_pair[..], emb_bad_list));
+    var emb_bad_oct: u8[..1040] = [];
+    der_wrap(rfc::ASN1_TAG_OCTET_STRING, emb_bad_list[..], emb_bad_oct);
+    var emb_bad_exts: u8[..1400] = [];
+    assert(emb_bad_exts.try_append(leaf_exts[..]));
+    encode_ext_entry(emb_bad_exts, rfc::OID_CT_PRECERT_SCTS[..], false, emb_bad_oct[..]);
+    var emb_bad_leaf_der: u8[..3072] = [];
+    var emb_bad_leaf_tbs: u8[..2048] = [];
+    encode_ed25519_cert_with_exts(
+        ca_seed, leaf_seed, "CT Test Root CA", "ct.example.test",
+        emb_bad_exts[..], emb_bad_leaf_der, emb_bad_leaf_tbs,
+    );
+    var precert_sct_a: u8[..256] = [];
+    var precert_sct_b: u8[..256] = [];
+    sign_test_sct(log_a_priv, log_a_spki[..], stripped_tbs[..], true, issuer_key_hash[..], valid_ts_ms, precert_sct_a);
+    sign_test_sct(log_b_priv, log_b_spki[..], stripped_tbs[..], true, issuer_key_hash[..], valid_ts_ms, precert_sct_b);
+    var precert_sct_list: u8[..1024] = [];
+    let precert_pair: const u8[:][2] = [precert_sct_a[..], precert_sct_b[..]];
+    assert(tls::encode_sct_list(precert_pair[..], precert_sct_list));
+
+    var srv_tls_precert = base_srv;
+    assert(srv_tls_precert.cert_der.try_set(emb_bad_leaf_der[..]));
+    assert(srv_tls_precert.stapled_sct_list.try_set(precert_sct_list[..]));
+    let ok_tls_precert, _ = run_pure_tls_handshake(base_cli, srv_tls_precert);
+    assert(ok_tls_precert);
+    print("TLS_CT_TLS_EXT_PRECERT_PASS: OK");
+
     // 8. Audit mode (CtPolicy.LogValid) accepts 0 SCTs without failing handshake
     var cli_audit = base_cli;
     cli_audit.ct_policy = tls::CtPolicy.LogValid;
@@ -429,4 +460,5 @@ fn main() {
 // CHECK: TLS_CT_TAMPERED_SIG_REJECTED: OK
 // CHECK: TLS_CT_FUTURE_TIMESTAMP_REJECTED: OK
 // CHECK: TLS_CT_EMBEDDED_PRECERT_PASS: OK
+// CHECK: TLS_CT_TLS_EXT_PRECERT_PASS: OK
 // CHECK: TLS_CT_LOG_VALID_AUDIT_PASS: OK

@@ -479,11 +479,12 @@ inline fn h2_status_is_interim(s: const H2Conn&) -> bool {
 inline fn h2_response_has_no_body(s: const H2Conn&, st: const H2Stream&, is_interim: bool) -> bool {
     if is_interim { return true; }
     if s.role != Role.Client { return false; }
-    return (st.flags & H2_SF_REQ_HEAD) != 0 || s.quill.status_code == 304;
+    let sc = s.quill.status_code;
+    return (st.flags & H2_SF_REQ_HEAD) != 0 || sc == 204 || sc == 205 || sc == 304;
 }
 
 // Defense(h2-head-no-body): RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1
-// forbid a response body for HEAD/304/1xx; keep Content-Length metadata but expect zero bytes.
+// forbid a response body for HEAD/204/205/304/1xx; keep Content-Length metadata but expect zero bytes.
 inline fn h2_validate_headers_body_state(
     s:         const H2Conn&,
     st:        H2Stream&,
@@ -497,8 +498,10 @@ inline fn h2_validate_headers_body_state(
     let is_interim = h2_status_is_interim(s);
     guard !(is_interim && end_s) else { return ProtoError.ProtocolError; }
     let bodyless = h2_response_has_no_body(s, st, is_interim);
-    if s.quill.cl_val >= 0 {
-        st.cl_rem = if bodyless { 0 } else { s.quill.cl_val };
+    if bodyless {
+        st.cl_rem = 0;
+    } else if s.quill.cl_val >= 0 {
+        st.cl_rem = s.quill.cl_val;
     }
     guard !(end_s && st.cl_rem > 0) else { return ProtoError.ProtocolError; }
     if !is_interim { st.flags |= H2_SF_RECV_HEAD; }

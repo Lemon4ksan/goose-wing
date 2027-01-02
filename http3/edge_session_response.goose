@@ -388,8 +388,12 @@ inline fn maybe_activate_edge_qpack_enc(slot: H3EdgeSlot&) {
         && slot.peer_settings.qpack_max_table_capacity > 0 else {
         return;
     }
-    let eff_cap = min(slot.peer_settings.qpack_max_table_capacity, slot.qpack_enc_table.max_capacity_bytes);
+    let peer_max = slot.peer_settings.qpack_max_table_capacity;
+    let eff_cap = min(peer_max, H3_EDGE_QPACK_DEFAULT_CAP);
     guard eff_cap > 0 else { return; }
+    // RFC 9204 Section 4.5.1.1: RIC FullRange uses the decoder's advertised max capacity,
+    // even when the encoder selects a smaller dynamic table capacity.
+    slot.qpack_enc_table.max_capacity_bytes = peer_max;
     let ub_idx = ensure_h3_uni_bufs(slot);
     guard ub_idx >= 0 && ub_idx < g_h3_edge_uni_bufs.len else { return; }
     if encode_qpack_set_capacity(

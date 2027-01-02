@@ -195,6 +195,25 @@ fn classify_route_priority(pattern: const u8[:]) -> u8 {
     return prio;
 }
 
+// Rejects catch-all wildcard segments that are followed by additional pattern segments.
+inline fn is_valid_route_pattern(pattern: const u8[:]) -> bool {
+    var pos: i64 = 0;
+    for _ in pattern.len {
+        guard pos >= 0 && pos < pattern.len else { break; }
+        let ps, pe = next_path_segment_bounds(pattern, pos);
+        guard ps >= 0 && ps <= pe && pe <= pattern.len else { return false; }
+        let _, _, is_wild = inspect_pattern_segment(pattern[ps..pe]);
+        if is_wild && pos < pattern.len {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline fn canonicalize_route_pattern(pattern: const u8[:], out: u8[..128]&) -> bool {
+    return canonicalize_path(pattern, out) && is_valid_route_pattern(out[..]);
+}
+
 // Registers a route pattern (`method`, `pattern`, `handler_id`, optional per-route `stage_mask`).
 fn add_route(
     router:     Router&,
@@ -208,7 +227,7 @@ fn add_route(
     }
     guard router.routes.len < MAX_H1_ROUTES else { return false; }
     var canon: u8[..128] = [];
-    guard canonicalize_path(pattern, canon) else { return false; }
+    guard canonicalize_route_pattern(pattern, canon) else { return false; }
     var entry = RouteEntry {
         handler_id: handler_id,
         stage_mask: stage_mask,
