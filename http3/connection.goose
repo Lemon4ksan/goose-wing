@@ -305,15 +305,24 @@ fn send_request_headers<B>(
 
 // Configures local QPACK dynamic table capacity from peer SETTINGS_QPACK_MAX_TABLE_CAPACITY
 // and emits the Set Dynamic Table Capacity instruction onto `conn.encoder_stream_buf` (RFC 9204 Section 4.3.1).
+// RFC 9204 Section 4.5.1.1: RIC arithmetic uses the peer's advertised maximum table
+// capacity, not the chosen local capacity and not our own decoder limit.
+inline fn qpack_encoder_max_capacity(conn: const Connection&, fallback: u64) -> u64 {
+    if conn.peer_settings_received {
+        return conn.peer_settings.qpack_max_table_capacity;
+    }
+    return fallback;
+}
+
 fn activate_qpack_dynamic_table(conn: Connection&, new_cap: u64) -> bool {
+    let peer_max = qpack_encoder_max_capacity(conn, new_cap);
     if !conn.local_qpack_enc_activated {
         conn.qpack_dec_table = conn.qpack_table;
         let max_blk = min(conn.local_settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;
-        conn.qpack_table = new_qpack_table(conn.local_settings.qpack_max_table_capacity, max_blk, 0);
+        conn.qpack_table = new_qpack_table(peer_max, max_blk, 0);
         conn.local_qpack_enc_activated = true;
-    }
-    if new_cap > conn.qpack_table.max_capacity_bytes {
-        conn.qpack_table.max_capacity_bytes = new_cap;
+    } else {
+        conn.qpack_table.max_capacity_bytes = peer_max;
     }
     if conn.peer_settings_received {
         conn.qpack_table.max_blocked = min(conn.peer_settings.qpack_blocked_streams, 0xFFFFFFFF) as u32;

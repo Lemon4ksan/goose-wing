@@ -2033,7 +2033,9 @@ fn entry_matches_for_remove(
         if wk_slot != 0xFF {
             return e.well_known_id == wk_slot;
         }
-        return e.name_hash == hname;
+        // Defense(header-arena-remove): Without OverflowArena& the custom arena-backed
+        // name bytes cannot be verified; do not remove on FNV-1a hash collision alone.
+        return false;
     }
     return entry_name(map, e).eq_ascii_fold(name);
 }

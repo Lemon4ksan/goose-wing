@@ -209,6 +209,10 @@ fn test_routing_query_and_middleware() {
     let p_404, _, _ = h1::parse_response_view(out[..], false);
     let nf_ok = ok_404 && p_404.status_code == 404;
 
+    var bad_wild_router = h1::Router { .. };
+    assert(!h1::add_route(bad_wild_router, "GET", "/files/*rest/meta", 9));
+    assert(!h1::add_route(bad_wild_router, "GET", "/files/{*rest}/meta", 10));
+
     // 4. Middleware short-circuit (401) + allowed with valid token + Abort verdict
     let r_denied = "GET /admin/secret HTTP/1.1\r\nHost: local\r\n\r\n";
     let calls_before = handler.calls;

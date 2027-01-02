@@ -467,6 +467,12 @@ fn stage_client_decompress(
     if strict_mode && has_cd && !http::verify_response_content_digest_spill(resp, arena) {
         return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
     }
+    // RFC 9530 Sections 2-3: both Content-Digest and Repr-Digest cover the encoded
+    // representation bytes, so Repr-Digest must be checked before content decoding.
+    let has_repr_digest = http::has_header_spill(resp, arena, rfc::HEADER_REPR_DIGEST);
+    if strict_mode && has_repr_digest && !http::verify_response_repr_digest_spill(resp, arena) {
+        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
+    }
 
     let enc = http::header_spill(resp, arena, "Content-Encoding");
     if enc.len > 0 {
@@ -487,10 +493,6 @@ fn stage_client_decompress(
         }
     }
 
-    let has_repr_digest = http::has_header_spill(resp, arena, rfc::HEADER_REPR_DIGEST);
-    if strict_mode && has_repr_digest && !http::verify_response_repr_digest_spill(resp, arena) {
-        return wire::StageVerdict.Abort { err_code: rfc::STATUS_BAD_GATEWAY };
-    }
     return wire::StageVerdict.Continue;
 }
 

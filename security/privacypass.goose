@@ -698,8 +698,10 @@ fn blind_rsa_finalize_token(
     state:     BlindRsaBlindState&,
     blind_sig: const u8[:],
 ) -> Token, bool {
-    defer core::secure_zeroize_slice(state.inv[..]);
-    defer state.inv.clear();
+    defer {
+        core::secure_zeroize_slice(state.inv[..]);
+        state.inv.clear();
+    }
     guard pk.n.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES &&
         security_internal::blind_rsa_modulus_bits(pk.n[..]) == 2048 &&
         blind_sig.len == security_internal::BLIND_RSA_TYPE0002_MOD_BYTES &&

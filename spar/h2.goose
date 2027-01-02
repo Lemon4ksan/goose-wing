@@ -85,9 +85,10 @@ const H2_SET_MAX_FRAME_SIZE:    u16 = 0x05;
 const H2_SET_MAX_HEADER_LIST:   u16 = 0x06;
 
 // Per-stream internal flags.
-const H2_SF_RECV_HEAD: u8 = 1 << 0;
-const H2_SF_LOCAL_RST: u8 = 1 << 1;
-const H2_SF_REQ_HEAD:  u8 = 1 << 2;
+const H2_SF_RECV_HEAD:   u8 = 1 << 0;
+const H2_SF_LOCAL_RST:   u8 = 1 << 1;
+const H2_SF_REQ_HEAD:    u8 = 1 << 2;
+const H2_SF_REQ_CONNECT: u8 = 1 << 3;
 
 // RFC 9113 Section 3.4: HTTP/2 Connection Preface.
 const H2_CLIENT_PREFACE: const u8[24] = [
@@ -479,11 +480,16 @@ inline fn h2_status_is_interim(s: const H2Conn&) -> bool {
 inline fn h2_response_has_no_body(s: const H2Conn&, st: const H2Stream&, is_interim: bool) -> bool {
     if is_interim { return true; }
     if s.role != Role.Client { return false; }
-    return (st.flags & H2_SF_REQ_HEAD) != 0 || s.quill.status_code == 304;
+    let sc = s.quill.status_code;
+    // RFC 9110 Section 9.3.6: any 2xx response to CONNECT opens a tunnel.
+    if (st.flags & H2_SF_REQ_CONNECT) != 0 && sc >= 200 && sc < 300 {
+        return false;
+    }
+    return (st.flags & H2_SF_REQ_HEAD) != 0 || sc == 204 || sc == 205 || sc == 304;
 }
 
 // Defense(h2-head-no-body): RFC 9113 Section 8.1 and RFC 9112 Section 6.3 rule 1
-// forbid a response body for HEAD/304/1xx; keep Content-Length metadata but expect zero bytes.
+// forbid a response body for HEAD/204/205/304/1xx; keep Content-Length metadata but expect zero bytes.
 inline fn h2_validate_headers_body_state(
     s:         const H2Conn&,
     st:        H2Stream&,
@@ -497,8 +503,10 @@ inline fn h2_validate_headers_body_state(
     let is_interim = h2_status_is_interim(s);
     guard !(is_interim && end_s) else { return ProtoError.ProtocolError; }
     let bodyless = h2_response_has_no_body(s, st, is_interim);
-    if s.quill.cl_val >= 0 {
-        st.cl_rem = if bodyless { 0 } else { s.quill.cl_val };
+    if bodyless {
+        st.cl_rem = 0;
+    } else {
+        st.cl_rem = s.quill.cl_val;
     }
     guard !(end_s && st.cl_rem > 0) else { return ProtoError.ProtocolError; }
     if !is_interim { st.flags |= H2_SF_RECV_HEAD; }
@@ -1014,6 +1022,12 @@ checkfree fn h2_emit_header_frames(
     return true;
 }
 
+inline fn h2_view_method_is(view: const QuillView&, method: const u8[:]) -> bool {
+    let m_idx = quill_find_id(view, KnownId.Method);
+    return m_idx >= 0 && m_idx < view.entries.len &&
+        goose_core::equal_short(quill_val(view, view.entries[m_idx]), method);
+}
+
 fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: u8[:]) -> Effect {
     if s.preface == H2PrefaceState.GoAwaySent || s.preface == H2PrefaceState.Closed {
         return Effect.Close { err: ProtoError.PeerClosed, wire_code: H2_ERR_NO_ERROR };
@@ -1035,12 +1049,9 @@ fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: 
             return Effect.Close { err: ProtoError.HeadersTooLarge, wire_code: H2_ERR_CANCEL };
         }
     }
-    var is_head_req = false;
-    if !is_trailer && s.role == Role.Client {
-        let m_idx = quill_find_id(view, KnownId.Method);
-        is_head_req = m_idx >= 0 && m_idx < view.entries.len &&
-            goose_core::equal_short(quill_val(view, view.entries[m_idx]), "HEAD");
-    }
+    let is_req = !is_trailer && s.role == Role.Client;
+    let is_head_req = is_req && h2_view_method_is(view, "HEAD");
+    let is_connect_req = is_req && h2_view_method_is(view, "CONNECT");
     var enc_buf: u8[16384] = [0; 16384];
     let enc_len, enc_err = hpack_encode_block(s.hpack_enc, view, s.role, enc_buf[..]);
     guard enc_err == ProtoError.None && enc_len >= 0 && enc_len <= enc_buf.len else {
@@ -1058,8 +1069,9 @@ fn h2_send_head(s: H2Conn&, sid: u32, view: const QuillView&, end_s: bool, out: 
     if !is_trailer && s.role == Role.Client {
         s.last_local_sid = sid;
         slot = h2_alloc_stream(s, sid, false);
-        if is_head_req && slot >= 0 && slot < MAX_H2_STREAMS {
-            s.streams[slot].flags |= H2_SF_REQ_HEAD;
+        if slot >= 0 && slot < MAX_H2_STREAMS {
+            if is_head_req { s.streams[slot].flags |= H2_SF_REQ_HEAD; }
+            if is_connect_req { s.streams[slot].flags |= H2_SF_REQ_CONNECT; }
         }
     }
     if end_s && slot >= 0 && slot < MAX_H2_STREAMS { h2_mark_end(s.streams[slot], true); }

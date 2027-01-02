@@ -776,6 +776,32 @@ fn test_h1_client_response_framing_and_interim_cap() {
     assert_zero_async_leaks();
 }
 
+fn test_h1_client_eight_interim_then_final() {
+    var host = make_standard_host();
+    defer net::close_host(host);
+    let rt = async_io::g_coro_runtime;
+    defer async_io::shutdown_coro_runtime(rt, host);
+    let cli_link, srv_link, ok_pair = net::open_virtual_pair(
+        host, async_io::OWNER_CORO_ASYNC, core::IO_OWNER_USER_START, 33, 34,
+    );
+    assert(ok_pair);
+    let cli_idx = async_io::spawn_h1_client_task(rt, host, cli_link, true, 1);
+    var srv_drv = FragmentProbeDriver { cli_link: srv_link, .. };
+    let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 1000000);
+
+    var buf: u8[..512] = [];
+    for _ in 8 {
+        assert(buf.try_append("HTTP/1.1 100 Continue\r\n\r\n"));
+    }
+    assert(buf.try_append("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+    let sent, serr = core::host_send(host, srv_link, buf[..]);
+    assert(serr == core::IoError.None && sent == buf.len);
+    let _ = async_io::step_coro_runtime_with_app(rt, host, srv_drv, 0, 2000000);
+    let done, result = async_io::task_status(rt, cli_idx);
+    assert(done && result == 1);
+    let _ = core::host_close(host, srv_link);
+}
+
 fn main() {
     test_task_slot_reuse_and_gen_guard();
     test_virtual_keepalive_exchange();
@@ -792,6 +818,7 @@ fn main() {
     test_client_response_1xx_and_chunked();
     test_client_response_close_delimited_and_malformed();
     test_h1_client_response_framing_and_interim_cap();
+    test_h1_client_eight_interim_then_final();
     // CHECK: coro_async_test: PASS
     print("coro_async_test: PASS\n");
 }

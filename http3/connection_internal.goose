@@ -470,7 +470,7 @@ fn check_bidi_stream_fin_complete(conn: http3::Connection&, s_idx: i32) -> u64 {
     }
     let sc = st.status_code;
     let is_head = conn.role == http3::ConnRole.Client && st.req_method[..] == "HEAD";
-    if sc != 204 && sc != 304 && !is_head && st.content_length >= 0 &&
+    if sc != 204 && sc != 205 && sc != 304 && !is_head && st.content_length >= 0 &&
        st.body_received_len != (st.content_length as u64) {
         return fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_GENERAL_PROTOCOL);
     }

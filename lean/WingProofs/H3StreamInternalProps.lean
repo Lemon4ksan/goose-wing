@@ -107,15 +107,16 @@ theorem is_h3_data_allowed_no_headers_or_trailers_false (st : StreamEntry)
   · simp [h2, pure, Except.pure]
 
 theorem is_h3_data_allowed_bodyless_status_false (st : StreamEntry)
+    (hct : st.connect_tunnel_open = false)
     (h : st.status_code = 204 ∨ st.status_code = 304 ∨ (100 ≤ st.status_code ∧ st.status_code < 200)) :
     is_h3_data_allowed st = .ok false := by
   unfold is_h3_data_allowed
   cases hh : (!st.headers_received || st.trailers_received)
   · simp only [Bool.false_eq_true, ite_false]
     rcases h with h204 | h304 | ⟨h100, h200⟩
-    · simp [h204, pure, Except.pure]
-    · simp [h304, pure, Except.pure]
-    · simp [h100, h200, pure, Except.pure]
+    · simp [hct, h204, pure, Except.pure]
+    · simp [hct, h304, pure, Except.pure]
+    · simp [hct, h100, h200, pure, Except.pure]
   · simp [pure, Except.pure]
 
 theorem is_better_h3_tx_candidate_irreflexive (s : StreamEntry) :

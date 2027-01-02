@@ -752,8 +752,11 @@ fn is_h3_data_allowed(stream: const http3::StreamEntry&) -> bool {
     if !stream.headers_received || stream.trailers_received {
         return false;
     }
+    if stream.connect_tunnel_open {
+        return true;
+    }
     let sc = stream.status_code;
-    if sc == 204 || sc == 304 || (sc >= 100 && sc < 200) {
+    if sc == 204 || sc == 205 || sc == 304 || (sc >= 100 && sc < 200) {
         return false;
     }
     if sc > 0 && stream.req_method[..] == "HEAD" {
@@ -781,6 +784,44 @@ fn append_wt_payload_and_fin(
     if fin {
         st.fin_received = true;
         st.state = if st.fin_sent { http3::StreamState.Closed } else { http3::StreamState.HalfClosedRemote };
+    }
+    return rfc::H3_ERR_NO_ERROR;
+}
+
+// RFC 9297 / WebTransport: a server-initiated stream must reference an established
+// 2xx extended-CONNECT WebTransport session on this connection.
+inline fn wt_session_accepts_stream(s: const http3::StreamEntry&) -> bool {
+    return s.connect_tunnel_open || !s.headers_sent || !s.headers_received;
+}
+
+inline fn wt_session_stream_matches(s: const http3::StreamEntry&, session_id: u64) -> bool {
+    return s.stream_id == session_id && s.kind == http3::StreamKind.Request &&
+        s.req_method[..] == "CONNECT" && s.is_webtransport &&
+        s.state != http3::StreamState.Closed && wt_session_accepts_stream(s);
+}
+
+fn is_active_wt_session(conn: const http3::Connection&, session_id: u64) -> bool {
+    // Client-initiated bidirectional streams have low bits 0; server WT bidi streams
+    // cannot name themselves or another server stream as a session.
+    guard (session_id & 0x03) == 0 else { return false; }
+    for &s in conn.streams {
+        if wt_session_stream_matches(s, session_id) { return true; }
+    }
+    return false;
+}
+
+fn validate_wt_bidi_stream_state(
+    conn:         http3::Connection&,
+    s_idx:        i32,
+    sid:          u64,
+    consumed_new: i64,
+    data_len:     i64,
+) -> u64 {
+    guard consumed_new >= 0 && consumed_new <= data_len else {
+        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
+    }
+    guard is_active_wt_session(conn, sid) else {
+        return fail_h3_stream_or_conn(conn, s_idx, rfc::H3_ERR_STREAM_CREATION);
     }
     return rfc::H3_ERR_NO_ERROR;
 }
@@ -817,13 +858,15 @@ fn handle_webtransport_bidi_stream_data(
         return rfc::H3_ERR_NO_ERROR;
     }
     let consumed_new = idx - old_len;
-    guard consumed_new >= 0 && consumed_new <= data.len else {
-        return fail_h3_conn(conn, rfc::H3_ERR_FRAME_ERROR);
-    };
+    let state_err = validate_wt_bidi_stream_state(
+        conn, s_idx, sid, consumed_new, data.len,
+    );
+    guard state_err == rfc::H3_ERR_NO_ERROR else { return state_err; };
     st.wt_session_id = sid;
     st.wt_preamble_ready = true;
     st.rx_hdr_buf.clear();
-    return append_wt_payload_and_fin(conn, s_idx, data[consumed_new..], fin);
+    let rest_start = min(max(consumed_new, 0), data.len);
+    return append_wt_payload_and_fin(conn, s_idx, data[rest_start..], fin);
 }
 
 fn handle_server_wt_bidi_stream(

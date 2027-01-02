@@ -601,8 +601,11 @@ fn verify_cert_ct_policy(
     var seen_ops:     u16[..24]    = [];
 
     if tls_sct_list.len > 0 {
-        guard evaluate_sct_list_source(
-            tls_sct_list, leaf_der, false, "", config, now_ms, seen_log_ids, seen_ops, res,
+        // RFC 6962 Section 3.2: TLS-extension SCTs may sign the X.509 leaf entry or a
+        // precertificate TBS entry; share the OCSP-style dual verification path.
+        guard evaluate_ocsp_sct_list_source(
+            tls_sct_list, leaf_cert, leaf_der, issuer_key_hash, config, now_ms,
+            seen_log_ids, seen_ops, res,
         ) else {
             return res;
         }

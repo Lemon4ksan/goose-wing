@@ -76,6 +76,20 @@ fn parse_altsvc_authority(authority: const u8[:], ep: AltSvcEndpoint&) -> bool {
     return true;
 }
 
+// RFC 7838 Section 3: returns true when any comma-separated element is `clear`.
+fn altsvc_header_has_clear(trimmed: const u8[:]) -> bool {
+    var scan = trimmed;
+    while scan.len > 0 {
+        let scan_entry, scan_next = http_internal::read_next_altsvc_entry(scan);
+        if scan_entry.trim_lws() == "clear" {
+            return true;
+        }
+        guard scan_next.len < scan.len else { break; }
+        scan = scan_next;
+    }
+    return false;
+}
+
 // Parses `Alt-Svc` header value (RFC 7838 Section 3):
 // e.g. `h3=":443"; ma=86400; persist=1, h2="alt.example.com:8443"`
 // or `clear`
@@ -85,7 +99,7 @@ fn parse_altsvc_authority(authority: const u8[:], ep: AltSvcEndpoint&) -> bool {
 //   returns: true, is_clear = false, endpoints pushed into out_endpoints
 fn parse_altsvc_header<E>(raw: const u8[:], out_endpoints: E&) -> bool, bool {
     let trimmed = raw.trim_lws();
-    if trimmed == "clear" {
+    if altsvc_header_has_clear(trimmed) {
         return true, true; // is_clear = true
     }
 
