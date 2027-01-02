@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.10.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.9.0...v0.10.0) (2027-01-02)
+
+
+### Features
+
+* **async:** port stackless coroutine runtime onto current main ([51662d6](https://github.com/Lemon4ksan/goose-wing/commit/51662d609f1abe0bd76da282b738d996a98ff379))
+* **quic,http2,http3,dns:** add slice-output and binary-address APIs ([#108](https://github.com/Lemon4ksan/goose-wing/issues/108)) ([85e2a5e](https://github.com/Lemon4ksan/goose-wing/commit/85e2a5e884745a827caf8ffeff29427506077dd5))
+* **quic,tls:** add system crypto and QUIC-TLS backend for wing_quic ([#104](https://github.com/Lemon4ksan/goose-wing/issues/104)) ([b1740bc](https://github.com/Lemon4ksan/goose-wing/commit/b1740bc0a4d13382c7f2e2eb11d824bf38cc4926))
+
+
+### Bug Fixes
+
+* address open code-scanning findings ([#109](https://github.com/Lemon4ksan/goose-wing/issues/109)) ([5e0bf44](https://github.com/Lemon4ksan/goose-wing/commit/5e0bf44c0f14341fd34636d4e705894acfc9f3f4))
+* address pre-release audit findings ([#111](https://github.com/Lemon4ksan/goose-wing/issues/111)) ([9cd0412](https://github.com/Lemon4ksan/goose-wing/commit/9cd041203706efa7c795ec8aa90e035152cf7ffb))
+* **async:** drop redundant task id cast for timer tag ([8c97c0e](https://github.com/Lemon4ksan/goose-wing/commit/8c97c0e6cd9486dfe33746bd043fc4ad484bd03a))
+* **async:** follow goose-core and wing API moves on main ([6aa55f8](https://github.com/Lemon4ksan/goose-wing/commit/6aa55f8dbabfe7c120a76b5c8e61517eb17a5f8b))
+* **async:** use goose-core scan and saturating helpers ([232181b](https://github.com/Lemon4ksan/goose-wing/commit/232181b96d58a8113c15a2c10b11c5ba3ca15a43))
+* **checkfree:** establish equal slice lengths before copy_from ([1b9d0e7](https://github.com/Lemon4ksan/goose-wing/commit/1b9d0e7d5db4cdd8a3e31390da8f22b6560f3a40))
+* **grpc:** roll back partial headers when request build fails ([#105](https://github.com/Lemon4ksan/goose-wing/issues/105)) ([5f7d9b6](https://github.com/Lemon4ksan/goose-wing/commit/5f7d9b6831f5f2306de0e61242f51ff7afbde5f9))
+* **grpc:** validate call configs and keep request builders transactional ([#102](https://github.com/Lemon4ksan/goose-wing/issues/102)) ([f12af61](https://github.com/Lemon4ksan/goose-wing/commit/f12af6173aebbabe88c23e090dcb3749f938996c))
+* restore green CI and resolve QUIC-TLS review findings ([#106](https://github.com/Lemon4ksan/goose-wing/issues/106)) ([cee1a68](https://github.com/Lemon4ksan/goose-wing/commit/cee1a68ee8e84798ea0b63e5c667966cd5e7b589))
+* **spar:** drop unreachable resize guard in hpack_decode_string ([f213441](https://github.com/Lemon4ksan/goose-wing/commit/f213441d29d85a8e19b63719fe77bc6a0352a1cc))
+
+
+### Performance Improvements
+
+* convert checkfree functions to abortfree ([8d48e2f](https://github.com/Lemon4ksan/goose-wing/commit/8d48e2f0f2368d1f9a01721c5f169ee920c89c86))
+* **http:** add bounds contracts to internal scanners ([08d5c95](https://github.com/Lemon4ksan/goose-wing/commit/08d5c9510d83f5c459c8a00c7deb0422421e728c))
+* **server:** use optional index type for spill slab handles ([e0f9847](https://github.com/Lemon4ksan/goose-wing/commit/e0f984755ad4a12a912882b76000e4f9383a00d1))
+
 ## [0.9.0](https://github.com/Lemon4ksan/goose-wing/compare/v0.8.0...v0.9.0) (2026-12-30)
 
 
